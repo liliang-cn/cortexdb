@@ -29,8 +29,9 @@ const (
 
 	// graph_export_page walks nodes and edges separately, each by its own
 	// key, so an edge cursor fed to a node walk must not read as one.
-	listingCursorKindGraphExportNodes listingCursorKind = "graph_export_nodes"
-	listingCursorKindGraphExportEdges listingCursorKind = "graph_export_edges"
+	listingCursorKindGraphExportNodes  listingCursorKind = "graph_export_nodes"
+	listingCursorKindGraphExportEdges  listingCursorKind = "graph_export_edges"
+	listingCursorKindWorkflowInstances listingCursorKind = "workflow_instances"
 )
 
 // encodeListingCursor packs a sort key into a cursor value, tagged with the

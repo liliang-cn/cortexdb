@@ -41,6 +41,7 @@ Also for [DeepSeek Harness](plugins/dsh-cortexdb-memory/README.md), [Obsidian](p
 - **One brain, many agents.** Point every agent and machine at one `cortexdb-grpc` server and they share it.
 - **See what it knows.** A live web view of the graph, every recall and every change, on desktop or phone.
 - **No model required.** Works without an embedding model; add one for semantic search.
+- **Agent workflows with a record.** Reasoning, execution, decision and validation nodes in a DAG, advanced under a named policy, with typed tools, typed memory reads and writes, and an append-only record of every call.
 - **A real knowledge graph.** SPARQL, Cypher, ontology, inference and history, if you want to go deeper.
 
 ## In Go
