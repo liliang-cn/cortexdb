@@ -35,19 +35,22 @@ func (s *SQLiteStore) initBinaryIndex(ctx context.Context) error {
 	if !s.binaryEnabled() {
 		return nil
 	}
-	// As for a quantized HNSW: a store reopened with its dimension left to
-	// auto-detection has vectors to index, and without this would search
-	// them by scanning the table until the first insert told it the width.
-	if s.config.VectorDim == 0 {
-		if dim := s.storedVectorDim(ctx); dim > 0 {
-			s.config.VectorDim = dim
-		}
+	// A store reopened with its dimension left to auto-detection has vectors
+	// to index, and without this would search them by scanning the table
+	// until the first insert told it the width. The width read here is the
+	// index's, not the store's: a store filled without an embedder holds
+	// placeholders of another width than its embedder's, and one that took
+	// their width for its dimension refused the vectors a repair then gave
+	// it.
+	dim := s.config.VectorDim
+	if dim == 0 {
+		dim = s.storedVectorDim(ctx)
 	}
-	if s.config.VectorDim <= 0 {
+	if dim <= 0 {
 		return nil
 	}
 	s.binaryMu.Lock()
-	s.binaryIndex = s.newBinaryIndex(s.config.VectorDim)
+	s.binaryIndex = s.newBinaryIndex(dim)
 	idx := s.binaryIndex
 	s.binaryMu.Unlock()
 	return s.reloadBinaryIndex(ctx, idx)
@@ -107,13 +110,22 @@ func (s *SQLiteStore) currentBinaryIndex() *index.BinaryIndex {
 // binaryAdd indexes committed embeddings, and recenters once the store has
 // doubled since the center was learned: a center learned from the first
 // handful of rows of a growing store is a poor center for the rest.
+//
+// A vector of another width than the index's is not indexed, and the code its
+// row had is dropped: it is the code of a vector the row no longer holds, and
+// a search would have shortlisted the row by it. The index keeps its width
+// until the store is opened again, when it is rebuilt from the table.
 func (s *SQLiteStore) binaryAdd(ctx context.Context, embs ...*Embedding) {
 	for _, emb := range embs {
 		if emb == nil || emb.ID == "" {
 			continue
 		}
 		idx := s.binaryIndexFor(len(emb.Vector))
-		if idx == nil || idx.Dim() != len(emb.Vector) {
+		if idx == nil {
+			continue
+		}
+		if idx.Dim() != len(emb.Vector) {
+			idx.Delete(emb.ID)
 			continue
 		}
 		if err := idx.Insert(emb.ID, emb.Vector); err != nil {
