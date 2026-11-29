@@ -4,6 +4,28 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.177.0] - 2026-11-29
+
+### Added
+
+- A workflow graph store (#282): an agent's DAG of reasoning, execution,
+  decision and validation nodes held as state in the same file. A definition
+  names a policy (`sequential`, `parallel`, `replanning`, or a saved one with
+  concurrency caps, attempts, backoff, leases and what a failure or a failed
+  validation does), pins the versioned tools of a typed registry, declares the
+  memory each node reads (recall, expand, cypher, find) and writes (memory,
+  knowledge, entities, relations), and is checked when it is saved: a DAG,
+  bindings typed against the output schemas they read. Workers claim ready
+  nodes under a lease and report; outputs, branches, verdicts, tool arguments
+  and results are checked against their schemas, writes go through an outbox
+  with stable ids, and every step lands in an append-only record that is
+  mirrored into the execution graph. 16 MCP tools (`workflow_*`) and
+  `cortexdb workflow list|get|log`.
+- `cortexdb graph export-neo4j [out-dir]` writes the entity graph for
+  `neo4j-admin database import full` (typed CSV) or, with `--cypher`,
+  for `cypher-shell`, read through the new paged `graph_export_page` tool
+  (#280).
+
 ## [2.176.0] - 2026-11-29
 
 ### Added
