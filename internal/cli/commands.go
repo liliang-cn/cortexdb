@@ -122,6 +122,17 @@ func init() {
 				{name: "--yes", alias: "-y", help: "call a destructive tool without asking"},
 			},
 			jsonArgs: jsonAsIs, run: runToolCall},
+		{path: []string{"workflow", "list"}, group: groupTools, summary: "list workflow instances, newest first",
+			flags: []flagSpec{
+				{name: "--workflow", value: "ID", help: "instances of this workflow"},
+				{name: "--status", value: "STATUS", help: "running, completed, failed or cancelled"},
+			},
+			jsonArgs: jsonAsIs, run: runWorkflowList},
+		{path: []string{"workflow", "get"}, group: groupTools, args: "<instance>", minArgs: 1, maxArgs: 1, summary: "show a workflow instance: every node, its state and why it waits",
+			jsonArgs: jsonAsIs, run: runWorkflowGet},
+		{path: []string{"workflow", "log"}, group: groupTools, args: "<instance>", minArgs: 1, maxArgs: 1, summary: "print a workflow instance's append-only record",
+			flags:    []flagSpec{{name: "--node", value: "NODE", help: "entries about this node"}},
+			jsonArgs: jsonAsIs, run: runWorkflowLog},
 		{path: []string{"search"}, group: groupTools, args: "<query>", minArgs: 1, maxArgs: -1, summary: "recall memory, knowledge and graph for a query (knowledge_memory_recall)",
 			flags: []flagSpec{
 				{name: "--top-k", value: "N", help: "at most N memory hits and N knowledge hits"},

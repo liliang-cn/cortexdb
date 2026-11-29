@@ -420,6 +420,8 @@ RDF 1.2 的三元组项（`<<( s p o )>>`、具名化、`{| |}` 注解）和 SPA
 
 执行图有自己的 API。`db.StartRun` 开启一次运行（一个 `AgentRun` 节点）；`BeginStep` 在执行之前把步骤写成 running，并从它所消费输出的步骤连上 `TRIGGERED` 边；`EndStep` 用输出或错误、置信度、耗时（不填则从 begin 调用开始计算）、token 和费用重写这个步骤——事后补记一步用 `RecordStep` 一次完成——`FinishRun` 结束运行。步骤的种类（`LLMCall`、`ToolCall`、`Retrieval`、`DecisionPoint`、`Validation` 或自定义）就是节点类型，所以 Cypher 可以直接写 `(l:LLMCall)-[:TRIGGERED]->(t:ToolCall)`。`SummarizeRun` 汇总一次运行（按种类和状态计数、未结束和失败的步骤、token、费用、关键路径、置信度最低的步骤），`StepLineage` 向上游找出某个输出依赖的全部步骤，或向下游找出它影响的全部步骤，`ReplayRun` 从双时态历史中读出运行在任意时刻的状态。一个运行的步骤可以启动另一个运行（`RunStart.ParentStep`，一条 `SPAWNED` 边），用于子 agent。同样的九个操作也是 MCP 工具：`execution_run_start` … `execution_run_replay`。
 
+工作流图存储把 agent 的工作流——由推理、执行、决策、校验节点组成的 DAG——保存为可检查的状态，由运行时去推进。`SaveWorkflowDefinition` 保存前先检查整张图：必须是 DAG；用到的每个工具都已注册（`RegisterWorkflowTool`，带输入和输出 JSON Schema、api / graph_write / model 三种类型之一和副作用级别）并钉住版本；决策和校验节点连线正确；每个绑定（`input.<路径>`、`<节点>.output.<路径>`）都按它读取的输出 schema 做类型检查。`StartWorkflow` 钉住定义和它的策略；`ClaimWorkflowNodes` 按策略（`sequential`、`parallel`、`replanning`，或保存的自定义策略：顺序、并发上限、重试次数、退避、租约时长，以及失败或校验不通过时怎么办）分发就绪节点，节点的输入由绑定和声明的记忆读取（recall、expand、cypher、find）解析出来，并按节点的契约检查；`ReportWorkflowNode` 检查输出、决策选的分支或校验的结论，把重规划的 patch 作为新修订版本应用，并通过 outbox 用稳定 id 写入节点声明的记忆写操作——报告和写入之间崩溃了，再应用一次即可修复。工具调用走 `StartWorkflowToolCall` / `EndWorkflowToolCall`，按工具的 schema 检查参数和结果；`InvokeWorkflowTool` 执行 CortexDB 自己的写操作。每次领取、报告、拒绝、工具调用、记忆操作、状态变化和修订都写进只追加的记录（`ListWorkflowObservations`；SQLite 和 PostgreSQL 上都有触发器拒绝 UPDATE 和 DELETE），并镜像到执行图：实例是一次运行，节点的每次尝试是对应种类的步骤，每次工具调用和记忆操作是它下面的子步骤。同样的操作也是 MCP 工具：`workflow_tool_register` … `workflow_observations`；在 shell 里用 `cortexdb workflow list | get | log` 查看。
+
 检索：`retrieval_mode: "ppr"` 从问题点名的实体出发做个性化 PageRank，再与第一阶段结果按排名融合；没有 embedder 时，问题点名了实体，`auto` 就会用它；有 embedder 时，`auto` 从向量命中提到的实体出发遍历，再融合两个排名。每一次已提交的写入也会追加到变更事件流（`changes_since`、`db.Changes`）。
 
 ```go
@@ -575,6 +577,8 @@ cortexdb tool call memory_save --json '{"memory_id":"m1","content":"…"}' --yes
 cortexdb search 部署 key 是怎么定的                # knowledge_memory_recall，每条命中一行
 cortexdb remember "部署 key 每周轮换"              # 用新 id 调 memory_save
 cortexdb get m1 m2                                # memory_get
+cortexdb workflow get <实例>                                 # 工作流实例的每个节点、状态和等待原因
+cortexdb workflow log <实例> [--node N]                      # 实例的只追加记录
 ```
 
 `--arg key=value` 按工具的 schema 定类型（字符串还是字符串；数字、布尔、JSON 对象会解析；数组每个 `--arg` 加一个元素，或者直接给 JSON 数组），并且覆盖 `--json` 里的同名参数（`--json -` 从 stdin 读）。destructive 的工具要 `--yes`，或者在终端里回答 yes；没有终端就直接拒绝，脚本不会误删。

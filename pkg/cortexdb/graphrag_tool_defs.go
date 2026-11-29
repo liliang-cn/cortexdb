@@ -581,6 +581,8 @@ func (t *GraphRAGToolbox) Definitions() []ToolDefinition {
 	// --- execution graph (pkg/cortexdb/execution_tooldefs.go) ---
 	definitions = append(definitions, executionToolDefinitions()...)
 	// --- end execution graph ---
+	// --- workflow graph store (pkg/cortexdb/workflow_tooldefs.go) ---
+	definitions = append(definitions, workflowToolDefinitions()...)
 	// --- point-in-time reads (pkg/cortexdb/temporal_tooldefs.go) ---
 	definitions = append(definitions, temporalToolDefinitions()...)
 	definitions = append(definitions, knowledgeGraphHistoryToolDefinitions()...)
@@ -606,6 +608,9 @@ func (t *GraphRAGToolbox) Call(ctx context.Context, name string, input json.RawM
 	// --- end decision ledger ---
 	// --- execution graph (pkg/cortexdb/execution_tooldefs.go) ---
 	if resp, handled, err := t.callExecutionTool(ctx, name, input); handled {
+		return resp, err
+	}
+	if resp, handled, err := t.callWorkflowTool(ctx, name, input); handled {
 		return resp, err
 	}
 	// --- end execution graph ---

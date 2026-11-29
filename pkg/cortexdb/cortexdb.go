@@ -70,6 +70,8 @@ type DB struct {
 	changes changeRuntime
 	// execution is the execution-graph recorder's state; see execution.go.
 	execution executionRuntime
+	// workflow is the workflow store's schema latch (workflow_store.go).
+	workflow workflowRuntime
 	// heal watches the embedder and embeds memories saved while it was down;
 	// see memory_vector_heal.go.
 	heal vectorHealRuntime

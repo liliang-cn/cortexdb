@@ -157,6 +157,25 @@ var toolWrites = map[string]bool{
 	"execution_step_lineage": false,
 	"execution_run_replay":   false,
 
+	// The workflow graph store. Every call but the reads writes its tables;
+	// a claim leases nodes and a get or a list reads without the lock.
+	"workflow_tool_register":   true,
+	"workflow_tools_list":      false,
+	"workflow_policy_save":     true,
+	"workflow_policies_list":   false,
+	"workflow_save":            true,
+	"workflow_definition_get":  false,
+	"workflow_start":           true,
+	"workflow_claim":           true,
+	"workflow_report":          true,
+	"workflow_tool_call_start": true,
+	"workflow_tool_call_end":   true,
+	"workflow_tool_invoke":     true,
+	"workflow_cancel":          true,
+	"workflow_get":             false,
+	"workflow_list":            false,
+	"workflow_observations":    false,
+
 	// Point-in-time reads. The two that read the past read only what is
 	// stored; vacuum_graph is the one operation in the whole temporal
 	// machinery that destroys anything, so it is a write — and it has to be,
@@ -203,7 +222,7 @@ var toolWrites = map[string]bool{
 // table so that a tool added without a decision cannot slip through by sharing
 // a name with one already listed, and so that a tool quietly disappearing is
 // noticed too. Change it in the same commit that adds the tool and its row.
-const toolCount = 118
+const toolCount = 134
 
 // TestEveryToolDeclaresWhetherItWrites is the test the Mutates doc comment
 // promises: it makes forgetting impossible rather than merely unlikely.
@@ -333,6 +352,10 @@ var toolEffects = map[string]struct{ idempotent, destructive bool }{
 	"decision_record": {false, false}, "execution_run_start": {false, false},
 	"execution_step_begin": {false, false}, "execution_step_end": {false, false},
 	"execution_step_record": {false, false}, "execution_run_finish": {false, false},
+	"workflow_tool_register": {false, false}, "workflow_policy_save": {false, false}, "workflow_save": {false, false},
+	"workflow_start": {false, false}, "workflow_claim": {false, false}, "workflow_report": {false, false},
+	"workflow_tool_call_start": {false, false}, "workflow_tool_call_end": {false, false},
+	"workflow_tool_invoke": {false, true}, "workflow_cancel": {false, true},
 	"recall_feedback": {false, false},
 	"vacuum_graph":    {true, true}, "sweep_expired": {true, true},
 	"knowledge_memory_remember": {false, true}, "knowledge_memory_promote_to_knowledge": {false, true},

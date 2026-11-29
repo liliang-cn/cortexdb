@@ -446,6 +446,72 @@ Tools (in-process and MCP): `execution_run_start`, `execution_step_begin`,
 `execution_run_get`, `execution_runs_list`, `execution_step_lineage`,
 `execution_run_replay` — read.
 
+## Workflow graph store
+
+The state half of an agent's harness. A workflow graph says what the agent
+should do; a runtime (Agent-Go's `cortexbridge.WorkflowRunner`, or anything
+that speaks MCP) runs it, and CortexDB holds everything the run needs to be
+inspectable, resumable and checked:
+
+- **The graph as state.** A definition (versioned), an instance pinned to it,
+  and every node's state — pending, ready, running, committing, done, failed,
+  skipped, cancelled — with its attempts, input, output, and why it waits.
+- **A named policy.** `sequential`, `parallel` and `replanning` are built in;
+  `SaveWorkflowPolicy` saves your own (versioned): order (topological or
+  priority), overall and per-kind concurrency, attempts and backoff, lease
+  length, `on_failure` (fail_instance / skip_downstream) and
+  `on_validation_fail` (fail_instance / rework from a named node). Every claim
+  and report applies it in one transaction under the instance's lock.
+- **A typed tool registry.** `RegisterWorkflowTool`: kind (api, graph_write,
+  model), effect (read, write, external), input and output JSON Schemas. A node
+  names the tools it may call, pinned at save; arguments and results are
+  checked around the call.
+- **Typed memory.** A node declares reads (recall, expand, cypher, find),
+  resolved into its input at claim, and writes (memory, knowledge, entities,
+  relations), applied after its report through an outbox with stable ids
+  (`wf:<instance>:<node>:<attempt>:<i>`) and the node's provenance.
+- **A schema validator.** Bindings (`input.<path>`, `<node>.output.<path>`) are
+  type-checked against the upstream output schema when the graph is saved or
+  patched; input and output are checked again at claim and report.
+- **An append-only record.** `workflow_observations` (UPDATE and DELETE refused
+  by triggers on both databases), mirrored into the execution graph: the
+  instance is a run, each attempt a step, each tool call and memory op a child.
+
+```go
+db.RegisterWorkflowTool(ctx, cortexdb.WorkflowTool{Name: "llm.plan", Kind: cortexdb.WorkflowToolModel,
+    InputSchema: map[string]any{"type": "object"}})
+db.SaveWorkflowDefinition(ctx, cortexdb.WorkflowDefinition{ID: "triage", Policy: "parallel", Nodes: []cortexdb.WorkflowNode{
+    {ID: "plan", Kind: cortexdb.WorkflowReasoning, Tools: []string{"llm.plan"},
+        OutputSchema: map[string]any{"type": "object", "properties": map[string]any{"risk": map[string]any{"type": "string"}}, "required": []any{"risk"}}},
+    {ID: "route", Kind: cortexdb.WorkflowDecision, After: []string{"plan"},
+        Branches: map[string][]string{"page": {"page"}, "ticket": {"ticket"}}},
+    {ID: "page", Kind: cortexdb.WorkflowExecution, After: []string{"route"}, Tools: []string{"pager.send"}},
+    {ID: "ticket", Kind: cortexdb.WorkflowExecution, After: []string{"route"}, Tools: []string{"tracker.open"}},
+}})
+inst, _ := db.StartWorkflow(ctx, cortexdb.WorkflowStartRequest{Workflow: "triage"})
+claims, _ := db.ClaimWorkflowNodes(ctx, cortexdb.WorkflowClaimRequest{InstanceID: inst.ID, Worker: "w1", Max: 4})
+for _, c := range claims.Claims {
+    // ... call the model / tools between StartWorkflowToolCall and EndWorkflowToolCall ...
+    db.ReportWorkflowNode(ctx, cortexdb.WorkflowReportRequest{InstanceID: c.InstanceID, NodeID: c.NodeID, Lease: c.Lease,
+        Output: map[string]any{"risk": "high"}})
+}
+```
+
+A decision reports one of its declared branches; the others are skipped by
+cascade, and a join after them runs when any parent finished. A validation
+gates every node below the nodes it validates. Under `replanning`, a reasoning
+node may report a `patch` (add, replace or cancel nodes that have not
+started); it is checked like a saved graph and written as a new revision. A
+report that does not meet its contract is refused (`ErrWorkflowRefused`) and
+counts as a failed attempt. A lease that lapses is a failed attempt too.
+
+Tools (in-process and MCP): `workflow_tool_register`, `workflow_policy_save`,
+`workflow_save`, `workflow_start`, `workflow_claim`, `workflow_report`,
+`workflow_tool_call_start`, `workflow_tool_call_end`, `workflow_tool_invoke`,
+`workflow_cancel` — write; `workflow_get`, `workflow_list`,
+`workflow_observations`, `workflow_tools_list`, `workflow_policies_list`,
+`workflow_definition_get` — read. CLI: `cortexdb workflow list | get | log`.
+
 ## Declared inference rules
 
 `apply_inference` composes two hops. That is one rule shape; the engine behind
@@ -1213,6 +1279,7 @@ Important tools:
 - Inference: `apply_inference`, `rules_save`, `rules_list`, `rules_delete`, `rules_apply`, `inference_explain`
 - Decision ledger: `decision_record`, `decision_chain`, `decision_precedents`
 - Execution graph: `execution_run_start`, `execution_step_begin`, `execution_step_end`, `execution_step_record`, `execution_run_finish`, `execution_run_get`, `execution_runs_list`, `execution_step_lineage`, `execution_run_replay`
+- Workflow graph store: `workflow_tool_register`, `workflow_tools_list`, `workflow_policy_save`, `workflow_policies_list`, `workflow_save`, `workflow_definition_get`, `workflow_start`, `workflow_claim`, `workflow_report`, `workflow_tool_call_start`, `workflow_tool_call_end`, `workflow_tool_invoke`, `workflow_cancel`, `workflow_get`, `workflow_list`, `workflow_observations`
 - History: `graph_history`, `knowledge_graph_history`, `ontology_history`; `as_of` on `knowledge_graph_query`, `knowledge_graph_find`, `expand_graph`, `graph_cypher_query`
 - Aggregates and thresholds: `aggregate_metadata`, `representative_records`, `search_vector_range`
 - Graph introspection: `graph_schema`, `graph_property_values`, `graph_statistics`, `graph_health`
