@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"testing"
 )
 
@@ -262,6 +263,32 @@ func TestPersonalizedPageRankExpandsTheFrontierNodesItSendsTheMostMassTo(t *test
 			}
 			if full.Score("Y1") == 0 {
 				t.Fatal("uncapped, the walk should reach Y1")
+			}
+		})
+	}
+}
+
+func TestPersonalizedPageRankUsesAdmittedDegreeAndTransitions(t *testing.T) {
+	for _, b := range backends(t) {
+		t.Run(b.name, func(t *testing.T) {
+			ctx := t.Context()
+			pprSeedGraph(t, ctx, b.store, []string{"A", "B", "C", "D"}, []GraphEdge{
+				{ID: "ab", FromNodeID: "A", ToNodeID: "B", Weight: 1},
+				{ID: "bc", FromNodeID: "B", ToNodeID: "C", Weight: 3},
+				{ID: "bd", FromNodeID: "B", ToNodeID: "D", Weight: 20},
+			})
+			// B has stored degree three but eligible degree two. The rejected
+			// edge must neither stop expansion at B nor take transition mass.
+			opts := PPROptions{MaxExpandDegree: 2, Admit: func(_ context.Context, _ string, edges []*GraphEdge) ([]*GraphEdge, error) {
+				return slices.DeleteFunc(edges, func(e *GraphEdge) bool { return e.ID == "bd" }), nil
+			}}
+			res, err := b.store.PersonalizedPageRank(ctx, map[string]float64{"A": 1}, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertPPR(t, res, map[string]float64{"A": 13.0 / 24, "B": 8.0 / 24, "C": 3.0 / 24})
+			if res.Nodes != 3 || res.Truncated {
+				t.Fatalf("excluded branch affected bounds: %+v", res)
 			}
 		})
 	}

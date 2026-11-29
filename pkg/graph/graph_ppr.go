@@ -69,6 +69,11 @@ const (
 // PPROptions configures PersonalizedPageRank. The zero value is HippoRAG 2's
 // configuration over an undirected graph, bounded by the defaults above.
 type PPROptions struct {
+	// Admit confines transitions to the accepted edges. Degree, frontier and
+	// neighbourhood limits count only those edges. The caller supplies seeds
+	// from the same population. For an undirected walk, admission must
+	// agree at both ends of an edge.
+	Admit StepFilter `json:"-"`
 	// Damping is the probability of following an edge; 1 - Damping is the
 	// probability of restarting at a seed. Zero means DefaultPPRDamping.
 	Damping float64
@@ -380,20 +385,12 @@ func (g *GraphStore) growPPRSubgraph(ctx context.Context, seeds []string, seedWe
 	frontier := append([]string(nil), seeds...)
 
 	for hop := 0; hop < opts.MaxHops && len(frontier) > 0; hop++ {
-		if hop > 0 && opts.MaxExpandDegree > 0 {
-			expandable, hubs, err := g.pprBelowDegree(ctx, frontier, opts)
-			if err != nil {
-				return nil, nil, false, err
-			}
-			if hubs > 0 {
-				truncated = true
-			}
-			frontier = expandable
-		}
-		incident, err := g.pprIncidentEdges(ctx, frontier, opts)
+		incident, expanded, err := g.pprFrontierEdges(ctx, frontier, hop, opts)
 		if err != nil {
 			return nil, nil, false, err
 		}
+		truncated = truncated || len(expanded) < len(frontier)
+		frontier = expanded
 		if opts.MaxFrontier > 0 {
 			pushPPREstimate(estimate, frontier, incident, opts)
 		}
@@ -460,6 +457,61 @@ func (g *GraphStore) growPPRSubgraph(ctx context.Context, seeds []string, seedWe
 	return nodes, edges, truncated, nil
 }
 
+// pprFrontierEdges applies the same edge population to the hub decision and
+// to the walk. Unrestricted walks keep their batched, index-only degree read.
+func (g *GraphStore) pprFrontierEdges(ctx context.Context, frontier []string, hop int, opts PPROptions) ([]pprEdge, []string, error) {
+	checkDegree := hop > 0 && opts.MaxExpandDegree > 0
+	if opts.Admit == nil {
+		if checkDegree {
+			var err error
+			frontier, err = g.pprBelowDegree(ctx, frontier, opts)
+			if err != nil {
+				return nil, nil, err
+			}
+		}
+		edges, err := g.pprIncidentEdges(ctx, frontier, opts)
+		return edges, frontier, err
+	}
+	direction := "both"
+	if opts.Directed {
+		direction = "out"
+	}
+	seen := map[string]bool{}
+	var out []pprEdge
+	expanded := make([]string, 0, len(frontier))
+	for _, id := range frontier {
+		edges, err := g.GetEdges(ctx, id, direction)
+		if err != nil {
+			return nil, nil, err
+		}
+		edges, err = opts.Admit(ctx, id, edges)
+		if err != nil {
+			return nil, nil, err
+		}
+		degree := len(edges)
+		if checkDegree && !opts.Directed {
+			for _, e := range edges {
+				if e.FromNodeID == e.ToNodeID {
+					degree++
+				}
+			}
+		}
+		if checkDegree && degree > opts.MaxExpandDegree {
+			continue
+		}
+		expanded = append(expanded, id)
+		for _, edge := range edges {
+			w := edge.Weight * opts.typeFactor(edge.EdgeType)
+			if !seen[edge.ID] && w > 0 && !math.IsInf(w, 0) {
+				out = append(out, pprEdge{id: edge.ID, from: edge.FromNodeID, to: edge.ToNodeID, weight: w})
+				seen[edge.ID] = true
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].id < out[j].id })
+	return out, expanded, nil
+}
+
 // pushPPREstimate moves each frontier node's estimated mass one step along
 // the edges just loaded for it, split by edge weight and damped, as one
 // iteration of the walk would. Mass that lands on a node already in the
@@ -499,7 +551,7 @@ func pushPPREstimate(estimate map[string]float64, frontier []string, incident []
 // a count of the hubs left unexpanded. Degrees come from GROUP BY over the
 // two edge indexes, which reads index entries only — the cheap half of what
 // expanding a hub would cost.
-func (g *GraphStore) pprBelowDegree(ctx context.Context, frontier []string, opts PPROptions) ([]string, int, error) {
+func (g *GraphStore) pprBelowDegree(ctx context.Context, frontier []string, opts PPROptions) ([]string, error) {
 	degree := make(map[string]int, len(frontier))
 	columns := []string{"from_node_id"}
 	if !opts.Directed {
@@ -516,34 +568,32 @@ func (g *GraphStore) pprBelowDegree(ctx context.Context, frontier []string, opts
 		for _, col := range columns {
 			rows, err := g.query(ctx, `SELECT `+col+`, COUNT(*) FROM graph_edges WHERE `+col+` IN (`+placeholders+`) GROUP BY `+col, args...)
 			if err != nil {
-				return nil, 0, fmt.Errorf("count node degrees: %w", err)
+				return nil, fmt.Errorf("count node degrees: %w", err)
 			}
 			for rows.Next() {
 				var id string
 				var n int
 				if err := rows.Scan(&id, &n); err != nil {
 					rows.Close()
-					return nil, 0, fmt.Errorf("scan node degree: %w", err)
+					return nil, fmt.Errorf("scan node degree: %w", err)
 				}
 				degree[id] += n
 			}
 			if err := rows.Err(); err != nil {
 				rows.Close()
-				return nil, 0, err
+				return nil, err
 			}
 			rows.Close()
 		}
 	}
 	out := frontier[:0:0]
-	hubs := 0
 	for _, id := range frontier {
 		if degree[id] > opts.MaxExpandDegree {
-			hubs++
 			continue
 		}
 		out = append(out, id)
 	}
-	return out, hubs, nil
+	return out, nil
 }
 
 // pprIncidentEdges returns the walkable live edges touching any frontier node,

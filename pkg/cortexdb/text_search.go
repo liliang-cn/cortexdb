@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/liliang-cn/cortexdb/v2/internal/chunkset"
 	"github.com/liliang-cn/cortexdb/v2/pkg/observability"
 	"github.com/liliang-cn/cortexdb/v2/pkg/sqldialect"
 
@@ -30,6 +31,7 @@ const defaultSearchTopK = 10
 // are fused; the scores returned are then fused ranks, at most 1/61 for
 // each list that holds the row, not of the threshold's scale.
 type TextSearchOptions struct {
+	eligibleChunks   string
 	Collection       string
 	TopK             int
 	Threshold        float64
@@ -662,6 +664,15 @@ func ftsSearchQuery(d sqldialect.Dialect, query string, opts TextSearchOptions) 
 		collectionArgs = append(collectionArgs, opts.Collection)
 	}
 
+	if opts.eligibleChunks != "" {
+		if d.Kind() == sqldialect.SQLite && !core.BelowTrigramFloor(query) {
+			ranked, args := core.SQLiteScopedFTSRanking(opts.eligibleChunks, query, query)
+			return "SELECT " + columns + ", r.score FROM (" + ranked + ") r JOIN embeddings e ON e.rowid=r.rid LEFT JOIN collections c ON c.id=e.collection_id ORDER BY r.score,e.rowid", append(args, opts.TopK)
+		}
+		collectionClause += " AND " + chunkset.Predicate(d.Kind(), "e.id")
+		collectionArgs = append(collectionArgs, opts.eligibleChunks)
+	}
+
 	// PostgreSQL has no FTS5 and no rowid, so the whole shape differs — not
 	// just the spelling. The routing does not: PostgresLexicalCondition calls
 	// the same ContainsCJK and BelowTrigramFloor this function does, so a
@@ -709,6 +720,7 @@ func ftsSearchQuery(d sqldialect.Dialect, query string, opts TextSearchOptions) 
 
 func (db *DB) ftsSearch(ctx context.Context, query string, opts TextSearchOptions) ([]core.ScoredEmbedding, error) {
 	defer observability.Time(ctx, "lexical")()
+	opts.eligibleChunks = chunkset.JSON(ctx)
 	querySQL, args := ftsSearchQuery(db.Dialect(), query, opts)
 	rows, err := db.query(ctx, querySQL, args...)
 	if err != nil {

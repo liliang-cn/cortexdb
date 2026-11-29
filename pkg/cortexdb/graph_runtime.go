@@ -84,11 +84,6 @@ func (db *DB) expandGraphChunkNeighborhoods(ctx context.Context, chunkResults ma
 	remainingBudget := runtime.MaxTraversalNodes
 	for depth := 0; depth < opts.MaxHops && len(frontierScores) > 0 && remainingBudget > 0; depth++ {
 		frontierIDs := topScoredIDs(frontierScores, remainingBudget)
-		edgeMap, err := db.graphEdgesByNodeIDs(ctx, frontierIDs, "both")
-		if err != nil {
-			return nil, err
-		}
-
 		nextScores := make(map[string]float64)
 		take := func(frontierID, neighborID string) {
 			if _, seen := visited[neighborID]; seen {
@@ -103,6 +98,11 @@ func (db *DB) expandGraphChunkNeighborhoods(ctx context.Context, chunkResults ma
 				return nil, err
 			}
 		} else {
+			edgeMap, err := db.graphEdgesByNodeIDs(ctx, frontierIDs, "both")
+			if err != nil {
+				return nil, err
+			}
+
 			for _, frontierID := range frontierIDs {
 				for _, edge := range edgeMap[frontierID] {
 					neighborID := edge.FromNodeID
@@ -278,30 +278,44 @@ func (db *DB) entityLinkedChunks(ctx context.Context, entityIDs []string, collec
 		}
 	}
 	scores := make(map[string]float64)
-	for _, batch := range stringChunks(specific, 1) {
-		placeholders, args := sqlPlaceholders(batch)
-		// edge_type is read, not filtered on, for the reason mentionCounts gives.
-		rows, err := db.query(ctx, `SELECT from_node_id, to_node_id, COALESCE(edge_type, '') FROM graph_edges
+	if scope := pprScopeOf(ctx); scope != nil {
+		for _, id := range specific {
+			edges, err := scope.edges(ctx, id, "in")
+			if err != nil {
+				return nil, err
+			}
+			for _, e := range edges {
+				if e.EdgeType == "mentions" && !strings.HasPrefix(e.FromNodeID, memoryGraphNodePrefix) {
+					scores[e.FromNodeID] += 1 / float64(counts[id])
+				}
+			}
+		}
+	} else {
+		for _, batch := range stringChunks(specific, 1) {
+			placeholders, args := sqlPlaceholders(batch)
+			// edge_type is read, not filtered on, for the reason mentionCounts gives.
+			rows, err := db.query(ctx, `SELECT from_node_id, to_node_id, COALESCE(edge_type, '') FROM graph_edges
 			WHERE to_node_id IN (`+placeholders+`)`, args...)
-		if err != nil {
-			return nil, fmt.Errorf("load entity mentions: %w", err)
-		}
-		for rows.Next() {
-			var from, to, edgeType string
-			if err := rows.Scan(&from, &to, &edgeType); err != nil {
+			if err != nil {
+				return nil, fmt.Errorf("load entity mentions: %w", err)
+			}
+			for rows.Next() {
+				var from, to, edgeType string
+				if err := rows.Scan(&from, &to, &edgeType); err != nil {
+					_ = rows.Close()
+					return nil, fmt.Errorf("scan entity mention: %w", err)
+				}
+				if edgeType != "mentions" || strings.HasPrefix(from, memoryGraphNodePrefix) {
+					continue
+				}
+				scores[from] += 1 / float64(counts[to])
+			}
+			if err := rows.Err(); err != nil {
 				_ = rows.Close()
-				return nil, fmt.Errorf("scan entity mention: %w", err)
+				return nil, err
 			}
-			if edgeType != "mentions" || strings.HasPrefix(from, memoryGraphNodePrefix) {
-				continue
-			}
-			scores[from] += 1 / float64(counts[to])
-		}
-		if err := rows.Err(); err != nil {
 			_ = rows.Close()
-			return nil, err
 		}
-		_ = rows.Close()
 	}
 	if len(scores) == 0 {
 		return nil, nil

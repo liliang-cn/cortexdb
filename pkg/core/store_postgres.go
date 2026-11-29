@@ -28,6 +28,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/liliang-cn/cortexdb/v2/internal/chunkset"
 	"github.com/liliang-cn/cortexdb/v2/pkg/sqldialect"
 )
 
@@ -331,7 +332,8 @@ func (s *PostgresStore) search(ctx context.Context, query []float32, opts Search
 		topK = 10
 	}
 
-	if s.binary && opts.Collection == "" && len(opts.Filter) == 0 {
+	ids := chunkset.JSON(ctx)
+	if s.binary && ids == "" && opts.Collection == "" && len(opts.Filter) == 0 {
 		return s.searchBinary(ctx, query, topK, opts.Threshold)
 	}
 
@@ -353,6 +355,13 @@ func (s *PostgresStore) search(ctx context.Context, query []float32, opts Search
 		where = append(where, fmt.Sprintf("metadata @> $%d::jsonb", len(args)))
 	}
 
+	order := "vector <=> $1"
+	if ids != "" {
+		args = append(args, ids)
+		where = append(where, fmt.Sprintf("id IN (SELECT jsonb_array_elements_text($%d::jsonb))", len(args)))
+		// A plain distance ORDER BY can choose a global approximate index.
+		order = "(vector <=> $1) + 0, id"
+	}
 	clause := ""
 	if len(where) > 0 {
 		clause = " WHERE " + strings.Join(where, " AND ")
@@ -365,8 +374,8 @@ func (s *PostgresStore) search(ctx context.Context, query []float32, opts Search
 	q := fmt.Sprintf(`
 		SELECT %s, 1 - (vector <=> $1) AS score
 		FROM embeddings%s
-		ORDER BY vector <=> $1
-		LIMIT $%d`, pgSearchColumns, clause, len(args))
+		ORDER BY %s
+		LIMIT $%d`, pgSearchColumns, clause, order, len(args))
 
 	tx, err := s.beginVectorScan(ctx, topK, clause != "")
 	if err != nil {

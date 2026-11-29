@@ -52,7 +52,7 @@ import (
 // withoutExpiredDocuments and servedEdges make fail closed on their own.
 func (db *DB) walkAdmit(ctx context.Context) graph.StepFilter {
 	if scope, _ := callerScopeOf(ctx); scope.Knowledge == nil && scope.Memory == nil {
-		return nil
+		return pprStepFilter(ctx)
 	}
 	served := map[string]bool{}
 	return func(ctx context.Context, from string, edges []*graph.GraphEdge) ([]*graph.GraphEdge, error) {
@@ -78,7 +78,11 @@ func (db *DB) walkAdmit(ctx context.Context) graph.StepFilter {
 			}
 		}
 		toServed := slices.DeleteFunc(slices.Clone(edges), func(edge *graph.GraphEdge) bool { return !served[farEnd(edge, from)] })
-		return db.servedEdges(ctx, toServed), nil
+		kept := db.servedEdges(ctx, toServed)
+		if scope := pprScopeOf(ctx); scope != nil {
+			return scope.admit(ctx, from, kept)
+		}
+		return kept, nil
 	}
 }
 

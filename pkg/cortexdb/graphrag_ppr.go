@@ -288,6 +288,17 @@ func (db *DB) queryEntityNodeIDs(ctx context.Context, query string, entityNames 
 	if err != nil {
 		return nil, fmt.Errorf("match query entities: %w", err)
 	}
+	if scope := pprScopeOf(ctx); scope != nil {
+		for id := range present {
+			stats, err := scope.entityStats(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			if !stats.known {
+				delete(present, id)
+			}
+		}
+	}
 	for _, id := range hinted {
 		if present[id] {
 			found[id] = struct{}{}
@@ -416,6 +427,16 @@ func plausibleSingleTokenEntity(t queryEntityToken) bool {
 // entity — the denominator of HippoRAG's node specificity.
 func (db *DB) mentionCounts(ctx context.Context, entityIDs []string) (map[string]int, error) {
 	counts := make(map[string]int, len(entityIDs))
+	if scope := pprScopeOf(ctx); scope != nil {
+		for _, id := range entityIDs {
+			stats, err := scope.entityStats(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			counts[id] = stats.mentions
+		}
+		return counts, nil
+	}
 	for _, batch := range stringChunks(entityIDs, 1) {
 		placeholders, args := sqlPlaceholders(batch)
 		// Grouped by type rather than filtered on it, so the walk's covering
@@ -505,7 +526,15 @@ func (db *DB) dropHubEntities(ctx context.Context, entityIDs []string, counts ma
 		// A walk over both stores (#272): chunks and memories are passages.
 		count, args = `SELECT COUNT(*) FROM graph_nodes WHERE node_type IN ('chunk', 'memory')`, nil
 	}
-	if err := db.queryRow(ctx, count, args...).Scan(&passages); err != nil {
+	if scope := pprScopeOf(ctx); scope != nil {
+		passages = len(scope.passages)
+		switch passageNodeType {
+		case "memory":
+			passages = scope.memoryPassages
+		case "chunk":
+			passages -= scope.memoryPassages
+		}
+	} else if err := db.queryRow(ctx, count, args...).Scan(&passages); err != nil {
 		return nil, fmt.Errorf("count passages: %w", err)
 	}
 	limit := max(pprHubMinMentions, int(pprHubShare*float64(passages)))
@@ -526,6 +555,7 @@ func (db *DB) runPPR(ctx context.Context, seeds map[string]float64, opts PPRRetr
 		return nil, nil
 	}
 	res, err := db.graph.PersonalizedPageRank(ctx, seeds, graph.PPROptions{
+		Admit:           pprStepFilter(ctx),
 		Damping:         opts.Damping,
 		EdgeTypeWeights: opts.EdgeTypeWeights,
 		MaxFrontier:     pprMaxFrontier,
@@ -648,7 +678,11 @@ func (db *DB) searchKnowledgePPR(ctx context.Context, req KnowledgeSearchRequest
 	byID := make(map[string]GraphRAGChunkResult, pool)
 	ids := make([]string, 0, len(first.Chunks))
 	scores := make([]float64, 0, len(first.Chunks))
-	for i, c := range first.Chunks {
+	for _, c := range first.Chunks {
+		if s := pprScopeOf(ctx); s != nil && !s.passages[c.ID] {
+			continue
+		}
+		i := len(ids)
 		passages[c.ID] = &pprRankedPassage{id: c.ID, firstRank: i + 1, firstScore: c.Score}
 		byID[c.ID] = c
 		ids = append(ids, c.ID)
@@ -667,9 +701,7 @@ func (db *DB) searchKnowledgePPR(ctx context.Context, req KnowledgeSearchRequest
 		return nil, fmt.Errorf("personalized pagerank: %w", err)
 	}
 
-	// Only nodes that are stored chunks in scope are passages; the walk also
-	// crosses other collections and node kinds, which it may but must not
-	// return.
+	// Load the stored passages reached by the walk.
 	walkedIDs := make([]string, 0, len(walked))
 	for _, w := range walked {
 		walkedIDs = append(walkedIDs, w.NodeID)

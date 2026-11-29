@@ -3,6 +3,7 @@ package cortexdb
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -83,6 +84,9 @@ type hitWalk struct {
 // walkFromHits seeds a walk with the entities the first hits mention (and
 // those the query names) and runs it, keeping the passages keep accepts.
 func (db *DB) walkFromHits(ctx context.Context, query string, entityNames []string, passageNodeType string, hitNodeIDs []string, keep func(id string) bool) (*hitWalk, error) {
+	if scope := pprScopeOf(ctx); scope != nil {
+		hitNodeIDs = slices.DeleteFunc(hitNodeIDs, func(id string) bool { return !scope.passages[id] })
+	}
 	if len(hitNodeIDs) > hitSeedPassages {
 		hitNodeIDs = hitNodeIDs[:hitSeedPassages]
 	}
@@ -92,6 +96,7 @@ func (db *DB) walkFromHits(ctx context.Context, query string, entityNames []stri
 	}
 	opts := (*PPRRetrievalOptions)(nil).resolved()
 	res, err := db.graph.PersonalizedPageRank(ctx, seeds, graph.PPROptions{
+		Admit:           pprStepFilter(ctx),
 		Damping:         opts.Damping,
 		EdgeTypeWeights: opts.EdgeTypeWeights,
 		MaxFrontier:     pprMaxFrontier,
@@ -195,6 +200,20 @@ func (db *DB) hitEntitySeeds(ctx context.Context, query string, entityNames []st
 // memory) mentions.
 func (db *DB) passageEntityIDs(ctx context.Context, passageIDs []string) (map[string][]string, error) {
 	out := make(map[string][]string, len(passageIDs))
+	if scope := pprScopeOf(ctx); scope != nil {
+		for _, id := range passageIDs {
+			edges, err := scope.edges(ctx, id, "out")
+			if err != nil {
+				return nil, err
+			}
+			for _, e := range edges {
+				if e.EdgeType == "mentions" && strings.HasPrefix(e.ToNodeID, EntityNodeIDPrefix) {
+					out[id] = append(out[id], e.ToNodeID)
+				}
+			}
+		}
+		return out, nil
+	}
 	for _, batch := range stringChunks(passageIDs, 1) {
 		placeholders, args := sqlPlaceholders(batch)
 		rows, err := db.query(ctx, `SELECT from_node_id, to_node_id FROM graph_edges
@@ -576,6 +595,34 @@ func (b *KnowledgeMemory) recallWalk(ctx context.Context, req KnowledgeMemoryRec
 			chunkIDs = append(chunkIDs, c.ID)
 		}
 	}
+	if len(memIDs)+len(chunkIDs) == 0 {
+		return nil, nil
+	}
+	var filters *RetrievalFilters
+	var bucket string
+	if memResp != nil {
+		filters = memResp.Plan.Filters
+		f := filters
+		if f == nil {
+			f = &RetrievalFilters{}
+		}
+		var err error
+		_, bucket, err = resolveMemoryBucket(firstNonEmpty(req.Scope, f.Scope), firstNonEmpty(req.UserID, f.UserID), firstNonEmpty(req.SessionID, f.SessionID), firstNonEmpty(req.Namespace, f.Namespace))
+		if err != nil {
+			return nil, err
+		}
+	}
+	if knResp != nil {
+		filters = knResp.Plan.Filters
+	}
+	ctx, err := db.withPPRScope(ctx, applyRetrievalPlanCollection(req.Collection, filters), filters, bucket)
+	if err != nil {
+		return nil, err
+	}
+	if scope := pprScopeOf(ctx); scope != nil {
+		memIDs = slices.DeleteFunc(memIDs, func(id string) bool { return !scope.passages[id] })
+		chunkIDs = slices.DeleteFunc(chunkIDs, func(id string) bool { return !scope.passages[id] })
+	}
 	// Taken alternately, so each store's best hits seed the walk at the same
 	// weight; twice the single-store count, so neither store's head is cut.
 	hitIDs := interleaveStrings(nil, memIDs, chunkIDs)
@@ -593,6 +640,7 @@ func (b *KnowledgeMemory) recallWalk(ctx context.Context, req KnowledgeMemoryRec
 	if len(seeds) > 0 {
 		opts := (*PPRRetrievalOptions)(nil).resolved()
 		res, err := db.graph.PersonalizedPageRank(ctx, seeds, graph.PPROptions{
+			Admit:           pprStepFilter(ctx),
 			Damping:         opts.Damping,
 			EdgeTypeWeights: opts.EdgeTypeWeights,
 			MaxFrontier:     pprMaxFrontier,
@@ -620,20 +668,14 @@ func (b *KnowledgeMemory) recallWalk(ctx context.Context, req KnowledgeMemoryRec
 	}
 
 	if memResp != nil {
-		bucketID := ""
-		if len(memResp.Results) > 0 {
-			bucketID = memResp.Results[0].Memory.SessionID
-		} else if _, id, err := resolveMemoryBucket(req.Scope, req.UserID, req.SessionID, req.Namespace); err == nil {
-			bucketID = id
-		}
-		if ok, err := db.memoryReadPermitted(ctx, bucketID); err != nil {
+		if ok, err := db.memoryReadPermitted(ctx, bucket); err != nil {
 			return nil, err
-		} else if ok && bucketID != "" {
+		} else if ok && bucket != "" {
 			topK := req.TopKMemories
 			if topK <= 0 {
 				topK = 5
 			}
-			hits, reached := db.fuseMemoryWithWalk(ctx, memResp.Results, bucketID, topK, walk)
+			hits, reached := db.fuseMemoryWithWalk(ctx, memResp.Results, bucket, topK, walk)
 			memResp.Results = hits
 			memResp.Decision.UseGraph = walk.seeds > 0
 			memResp.Decision.Reason = walkReason(memResp.Decision.Reason, walk, reached)
@@ -683,6 +725,16 @@ func (b *KnowledgeMemory) recallWalk(ctx context.Context, req KnowledgeMemoryRec
 // seeds anyway; neither leads the walk anywhere new.
 func (db *DB) entitiesWithRelations(ctx context.Context, entityIDs []string) (map[string]bool, error) {
 	out := make(map[string]bool, len(entityIDs))
+	if scope := pprScopeOf(ctx); scope != nil {
+		for _, id := range entityIDs {
+			stats, err := scope.entityStats(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			out[id] = stats.related
+		}
+		return out, nil
+	}
 	for _, batch := range stringChunks(entityIDs, 2) {
 		placeholders, args := sqlPlaceholders(batch)
 		rows, err := db.query(ctx, `SELECT from_node_id, to_node_id FROM graph_edges

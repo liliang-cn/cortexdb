@@ -34,6 +34,8 @@ import (
 	"log"
 	"sort"
 	"strings"
+
+	"github.com/liliang-cn/cortexdb/v2/internal/chunkset"
 )
 
 // --- placeholder bookkeeping -------------------------------------------------
@@ -224,6 +226,10 @@ func (s *PostgresStore) lexicalArm(ctx context.Context, textQuery string, opts H
 	// another, and with no vector supplied it is the only arm, so the filter
 	// the caller asked for would have no effect at all.
 	where = append(where, s.optionWhere(args, opts.SearchOptions)...)
+
+	if ids := chunkset.JSON(ctx); ids != "" {
+		where = append(where, "id IN (SELECT jsonb_array_elements_text("+args.add(ids)+"::jsonb))")
+	}
 
 	// Ranking is available only on the tsquery branch. CJK goes through LIKE
 	// — pg_trgm accelerates it but does not score it — so those rows are

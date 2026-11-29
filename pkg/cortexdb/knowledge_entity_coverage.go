@@ -352,11 +352,11 @@ func (db *DB) sharedNeighbours(ctx context.Context, ids []string, limit int) ([]
 	placeholders, args := sqlPlaceholders(ids)
 	skip := append([]string{"mentions", "has_chunk", "next"}, OntologyDraftCoOccurrenceEdgeTypes...)
 	skipPH, skipArgs := sqlPlaceholders(skip)
-	q := `SELECT x.nb, x.named, COALESCE(n.content, '') FROM (
-			SELECT to_node_id AS nb, from_node_id AS named FROM graph_edges
+	q := `SELECT x.edge, x.nb, x.named, COALESCE(n.content, '') FROM (
+			SELECT id AS edge, to_node_id AS nb, from_node_id AS named FROM graph_edges
 			WHERE from_node_id IN (` + placeholders + `) AND COALESCE(edge_type, '') NOT IN (` + skipPH + `)
 			UNION
-			SELECT from_node_id AS nb, to_node_id AS named FROM graph_edges
+			SELECT id AS edge, from_node_id AS nb, to_node_id AS named FROM graph_edges
 			WHERE to_node_id IN (` + placeholders + `) AND COALESCE(edge_type, '') NOT IN (` + skipPH + `)
 		) x JOIN graph_nodes n ON n.id = x.nb
 		WHERE COALESCE(n.node_type, '') NOT IN ('chunk', 'document') AND x.nb NOT IN (` + placeholders + `)`
@@ -365,24 +365,52 @@ func (db *DB) sharedNeighbours(ctx context.Context, ids []string, limit int) ([]
 	if err != nil {
 		return nil, fmt.Errorf("shared neighbours: %w", err)
 	}
-	byID := map[string]*sharedNeighbour{}
-	for rows.Next() {
-		var nb, of, name string
-		if err := rows.Scan(&nb, &of, &name); err != nil {
-			_ = rows.Close()
-			return nil, err
+	type link struct{ edge, nb, of, name string }
+	var links []link
+	var edgeIDs []string
+	if err := eachRow(rows, func() error {
+		var v link
+		if err := rows.Scan(&v.edge, &v.nb, &v.of, &v.name); err != nil {
+			return err
 		}
-		s := byID[nb]
-		if s == nil {
-			s = &sharedNeighbour{id: nb, name: name}
-			byID[nb] = s
+		links = append(links, v)
+		if pprScopeOf(ctx) != nil {
+			edgeIDs = append(edgeIDs, v.edge)
 		}
-		if !slices.Contains(s.of, of) {
-			s.of = append(s.of, of)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	var allowed map[string]bool
+	if scope := pprScopeOf(ctx); scope != nil {
+		allowed = map[string]bool{}
+		for _, batch := range laneIDBatches(edgeIDs, asOfVariables) {
+			edges, err := db.graph.GetEdgesBatch(ctx, batch)
+			if err != nil {
+				return nil, err
+			}
+			edges, err = scope.admit(ctx, "", edges)
+			if err != nil {
+				return nil, err
+			}
+			for _, e := range edges {
+				allowed[e.ID] = true
+			}
 		}
 	}
-	if err := rows.Close(); err != nil {
-		return nil, err
+	byID := map[string]*sharedNeighbour{}
+	for _, v := range links {
+		if allowed != nil && !allowed[v.edge] {
+			continue
+		}
+		s := byID[v.nb]
+		if s == nil {
+			s = &sharedNeighbour{id: v.nb, name: v.name}
+			byID[v.nb] = s
+		}
+		if !slices.Contains(s.of, v.of) {
+			s.of = append(s.of, v.of)
+		}
 	}
 	var out []sharedNeighbour
 	var outIDs []string

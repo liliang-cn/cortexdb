@@ -10,6 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/liliang-cn/cortexdb/v2/internal/chunkset"
 	"github.com/liliang-cn/cortexdb/v2/pkg/core"
 )
 
@@ -412,6 +413,10 @@ func (db *DB) searchTextCJK(ctx context.Context, query string, opts TextSearchOp
 		collectionArgs = append(collectionArgs, opts.Collection)
 	}
 
+	if ids := chunkset.JSON(ctx); ids != "" {
+		collectionClause += " AND " + chunkset.Predicate(db.Dialect().Kind(), "e.id")
+		collectionArgs = append(collectionArgs, ids)
+	}
 	var corpusSize int
 	var avgLen float64
 	if err := db.queryRow(ctx, `
