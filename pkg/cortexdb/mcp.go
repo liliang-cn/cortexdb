@@ -538,6 +538,13 @@ func (db *DB) NewMCPServer(opts MCPServerOptions) *mcp.Server {
 		}
 		return *resp, nil
 	})
+	addGraphRAGMCPTool(server, definitions["graph_export_page"], func(ctx context.Context, req GraphExportPageRequest) (GraphExportPageResponse, error) {
+		resp, err := db.ExportGraphPage(ctx, req)
+		if err != nil || resp == nil {
+			return GraphExportPageResponse{}, err
+		}
+		return *resp, nil
+	})
 
 	addGraphRAGMCPTool(server, definitions["memory_standing_rules"], func(ctx context.Context, req StandingRulesRequest) (StandingRulesResponse, error) {
 		resp, err := db.StandingRules(ctx, req)

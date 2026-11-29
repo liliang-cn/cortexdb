@@ -175,8 +175,14 @@ db, _ = cortexdb.Open(cortexdb.DefaultConfig("postgres://u:pw@host:5432/cortex")
   `graph_nodes`/`graph_edges` in the same database and the same transaction as
   the vectors, with SPARQL/RDFS/SHACL implemented over that SQL. `pkg/sqldialect`
   is dialect adaptation (placeholders, BLOB→BYTEA, error text, JSON accessors),
-  not a query builder — it does not reach Cypher. Export with
-  `knowledge_graph_export` instead and keep CortexDB as the system of record.
+  not a query builder — it does not reach Cypher. Export instead and keep
+  CortexDB as the system of record: `knowledge_graph_export` for RDF, and
+  `cortexdb graph export-neo4j [out-dir]` for Neo4j — `nodes.csv` and
+  `relationships.csv` for `neo4j-admin database import full` (labels
+  `CortexNode` + the node type, typed property columns), or `--cypher` for an
+  `import.cypher` of `UNWIND … MERGE` batches. It reads the shared brain under
+  `CORTEXDB_REMOTE` through the paged `graph_export_page` tool (`kind`
+  `nodes`/`edges`, `cursor`); in Go, `db.ExportNeo4j`. No vectors, no chunks.
 
 ## Knowledge and Memory
 

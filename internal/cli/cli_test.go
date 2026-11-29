@@ -529,7 +529,7 @@ func TestCompletion(t *testing.T) {
 		want  string
 	}{
 		{[]string{"gr"}, "graph "},
-		{[]string{"graph", ""}, "html |3d |update |cleanup |resolve-entities "},
+		{[]string{"graph", ""}, "html |3d |export-neo4j |update |cleanup |resolve-entities "},
 		{[]string{"graph", "html", "--o"}, "--organize "},
 		{[]string{"--db", "x.db", "graph", "html", "--o"}, "--organize "},
 		{[]string{"tool", "call", "memory_s"}, "memory_save "},

@@ -188,9 +188,28 @@ and discard the SPARQL/RDFS/SHACL implementation for a Cypher rewrite.
 accessors) and leaves the SQL text in place — it is dialect adaptation, not a
 query builder, and it does not reach as far as Cypher.
 
-If you want a graph database's query language over this data, export to it —
-`knowledge_graph_export` emits N-Triples/N-Quads/Turtle/TriG/JSON-LD — and keep CortexDB as the
-system of record.
+If you want a graph database's query language over this data, export to it and keep CortexDB
+as the system of record. `knowledge_graph_export` emits the RDF triples as
+N-Triples/N-Quads/Turtle/TriG/JSON-LD. For Neo4j, `cortexdb graph export-neo4j [out-dir]`
+writes the entity graph (every node and edge but the chunks and the edges that touch them):
+
+- by default `nodes.csv` and `relationships.csv` for `neo4j-admin database import full`, into
+  an empty database. Every node has the label `CortexNode` and its type as a second label;
+  edges become relationships of their type (`RELATED_TO` when they have none) with their id and
+  weight. Properties are typed columns (`long`, `double`, `boolean`, `string` and their
+  arrays); a value Neo4j cannot hold (an object, a list of mixed values) and a column whose
+  values disagree in kind are written as text. The command prints the import line, with the
+  `--array-delimiter=U+001F --multiline-fields=true` the files need.
+- with `--cypher`, `import.cypher` for `cypher-shell -f`, into a running database: a
+  uniqueness constraint on `CortexNode.id`, then `UNWIND … MERGE` batches, so a second run
+  updates rather than duplicates.
+
+Vectors are not written. With `CORTEXDB_REMOTE` set it reads the shared brain, a page at a time
+through `graph_export_page` (`kind` `nodes` or `edges`, `cursor`, `limit` up to 2000), which a
+program can also call itself; in Go, `db.ExportNeo4j(ctx, cortexdb.Neo4jExportOptions{Dir: …})`.
+An edge whose end was written after the nodes were read is left out and counted. On a brain of
+6,393 entities and 13,829 relationships the CSV export takes under 2 s and `neo4j-admin` loads
+it in 50 s.
 
 ### The seam that does fit: external retrieval lanes
 
@@ -710,7 +729,7 @@ cortexdb get m1 m2                                          # memory_get
 
 `--arg key=value` is typed by the tool's schema (a string stays a string; numbers, booleans and JSON objects are parsed; an array grows by one element per `--arg` or takes a JSON array) and wins over `--json` (`--json -` reads stdin). A destructive tool runs with `--yes` or after a yes at a terminal; without a terminal it is refused, so a script never deletes by accident.
 
-The modes of `cortexdb-mcp-stdio` are subcommands: `cortexdb doctor`, `graph html|3d|update|cleanup|resolve-entities`, `memory html|export|sync|usage|reembed`, `import agent-memory|code-graph|learning-graph`, `learn path|next|mastered`, `multi-hop`, `global-search`, `facts-as-of`, `recall-eval`, `sweep-expired`, and the agent hooks under `hook`. `cortexdb-mcp-stdio --<mode>` keeps working, and `cortexdb-mcp-stdio` with no arguments is still the MCP server (`cortexdb serve`).
+The modes of `cortexdb-mcp-stdio` are subcommands: `cortexdb doctor`, `graph html|3d|export-neo4j|update|cleanup|resolve-entities`, `memory html|export|sync|usage|reembed`, `import agent-memory|code-graph|learning-graph`, `learn path|next|mastered`, `multi-hop`, `global-search`, `facts-as-of`, `recall-eval`, `sweep-expired`, and the agent hooks under `hook`. `cortexdb-mcp-stdio --<mode>` keeps working, and `cortexdb-mcp-stdio` with no arguments is still the MCP server (`cortexdb serve`).
 
 Every command takes `--db PATH`, `--remote HOST:PORT`, `--remote-token-file PATH` (the token is never an argument), `--format text|json` and `--quiet`; a flag wins over the environment variable it names. `--format json` prints one JSON value: a tool's structured result, or the JSON text it returned, or `{"text": …}`. `-h`/`--help` works on every command, and a mistyped command or flag exits 2 with a suggestion instead of starting the server. Exit codes: 0 done, 1 failed, 2 wrong command line.
 

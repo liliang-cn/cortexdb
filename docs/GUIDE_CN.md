@@ -172,8 +172,24 @@ Neo4j 意味着：图与向量分家且两者之间没有事务；GraphRAG 的"�
 BLOB→BYTEA、"duplicate column" 错误文本、JSON 取值），SQL 文本原地保留 ——
 它是方言适配，不是查询构造器，够不到 Cypher。
 
-如果想用图数据库的查询语言处理这些数据，就导出过去 —— `knowledge_graph_export`
-输出 N-Triples/N-Quads/Turtle/TriG/JSON-LD —— 并让 CortexDB 继续做事实来源。
+如果想用图数据库的查询语言处理这些数据，就导出过去，并让 CortexDB 继续做事实来源。
+`knowledge_graph_export` 把 RDF 三元组输出为 N-Triples/N-Quads/Turtle/TriG/JSON-LD。
+给 Neo4j 用的是 `cortexdb graph export-neo4j [输出目录]`，导出实体图（除 chunk 和连着 chunk
+的边以外的所有节点和边）：
+
+- 默认写 `nodes.csv` 和 `relationships.csv`，给 `neo4j-admin database import full` 导入空库。
+  每个节点带 `CortexNode` 标签，节点类型作为第二个标签；边变成同类型的关系（没有类型的叫
+  `RELATED_TO`），带上 id 和 weight。属性是带类型的列（`long`、`double`、`boolean`、`string`
+  及其数组）；Neo4j 存不了的值（对象、混合类型的列表）以及各行类型不一致的列写成文本。
+  命令会打印导入命令，带上这些文件需要的 `--array-delimiter=U+001F --multiline-fields=true`。
+- 加 `--cypher` 则写 `import.cypher`，用 `cypher-shell -f` 导入正在运行的库：先建
+  `CortexNode.id` 唯一约束，再分批 `UNWIND … MERGE`，所以重复执行是更新而不是重复写入。
+
+向量不导出。设置了 `CORTEXDB_REMOTE` 时读共享大脑，经 `graph_export_page`
+（`kind` 为 `nodes` 或 `edges`，`cursor`，`limit` 最大 2000）一页一页读，程序也可以自己调用；
+Go 里是 `db.ExportNeo4j(ctx, cortexdb.Neo4jExportOptions{Dir: …})`。在节点读完之后才写入的端点，
+其边会被略过并计数。6,393 个实体、13,829 条关系的大脑，CSV 导出不到 2 秒，`neo4j-admin`
+导入 50 秒。
 
 ### 真正合适的接口：外部召回通道
 
@@ -563,7 +579,7 @@ cortexdb get m1 m2                                # memory_get
 
 `--arg key=value` 按工具的 schema 定类型（字符串还是字符串；数字、布尔、JSON 对象会解析；数组每个 `--arg` 加一个元素，或者直接给 JSON 数组），并且覆盖 `--json` 里的同名参数（`--json -` 从 stdin 读）。destructive 的工具要 `--yes`，或者在终端里回答 yes；没有终端就直接拒绝，脚本不会误删。
 
-`cortexdb-mcp-stdio` 的各个模式都成了子命令：`cortexdb doctor`、`graph html|3d|update|cleanup|resolve-entities`、`memory html|export|sync|usage|reembed`、`import agent-memory|code-graph|learning-graph`、`learn path|next|mastered`、`multi-hop`、`global-search`、`facts-as-of`、`recall-eval`、`sweep-expired`，agent 的 hook 在 `hook` 下面。`cortexdb-mcp-stdio --<模式>` 照旧能用，不带参数的 `cortexdb-mcp-stdio` 仍然是 MCP server（即 `cortexdb serve`）。
+`cortexdb-mcp-stdio` 的各个模式都成了子命令：`cortexdb doctor`、`graph html|3d|export-neo4j|update|cleanup|resolve-entities`、`memory html|export|sync|usage|reembed`、`import agent-memory|code-graph|learning-graph`、`learn path|next|mastered`、`multi-hop`、`global-search`、`facts-as-of`、`recall-eval`、`sweep-expired`，agent 的 hook 在 `hook` 下面。`cortexdb-mcp-stdio --<模式>` 照旧能用，不带参数的 `cortexdb-mcp-stdio` 仍然是 MCP server（即 `cortexdb serve`）。
 
 所有命令都接受 `--db PATH`、`--remote HOST:PORT`、`--remote-token-file PATH`（token 不放在参数里）、`--format text|json` 和 `--quiet`；参数优先于对应的环境变量。`--format json` 只输出一个 JSON 值：工具的结构化结果，或者它返回的 JSON 文本，否则是 `{"text": …}`。每个命令都有 `-h`/`--help`；命令或参数打错了会以退出码 2 退出并给出建议，不会去启动 server。退出码：0 成功，1 失败，2 命令行有误。
 

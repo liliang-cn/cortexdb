@@ -988,6 +988,12 @@ func (t *GraphRAGToolbox) Call(ctx context.Context, name string, input json.RawM
 			return nil, fmt.Errorf("decode %s: %w", name, err)
 		}
 		return t.db.ListGraphAll(ctx, req)
+	case "graph_export_page":
+		var req GraphExportPageRequest
+		if err := json.Unmarshal(input, &req); err != nil {
+			return nil, fmt.Errorf("decode %s: %w", name, err)
+		}
+		return t.db.ExportGraphPage(ctx, req)
 	case "memory_get":
 		var req MemoryGetRequest
 		if err := json.Unmarshal(input, &req); err != nil {

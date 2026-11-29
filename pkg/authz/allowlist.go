@@ -344,6 +344,7 @@ var refusedTools = map[string]string{
 	"get_chunks":                            "names chunks, whose document the guard does not load",
 	"build_context":                         "names chunks, whose document the guard does not load",
 	"graph_list_all":                        "lists the whole stored graph, which the facade does not hold to a caller scope",
+	"graph_export_page":                     "reads the whole stored graph with its properties, which the facade does not hold to a caller scope",
 	"graph_cypher_query":                    "queries the whole stored graph, which the facade does not hold to a caller scope",
 	"rank_graph_nodes":                      "ranks every node of the stored graph, which the facade does not hold to a caller scope",
 	"predict_graph_edges":                   "predicts edges from the whole stored graph, which the facade does not hold to a caller scope",
