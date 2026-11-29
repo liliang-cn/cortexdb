@@ -45,6 +45,7 @@ func TestTheVectorIndexIsReadFromTheEnvironment(t *testing.T) {
 }
 
 func TestABadVectorIndexSettingStopsTheServer(t *testing.T) {
+	t.Setenv("CORTEXDB_WAL_AUTOCHECKPOINT", "")
 	for _, tc := range []struct{ index, oversample, says string }{
 		{"hnsw8", "", "CORTEXDB_VECTOR_INDEX"},
 		{"BINARY", "", "CORTEXDB_VECTOR_INDEX"},
@@ -83,6 +84,7 @@ func TestABadVectorIndexSettingStopsTheServer(t *testing.T) {
 // which pgvector refuses past 1000: binary is offered for SQLite only. hnsw
 // on a PostgreSQL DSN is unchanged.
 func TestBinaryIsForASQLiteStore(t *testing.T) {
+	t.Setenv("CORTEXDB_WAL_AUTOCHECKPOINT", "")
 	t.Setenv("CORTEXDB_BINARY_OVERSAMPLE", "")
 	// Every form Open takes for PostgreSQL; nothing listens on port 1, so a
 	// refusal that came too late would fail on the connection instead.
@@ -108,6 +110,7 @@ func TestBinaryIsForASQLiteStore(t *testing.T) {
 // default (8), and none when the shortlist is the whole table. So the misses
 // show which index answered, and that the oversample reached it.
 func TestTheServerSearchesWithTheIndexItNames(t *testing.T) {
+	t.Setenv("CORTEXDB_WAL_AUTOCHECKPOINT", "")
 	rng := rand.New(rand.NewSource(7))
 	vector := func() []float32 {
 		v := make([]float32, 16)

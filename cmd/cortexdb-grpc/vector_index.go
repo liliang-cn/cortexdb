@@ -54,13 +54,21 @@ func vectorIndexFromEnv(config cortexdb.Config) (cortexdb.Config, string, error)
 	return config, "", fmt.Errorf("invalid CORTEXDB_VECTOR_INDEX %q: want hnsw or binary", index)
 }
 
-// openStore opens the store at path with the vector index the environment
-// names, and logs that index, as main logs the embedder.
+// openStore opens the store at path with the vector index and the WAL
+// autocheckpoint the environment names, and logs them, as main logs the
+// embedder.
 func openStore(path string, opts ...cortexdb.Option) (*cortexdb.DB, error) {
 	config, vectorIndex, err := vectorIndexFromEnv(cortexdb.DefaultConfig(path))
 	if err != nil {
 		return nil, err
 	}
+	config, autoCheckpoint, err := walAutoCheckpointFromEnv(config)
+	if err != nil {
+		return nil, err
+	}
 	log.Printf("vector index: %s", vectorIndex)
+	if autoCheckpoint != "" {
+		log.Printf("wal autocheckpoint: %s", autoCheckpoint)
+	}
 	return cortexdb.Open(config, opts...)
 }

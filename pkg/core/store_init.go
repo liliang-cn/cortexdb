@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -343,6 +344,9 @@ func sqliteDSN(path string, r ResourceConfig) string {
 	dsn := fmt.Sprintf("%s?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_pragma=cache_size(-%d)&_pragma=foreign_keys(ON)&_pragma=temp_store(%s)", path, cacheKiB, tempStore)
 	if r.MmapSizeMiB > 0 {
 		dsn += fmt.Sprintf("&_pragma=mmap_size(%d)", int64(r.MmapSizeMiB)<<20)
+	}
+	if r.WALAutoCheckpointPages != 0 {
+		dsn += fmt.Sprintf("&_pragma=wal_autocheckpoint(%d)", min(int64(max(r.WALAutoCheckpointPages, 0)), math.MaxInt32))
 	}
 	return dsn
 }
