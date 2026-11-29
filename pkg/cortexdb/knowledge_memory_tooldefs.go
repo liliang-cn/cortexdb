@@ -382,6 +382,18 @@ func KnowledgeMemoryToolDefinitions() []ToolDefinition {
 			),
 		},
 		{
+			Name:        "graph_export_page",
+			Description: "Read the entity knowledge graph a page at a time with everything an export needs: each node's type, content and properties, each edge's id, ends, type, weight and properties (no vectors). Walk kind \"nodes\" and then kind \"edges\", passing next_cursor back until it comes back empty. Chunks and the edges that touch them are left out, as in graph_list_all. For a view of the graph use graph_list_all; `cortexdb graph export-neo4j` uses this to write the graph for Neo4j.",
+			InputSchema: toolObjectSchema(
+				[]string{"kind"},
+				map[string]any{
+					"kind":   toolEnumSchema("Which walk: \"nodes\" or \"edges\".", "nodes", "edges"),
+					"cursor": toolStringSchema("Resume point from the previous page's next_cursor, of the same kind."),
+					"limit":  toolIntegerSchema("Rows in this page (default 500, at most 2000)."),
+				},
+			),
+		},
+		{
 			Name:        "memory_get",
 			Description: "Fetch a memory by ID, or several at once with memory_ids (at most 100, in the order given, each once; ids that do not exist are listed in missing). A memory a newer one superseded names it in superseded_by, and the memory that holds the current value in current_id.",
 			InputSchema: toolObjectSchema(

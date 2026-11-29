@@ -52,6 +52,7 @@ var readToolsAndTheExpiry = map[string]string{
 	"graph_health":                        "the whole graph",
 	"graph_history":                       "the whole graph",
 	"graph_list_all":                      "the whole graph",
+	"graph_export_page":                   "the whole graph",
 	"graph_property_values":               "the whole graph",
 	"graph_schema":                        "the whole graph",
 	"graph_snapshot":                      "the whole graph",

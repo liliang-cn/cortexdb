@@ -58,7 +58,7 @@ func TestEveryToolAndEveryArgumentIsClassifiedForConfinedKeys(t *testing.T) {
 		"graph_health", "knowledge_memory_consolidate",
 		"knowledge_memory_promote_to_knowledge", "knowledge_memory_reflect", "memory_list_all", "memory_standing_rules",
 		"sweep_expired", "vector_dimension_repair",
-		"graph_list_all", "graph_cypher_query", "rank_graph_nodes", "predict_graph_edges", "disambiguate_mentions", "graph_statistics",
+		"graph_list_all", "graph_export_page", "graph_cypher_query", "rank_graph_nodes", "predict_graph_edges", "disambiguate_mentions", "graph_statistics",
 		"graph_history", "knowledge_graph_history", "ontology_history",
 		"imported_tables_list", "imported_tables_describe", "imported_tables_query"}
 	for _, name := range own {

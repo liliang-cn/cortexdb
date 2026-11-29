@@ -117,13 +117,14 @@ var toolWrites = map[string]bool{
 	"knowledge_graph_infer_explain_match": false,
 
 	// Scoped agent memory.
-	"memory_save":     true,
-	"memory_update":   true,
-	"memory_delete":   true,
-	"memory_get":      false,
-	"memory_search":   false,
-	"memory_list_all": false,
-	"graph_list_all":  false,
+	"memory_save":       true,
+	"memory_update":     true,
+	"memory_delete":     true,
+	"memory_get":        false,
+	"memory_search":     false,
+	"memory_list_all":   false,
+	"graph_list_all":    false,
+	"graph_export_page": false,
 
 	"memory_standing_rules": false,
 
@@ -202,7 +203,7 @@ var toolWrites = map[string]bool{
 // table so that a tool added without a decision cannot slip through by sharing
 // a name with one already listed, and so that a tool quietly disappearing is
 // noticed too. Change it in the same commit that adds the tool and its row.
-const toolCount = 117
+const toolCount = 118
 
 // TestEveryToolDeclaresWhetherItWrites is the test the Mutates doc comment
 // promises: it makes forgetting impossible rather than merely unlikely.
