@@ -205,6 +205,18 @@ type ResourceConfig struct {
 	TempStoreFile bool `json:"tempStoreFile,omitempty"`
 	// MaxOpenConns caps the connection pool (default 25).
 	MaxOpenConns int `json:"maxOpenConns,omitempty"`
+	// WALAutoCheckpointPages is SQLite's wal_autocheckpoint: the commit that
+	// takes the write-ahead log past this many pages folds the log into the
+	// database and syncs the file, inside the write (default 0: SQLite's own
+	// 1000 pages, 4 MB). A negative value turns that off and leaves the
+	// folding to the store's periodic checkpoint and to Close; the log then
+	// holds everything written in between, and a power cut can lose the
+	// commits made since the last checkpoint rather than the last 4 MB.
+	// SQLite reads the threshold as a 32-bit number: a larger one is written
+	// as 2147483647. A write of many megabytes passes the default threshold
+	// at each commit; where a sync reaches the disk, as on Linux, that can be
+	// most of the write.
+	WALAutoCheckpointPages int `json:"walAutoCheckpointPages,omitempty"`
 }
 
 // AutoSaveConfig defines configuration for automatic index snapshot saving

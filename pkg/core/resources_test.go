@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"math"
 	"math/rand"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -291,5 +293,120 @@ func TestLegacySnapshotStillLoads(t *testing.T) {
 	defer func() { _ = store.Close() }()
 	if store.snapshotChanges() != 0 || store.hnswIndex.Size() != len(vecs) {
 		t.Fatalf("legacy snapshot not loaded: %d changes, %d nodes", store.snapshotChanges(), store.hnswIndex.Size())
+	}
+}
+
+// SQLite folds the write-ahead log into the database inside the write that
+// takes the log past wal_autocheckpoint, and syncs the file there. The DSN
+// leaves that at SQLite's default unless the resources say otherwise. SQLite
+// reads the value as a 32-bit number and a larger one as off, so a larger
+// one is written as the largest it reads.
+func TestSQLiteDSNFollowsTheWALAutoCheckpoint(t *testing.T) {
+	for _, tc := range []struct {
+		pages int
+		want  string
+	}{
+		{0, ""},
+		{5000, "wal_autocheckpoint(5000)"},
+		{1, "wal_autocheckpoint(1)"},
+		{-1, "wal_autocheckpoint(0)"},
+		{-5000, "wal_autocheckpoint(0)"},
+		{math.MaxInt32, "wal_autocheckpoint(2147483647)"},
+		{math.MaxInt, "wal_autocheckpoint(2147483647)"},
+	} {
+		// With the other resources set too: none of them drops this one.
+		if withOthers := sqliteDSN("x.db", ResourceConfig{CacheSizeKiB: 512, MmapSizeMiB: 64, TempStoreFile: true, WALAutoCheckpointPages: tc.pages}); strings.Contains(withOthers, "wal_autocheckpoint") != (tc.want != "") || !strings.Contains(withOthers, tc.want) {
+			t.Errorf("pages %d with the other resources: want %q in %s", tc.pages, tc.want, withOthers)
+		}
+		dsn := sqliteDSN("x.db", ResourceConfig{WALAutoCheckpointPages: tc.pages})
+		if tc.want == "" {
+			if strings.Contains(dsn, "wal_autocheckpoint") {
+				t.Errorf("pages %d: the DSN sets wal_autocheckpoint: %s", tc.pages, dsn)
+			}
+			continue
+		}
+		if !strings.Contains(dsn, "&_pragma="+tc.want) {
+			t.Errorf("pages %d: the DSN lacks %s: %s", tc.pages, tc.want, dsn)
+		}
+	}
+}
+
+// Every pooled connection has the setting, not only the first one opened: a
+// write goes out on whichever connection the pool hands it.
+func TestEveryConnectionHasTheWALAutoCheckpoint(t *testing.T) {
+	for _, tc := range []struct {
+		pages, want int
+	}{
+		{0, 1000},
+		{5000, 5000},
+		{-1, 0},
+	} {
+		store := openResourceStore(t, filepath.Join(t.TempDir(), "s.db"), func(c *Config) {
+			c.Resources.WALAutoCheckpointPages = tc.pages
+		})
+		ctx := context.Background()
+		for i := 0; i < 3; i++ {
+			conn, err := store.db.Conn(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = conn.Close() }()
+			var got int
+			if err := conn.QueryRowContext(ctx, "PRAGMA wal_autocheckpoint").Scan(&got); err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Errorf("pages %d, connection %d: wal_autocheckpoint is %d, want %d", tc.pages, i, got, tc.want)
+			}
+		}
+		if err := store.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// What the setting changes is where a write's pages go. With SQLite's
+// default, a write of 8 MB is folded into the database file by its commit,
+// which passes 4 MB of log. Turned off, the commit leaves the pages in the log
+// and the file as small as it was: the store's own periodic checkpoint, or
+// Close, folds them later. After Close the rows are in the file either way.
+func TestAWriteIsFoldedByTheCommitOnlyWhenTheAutoCheckpointIsOn(t *testing.T) {
+	grown := func(pages int) (afterWrite, afterClose int64) {
+		path := filepath.Join(t.TempDir(), "s.db")
+		store := openResourceStore(t, path, func(c *Config) {
+			c.Resources.WALAutoCheckpointPages = pages
+		})
+		size := func() int64 {
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return info.Size()
+		}
+		if _, err := store.db.Exec(`CREATE TABLE filler (id INTEGER PRIMARY KEY, body BLOB)`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+			t.Fatal(err)
+		}
+		before := size()
+		// One statement, so that the store's periodic checkpoint (every 30
+		// seconds) has no time to fold the log before it is measured.
+		if _, err := store.db.Exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 8)
+			INSERT INTO filler (body) SELECT randomblob(1 << 20) FROM n`); err != nil {
+			t.Fatal(err)
+		}
+		afterWrite = size() - before
+		if err := store.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return afterWrite, size() - before
+	}
+	const written = 8 << 20
+	if during, closed := grown(0); during < written || closed < written {
+		t.Errorf("SQLite's default: the file grew %d bytes during the writes and %d after Close, want at least %d and %d", during, closed, written, written)
+	}
+	if during, closed := grown(-1); during != 0 || closed < written {
+		t.Errorf("turned off: the file grew %d bytes during the writes and %d after Close, want 0 and at least %d", during, closed, written)
 	}
 }

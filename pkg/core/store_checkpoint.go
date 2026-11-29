@@ -12,7 +12,7 @@ import (
 // The store opens every pooled connection with `journal_mode(WAL)`, which is right: it is what lets
 // readers and the writer work at the same time. What WAL also does is grow a `<db>-wal` file until
 // something checkpoints it back into the database — and SQLite's own automatic checkpoint, which
-// fires when a write transaction commits and the log is past `wal_autocheckpoint` (1000 pages, 4 MB),
+// fires when a write transaction commits and the log is past `wal_autocheckpoint` (1000 pages, 4 MB, unless `ResourceConfig.WALAutoCheckpointPages` says otherwise),
 // can only copy frames older than the *oldest reader still holding a snapshot*. This store keeps a
 // pool of up to 25 connections with 10 held idle for two hours, so during any sustained ingest there
 // is essentially always a reader in flight, every automatic checkpoint gives up, and the log grows
