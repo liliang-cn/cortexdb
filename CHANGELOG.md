@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.176.0] - 2026-11-29
+
+### Added
+
+- `wal_autocheckpoint` is a store setting (#279).
+  `core.ResourceConfig.WALAutoCheckpointPages` sets it on every pooled
+  connection (`0` keeps SQLite's 1000 pages, a negative value turns it off), and
+  `cortexdb-grpc` reads `CORTEXDB_WAL_AUTOCHECKPOINT`: a number of pages from 1
+  to 2147483647, or `off`; any other value, or the variable on a PostgreSQL
+  store, is refused before the store opens. With `off` the store's 30-second
+  checkpoint and `Close` fold the log, so a write of many megabytes no longer
+  pays a sync at its commit: on a Linux server, 20 `delete_document_graph`
+  calls went from 36.9 s to 8.4 s. The price is that a power cut can lose the
+  commits since the last checkpoint. Unset, nothing changes.
+
 ## [2.175.0] - 2026-11-27
 
 ### Changed
