@@ -12,6 +12,7 @@
 //	CORTEXDB_KEY_FILE    JSON file of scoped API keys (replaces the single token)
 //	CORTEXDB_BACKUP_DIR  where AdminService.Backup may write
 //	CORTEXDB_HTTP_ADDR   also serve REST + /metrics + /healthz + /debug/vars here
+//	                     (/metrics includes brain_stats: process memory, store size, rows)
 //	CORTEXDB_EMBED_PROBE_SECONDS  probe the embedder this often (default 60, 0 off)
 //	CORTEXDB_RECALL_LOG  1 keeps a log of recalls (queries included; off by default)
 //	CORTEXDB_LOG_FORMAT  text (logfmt, default) or json
@@ -165,6 +166,7 @@ func main() {
 			log.Printf("close cortexdb: %v", err)
 		}
 	}()
+	registerBrainMetrics(metrics, db)
 
 	lis, err := net.Listen("tcp", *addr)
 	if err != nil {

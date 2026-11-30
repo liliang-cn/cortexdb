@@ -56,13 +56,17 @@ const (
 	// PageAnalysis is the brain in numbers: the overview's charts and the
 	// builder over aggregate_metadata.
 	PageAnalysis Page = "analysis"
+	// PageStats is what the brain holds and what keeping it open costs:
+	// rows per store, size on disk, the vector index, and the memory of the
+	// process holding the store.
+	PageStats Page = "stats"
 )
 
 // optionalPages is every page WithoutPages accepts.
 var optionalPages = map[Page]bool{
 	PageChanges: true, PageActivity: true, PageRecalls: true,
 	PageLibrary: true, PageOntology: true, PageVersions: true,
-	PageAnalysis: true,
+	PageAnalysis: true, PageStats: true,
 }
 
 // Option configures a view built by New or Start.

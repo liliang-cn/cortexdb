@@ -52,7 +52,7 @@ Planning a launch or community post? See [docs/LAUNCH_KIT.md](LAUNCH_KIT.md) for
 
   Each result carries `keys` (`{"month": "2026-10", "kind": "incident"}`), `count`, and `values` (`{"count": 3, "avg_score": 0.7, "p95_latency_ms": 462}`). In such a request a measure reads only values that are numbers — a JSON number or a string that is a decimal number in full; anything else is left out, never read as 0, and counted per measure in `skipped`, and a measure over no number is `null`. Percentiles are exact (linear interpolation); a request that would hold more than 2,000,000 values for them, or produce more than 100,000 groups, is refused. A single `type` request with none of these options is answered as before, including its older reading of a non-numeric value as 0.
 
-- **The graph describing itself** — `graph_schema` reports the *observed* schema (which node and edge types exist, which type pairs each edge really connects, which property keys each type carries) and `graph_property_values` reports what values a key actually takes, because a filter written from a key's name — `color == "black"` against rows that say `BLK` — returns nothing and reads as a fact. A declared ontology is opt-in and absent on exactly the graphs whose shape nobody knows; this is measured from the rows, and comes with a rendered form meant to be pasted into a prompt. Alongside them `rank_graph_nodes` (what the brain is structurally about — cached with its computation time and recomputed only when the graph changed), `graph_statistics` (a component count far above 1 means entities were written and never linked), `graph_health` (growth spikes per producer, hub nodes in the degree tail, supersession churn per day, and single-valued links holding two values at once) and `predict_graph_edges` (a missing fact, or one entity stored twice).
+- **The graph describing itself** — `graph_schema` reports the *observed* schema (which node and edge types exist, which type pairs each edge really connects, which property keys each type carries) and `graph_property_values` reports what values a key actually takes, because a filter written from a key's name — `color == "black"` against rows that say `BLK` — returns nothing and reads as a fact. A declared ontology is opt-in and absent on exactly the graphs whose shape nobody knows; this is measured from the rows, and comes with a rendered form meant to be pasted into a prompt. Alongside them `rank_graph_nodes` (what the brain is structurally about — cached with its computation time and recomputed only when the graph changed), `graph_statistics` (a component count far above 1 means entities were written and never linked), `graph_health` (growth spikes per producer, hub nodes in the degree tail, supersession churn per day, and single-valued links holding two values at once), `brain_stats` (rows per store, the size on disk, the vector index and the memory of the process holding the store — the server's, over gRPC) and `predict_graph_edges` (a missing fact, or one entity stored twice).
 - **Whole-corpus questions** — `global_search` is GraphRAG global search as a tool the caller chooses: `build_community_hierarchy` runs Leiden — every community connected at every level, which Louvain does not guarantee — with every level kept and writes community reports bottom-up, and `global_search` map-reduces over the reports of the `level` asked for. Works with a model, and without one (deterministic reports, lexically ranked, unsynthesised).
 - **Retrieval that walks the graph** — `retrieval_mode: "ppr"` runs Personalized PageRank (HippoRAG 2 style) from the entities a question names, rank-fused with the lexical or hybrid first stage. Without an embedder, `auto` takes that walk whenever the question names an entity specific enough to start from — not one most passages mention, like a conversation's speaker — and stays lexical otherwise. With an embedder, `auto` runs the vector search first, walks the entity graph from the entities its top hits mention, and rank-fuses the vector and graph rankings, the walk weighted 0.3 against the vector search's 1 for a passage both returned and 0.7 for one only the walk reached (recall@5 with embeddinggemma, before → after: 2WikiMultiHopQA 0.661 → 0.775, MuSiQue 0.587 → 0.59, MuSiQue single-hop 0.887 → 0.91; on 51 labelled queries against a snapshot of a live shared brain, MRR@5 0.643 for the vector search alone, 0.664 with the walk); `knowledge_memory_recall` walks once from the memory and knowledge hits together. `SaveKnowledge` builds the entity graph it walks with or without an embedder, and a title that reads as a name links every chunk of its document. Recall@5 through `SaveKnowledge`/`SearchKnowledge`, lexical → `auto`, no embedder (`cortexdb-bench`): 2WikiMultiHopQA 0.657 → 0.807, MuSiQue 0.457 → 0.542, LoCoMo 0.493 → 0.495, LongMemEval 0.861 → 0.862; p95 under 30 ms. `graph` mode fuses lexical, entity-linked and expanded chunks by rank, so an exact lexical match is never buried under graph neighbours.
 - **A change feed** — every committed write to nodes, edges, triples, memories, knowledge and ontology schemas is appended to `change_log` in the same transaction: in commit order, exactly once, nothing from a rolled-back transaction. Read it by cursor (`changes_since`, `db.Changes`) or subscribe in-process; 7 days / 500k events retained by default. It is what keeps inference current, and what a trigger or sync builds on.
@@ -803,9 +803,18 @@ Changing the token signs every browser out.
   table that copies and downloads as CSV. The question is in the link. It
   reads the knowledge store; memories are a separate table and are counted in
   the overview.
+- **Stats** (`/stats`): what the brain holds and what keeping it open costs,
+  streamed over `/api/stats/stream` (Server-Sent Events, a `brain_stats`
+  reading every 2 seconds; one reader for every open page and none while no
+  page is open; `/api/stats` answers one reading): rows per
+  store, the SQLite file and write-ahead log (pages, free pages) or the
+  PostgreSQL database size, the vector index, and the memory of the process
+  holding the store (live heap, runtime memory taken from the OS, stacks,
+  goroutines, GC), with the heap and runtime memory drawn over the readings
+  since the page opened. For a shared brain the process is the server.
 
-Recalls, Library and Analysis speak Chinese and English, by `?lang=` or else
-the browser's language. These five load when first visited.
+Recalls, Library, Analysis and Stats speak Chinese and English, by `?lang=` or else
+the browser's language. These six load when first visited.
 
 The app is fed by one Server-Sent Events stream, `/api/stream`. It opens with a
 `snapshot` that carries the change-log cursor it was taken at, then sends
@@ -848,12 +857,12 @@ router, no other page links to it, and its path answers 404. So do the API
 routes only it reads: `/api/recalls*` with Recalls (which also takes the graph's
 colour-by-recalls mode and recall replay), `/api/library*` with Library,
 `/api/ontology/history` and `/api/ontology/diff` with Versions, and
-`/api/ontology` once both Ontology and Versions are out, and `/api/analysis/*`
-with Analysis. `/api/changes` stays
+`/api/ontology` once both Ontology and Versions are out, `/api/analysis/*`
+with Analysis, and `/api/stats` and `/api/stats/stream` with Stats. `/api/changes` stays
 when Changes is left out, because the graph's inspector and the entity page
 read it. The pages that can be left out are `PageChanges`, `PageActivity`,
-`PageRecalls`, `PageLibrary`, `PageOntology`, `PageVersions` and
-`PageAnalysis`; the graph and
+`PageRecalls`, `PageLibrary`, `PageOntology`, `PageVersions`,
+`PageAnalysis` and `PageStats`; the graph and
 the entity page cannot be, and `New` refuses any other name. Leaving out
 `PageLibrary` leaves the Graph page without its Library switch. `Start` takes the
 same options.
@@ -1216,6 +1225,13 @@ With `CORTEXDB_HTTP_ADDR`, `/metrics` adds:
 | `cortexdb_recalls_total{tool,key}`, `cortexdb_recalls_empty_total{tool,key}` | Recalls per tool and key, and the ones that returned nothing |
 | `cortexdb_recall_floor_dropped_total{floor}` | Candidates each relevance floor removed |
 | `cortexdb_grpc_response_bytes{grpc_method}` | Reply sizes, before an MCP host starts truncating them |
+| `cortexdb_go_heap_alloc_bytes`, `cortexdb_go_heap_inuse_bytes`, `cortexdb_go_stack_inuse_bytes`, `cortexdb_go_sys_bytes`, `cortexdb_go_heap_released_bytes`, `cortexdb_go_goroutines`, `cortexdb_go_gc_cycles`, `cortexdb_start_time_seconds` | The server process's memory, goroutines and GC, and when it started |
+| `cortexdb_storage_bytes{part}`, `cortexdb_storage_freelist_pages` | The store on disk: `file`, `wal` and `total` (PostgreSQL: `total`), and the free pages a `VACUUM` would reclaim |
+| `cortexdb_records{kind}` | Rows per store: memories, documents, chunks, nodes, edges, triples, sessions, collections |
+| `cortexdb_build_info{version,backend}` | The running version and storage backend |
+
+The process, storage and record gauges are `brain_stats`, read at each scrape
+(one `COUNT` per table); a read that fails keeps the previous values.
 
 `/healthz` reports the process and the embedder: `ok`, or `degraded` while the
 embedder fails (200 either way — the brain still answers by keyword — or 503

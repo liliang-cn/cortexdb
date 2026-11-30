@@ -16,8 +16,10 @@
 package observability
 
 import (
+	"context"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -61,6 +63,32 @@ func (k kind) String() string {
 type Registry struct {
 	mu       sync.RWMutex
 	families map[string]*family
+	// scrapeHooks run before each scrape; see BeforeScrape.
+	scrapeHooks []func(context.Context)
+}
+
+// BeforeScrape registers fn to run at the start of every scrape, before the
+// families are rendered. It is for gauges that are a reading of something
+// rather than a count kept as it happens: the size of a store, the memory of
+// the process. Reading them when asked keeps them exact at the moment the
+// scraper looks and costs nothing between scrapes. fn gets the request's
+// context and should bound its own work; a slow hook delays the scrape.
+func (r *Registry) BeforeScrape(fn func(context.Context)) {
+	if fn == nil {
+		return
+	}
+	r.mu.Lock()
+	r.scrapeHooks = append(r.scrapeHooks, fn)
+	r.mu.Unlock()
+}
+
+func (r *Registry) runScrapeHooks(ctx context.Context) {
+	r.mu.RLock()
+	hooks := slices.Clone(r.scrapeHooks)
+	r.mu.RUnlock()
+	for _, fn := range hooks {
+		fn(ctx)
+	}
 }
 
 // NewRegistry returns an empty registry. It starts nothing.

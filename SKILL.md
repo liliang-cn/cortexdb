@@ -1283,6 +1283,7 @@ Important tools:
 - History: `graph_history`, `knowledge_graph_history`, `ontology_history`; `as_of` on `knowledge_graph_query`, `knowledge_graph_find`, `expand_graph`, `graph_cypher_query`
 - Aggregates and thresholds: `aggregate_metadata`, `representative_records`, `search_vector_range`
 - Graph introspection: `graph_schema`, `graph_property_values`, `graph_statistics`, `graph_health`
+- Brain stats: `brain_stats` (rows per store, size on disk, vector index, process memory; also the gauges on `cortexdb-grpc`'s `/metrics` and the live view's `/stats` page)
 - Imported tables (SQLite only): `imported_tables_list`, `imported_tables_describe`, `imported_tables_query` — read-only SQL (`GROUP BY`, joins, window functions) over tables `importflow` kept as tables
 - Claim checking: `verify_claims`, `fact_provenance`, `uncited_facts`, `check_against_sources`
 - Graph analytics: `rank_graph_nodes`, `predict_graph_edges`

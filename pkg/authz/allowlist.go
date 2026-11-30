@@ -357,6 +357,7 @@ var refusedTools = map[string]string{
 	"memory_standing_rules":                 "lists the global bucket of every namespace",
 	"changes_since":                         "feeds changes of every store and every collection",
 	"graph_health":                          "reports on every store",
+	"brain_stats":                           "counts every store and reports the server process",
 	"vector_dimension_repair":               "rewrites every store",
 	"sweep_expired":                         "removes expired rows of every store and every collection",
 	"imported_tables_list":                  "lists every imported table, which no scope field confines",
