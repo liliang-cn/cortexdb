@@ -4,6 +4,27 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.178.0] - 2026-11-30
+
+### Added
+
+- `brain_stats` (#286): what the brain holds and what keeping it open costs —
+  rows per store (memories, documents, chunks, graph nodes and edges, triples,
+  sessions, collections), the SQLite file and write-ahead log with page and
+  freelist counts or the PostgreSQL database size, the vector index, and the
+  Go runtime memory of the process holding the store (the server's, over
+  gRPC). Read-only.
+- A Stats page in the live view (`/stats`): the same numbers pushed over
+  Server-Sent Events (`/api/stats/stream`, a reading every 2 seconds, one
+  reader for every open page and none while no page is open), with the heap
+  and runtime memory drawn live. `WithoutPages(PageStats)` leaves it out.
+- `/metrics` on `cortexdb-grpc` exports them as gauges read at each scrape:
+  `cortexdb_go_*` (heap, stacks, OS memory, goroutines, GC),
+  `cortexdb_storage_bytes{part}`, `cortexdb_storage_freelist_pages`,
+  `cortexdb_records{kind}`, `cortexdb_start_time_seconds` and
+  `cortexdb_build_info{version,backend}`. `observability.Registry` gains
+  `BeforeScrape` for gauges that are read rather than counted.
+
 ## [2.177.1] - 2026-11-30
 
 ### Fixed
