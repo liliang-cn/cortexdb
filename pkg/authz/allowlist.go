@@ -129,7 +129,7 @@ var (
 	// refusing it would tell the two apart.
 	planArgs = []string{"plan", "plan.query", "plan.keywords", "plan.alternate_queries", "plan.entity_names", "plan.retrieval_mode",
 		"plan.filters", "plan.filters.collection", "plan.filters.user_id", "plan.filters.scope", "plan.filters.namespace", "plan.filters.session_id", "plan.filters.document_ids",
-		"plan.filters.review_status"}
+		"plan.filters.review_status", "plan.filters.metadata.*"}
 	pprArgs    = []string{"ppr", "ppr.damping", "ppr.fusion", "ppr.passage_seed_weight"}
 	queryArgs  = []string{"query", "keywords", "alternate_queries", "retrieval_mode", "disable_graph", "graph_light", "max_entities_per_chunk"}
 	walkArgs   = []string{"entity_names", "chunk_window", "max_context_chars", "max_context_chunks", "per_document_limit", "max_related_chunks", "max_expansion_seeds", "max_hops", "max_traversal_nodes"}

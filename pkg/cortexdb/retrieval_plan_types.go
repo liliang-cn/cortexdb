@@ -32,6 +32,9 @@ type RetrievalFilters struct {
 	// brain runs with the review gate, which hides proposed and rejected
 	// documents. Memories ignore it. See review.go.
 	ReviewStatus string `json:"review_status,omitempty"`
+	// Metadata keeps only the documents whose metadata it admits. Applied by
+	// knowledge_search; memories ignore it. See metadata_filter.go.
+	Metadata MetadataFilter `json:"metadata,omitempty"`
 }
 
 // RetrievalDecision explains how CortexDB interpreted the caller's requested mode.

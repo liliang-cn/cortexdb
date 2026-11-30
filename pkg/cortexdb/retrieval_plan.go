@@ -199,6 +199,7 @@ func mergeRetrievalFilters(base, override *RetrievalFilters) *RetrievalFilters {
 		merged.Scope = strings.TrimSpace(base.Scope)
 		merged.Namespace = strings.TrimSpace(base.Namespace)
 		merged.ReviewStatus = strings.TrimSpace(base.ReviewStatus)
+		merged.Metadata = base.Metadata
 	}
 	if override != nil {
 		if value := strings.TrimSpace(override.Collection); value != "" {
@@ -220,6 +221,12 @@ func mergeRetrievalFilters(base, override *RetrievalFilters) *RetrievalFilters {
 		if value := strings.TrimSpace(override.ReviewStatus); value != "" {
 			merged.ReviewStatus = value
 		}
+		// Both filters hold: a document must pass each.
+		if len(override.Metadata) > 0 && len(merged.Metadata) > 0 {
+			merged.Metadata = MetadataFilter{"and": []any{merged.Metadata, override.Metadata}}
+		} else if len(override.Metadata) > 0 {
+			merged.Metadata = override.Metadata
+		}
 	}
 	if retrievalFiltersEmpty(merged) {
 		return nil
@@ -234,7 +241,8 @@ func retrievalFiltersEmpty(filters RetrievalFilters) bool {
 		filters.SessionID == "" &&
 		filters.Scope == "" &&
 		filters.Namespace == "" &&
-		filters.ReviewStatus == ""
+		filters.ReviewStatus == "" &&
+		len(filters.Metadata) == 0
 }
 
 func mergeUniqueStrings(groups ...[]string) []string {

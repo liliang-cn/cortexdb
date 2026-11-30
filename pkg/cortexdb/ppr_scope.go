@@ -36,12 +36,13 @@ func (db *DB) withPPRScope(ctx context.Context, collection string, filters *Retr
 		return ctx, nil
 	}
 	var ids []string
+	var metadata MetadataFilter
 	if filters != nil {
-		ids = filters.DocumentIDs
+		ids, metadata = filters.DocumentIDs, filters.Metadata
 	}
 	caller, _ := callerScopeOf(ctx)
 	review := db.reviewHiddenPredicateFor(ctx, reviewStatusOf(filters))
-	if ctx.Value(minGradeKey{}) == nil && memoryAsOf(ctx).IsZero() && bucket == "" && len(ids) == 0 && collection == "" && review == "" && caller.Knowledge == nil && caller.Memory == nil {
+	if ctx.Value(minGradeKey{}) == nil && memoryAsOf(ctx).IsZero() && bucket == "" && len(ids) == 0 && len(metadata) == 0 && collection == "" && review == "" && caller.Knowledge == nil && caller.Memory == nil {
 		hidden, err := db.hiddenDocuments(ctx, time.Now(), "", nil)
 		if err != nil || len(hidden) == 0 {
 			return ctx, err
@@ -101,8 +102,17 @@ func (s *pprScope) loadChunks(ctx context.Context, collection string, filters *R
 	from := " FROM embeddings e"
 	at := memoryAsOf(ctx)
 	checkRecord := ctx.Value(minGradeKey{}) != nil || !at.IsZero()
+	var metadata *metadataNode
+	if filters != nil {
+		var err error
+		if metadata, err = filters.Metadata.parse(); err != nil {
+			return err
+		}
+	}
 	if checkRecord {
 		columns += ", COALESCE(" + s.db.Dialect().JSONTextGuarded("d.metadata", KeyGrade) + ", ''), d.created_at"
+	}
+	if checkRecord || metadata != nil {
 		from += " LEFT JOIN documents d ON d.id=e.doc_id"
 	}
 	query := "SELECT " + columns + from
@@ -112,6 +122,11 @@ func (s *pprScope) loadChunks(ctx context.Context, collection string, filters *R
 		args = append(args, collection)
 	}
 	query += " WHERE e.doc_id IS NOT NULL"
+	if metadata != nil {
+		where, values := metadata.sql(s.db.Dialect(), "d.metadata")
+		query += " AND (" + where + ")"
+		args = append(args, values...)
+	}
 	if len(batch) > 0 {
 		marks, values := sqlPlaceholders(batch)
 		query += " AND e.doc_id IN (" + marks + ")"
