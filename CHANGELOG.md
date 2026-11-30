@@ -4,6 +4,24 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.177.1] - 2026-11-30
+
+### Fixed
+
+- A request scoped by `filters.document_ids` is ranked only through the
+  eligible passages (#285). Entity matching, mention counts, seed weights,
+  hub detection, relation provenance and the PageRank frontier all use the
+  admitted population, and eligibility applies before the lexical and vector
+  candidate limits: SQLite computes BM25 over the eligible rows, PostgreSQL
+  restricts candidates before ranking, and scoped vector search uses exact
+  distances. An excluded passage no longer bridges two visible entities or
+  reorders the eligible results.
+- A binary-index store reopened with its dimension left to detection no
+  longer takes the width of its stored vectors as its dimension (#284), so
+  `vector_dimension_repair` can rewrite placeholder vectors under
+  `CORTEXDB_VECTOR_INDEX=binary`. A row rewritten at another width drops its
+  stale binary code.
+
 ## [2.177.0] - 2026-11-29
 
 ### Added
