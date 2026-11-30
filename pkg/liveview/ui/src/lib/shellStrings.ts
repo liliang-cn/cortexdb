@@ -6,7 +6,7 @@
 import type { Lang, Strings } from "@/lib/i18n";
 
 /** The nav's pages, by route. */
-export type NavKey = "/" | "/changes" | "/activity" | "/recalls" | "/ontology" | "/analysis";
+export type NavKey = "/" | "/changes" | "/activity" | "/recalls" | "/ontology" | "/analysis" | "/stats";
 
 export interface ShellText {
   nav: Record<NavKey, string>;
@@ -69,6 +69,7 @@ export const SHELL_TEXT: Strings<ShellText> = {
       "/recalls": "Recalls",
       "/ontology": "Ontology",
       "/analysis": "Analysis",
+      "/stats": "Stats",
     },
 
     home: "CortexDB, graph",
@@ -124,6 +125,7 @@ export const SHELL_TEXT: Strings<ShellText> = {
       "/recalls": "召回",
       "/ontology": "本体",
       "/analysis": "分析",
+      "/stats": "统计",
     },
 
     home: "CortexDB，图谱",

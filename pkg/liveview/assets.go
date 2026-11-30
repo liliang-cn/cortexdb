@@ -14,11 +14,12 @@ func acceptsGzip(r *http.Request) bool {
 
 // withGzip compresses the pages and the JSON the view serves. The graph alone
 // is three quarters of a megabyte of JSON on the shared brain, read again on
-// every reload; it compresses to a tenth. The event stream is left alone: it
+// every reload; it compresses to a tenth. The event streams (/api/stream,
+// /api/stats/stream) are left alone: each
 // is flushed event by event, and a compressor would hold events back.
 func withGzip(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !acceptsGzip(r) || strings.HasSuffix(r.URL.Path, "/api/stream") || strings.HasPrefix(strings.TrimPrefix(r.URL.Path, "/"), "assets/") {
+		if !acceptsGzip(r) || strings.HasSuffix(r.URL.Path, "/stream") || strings.HasPrefix(strings.TrimPrefix(r.URL.Path, "/"), "assets/") {
 			next.ServeHTTP(w, r)
 			return
 		}

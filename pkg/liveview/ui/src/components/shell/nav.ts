@@ -1,4 +1,4 @@
-import { Activity, ChartColumn, GitCommitHorizontal, Network, ScanSearch, Shapes, type LucideIcon } from "lucide-react";
+import { Activity, ChartColumn, Gauge, GitCommitHorizontal, Network, ScanSearch, Shapes, type LucideIcon } from "lucide-react";
 import { hiddenPages, routeShown } from "@/lib/pages";
 import type { NavKey } from "@/lib/shellStrings";
 
@@ -13,7 +13,7 @@ export interface NavItem {
  * The app's pages, in the groups the top bar separates: the brain as it is and
  * as it changes (the graph with the library a view of it), then the views of it
  * that each read one thing — the recall log, the declared model (its versions a
- * tab of it), and the brain in numbers.
+ * tab of it), the brain in numbers, and what keeping it open costs.
  */
 export const NAV_GROUPS: NavItem[][] = [
   [
@@ -25,6 +25,7 @@ export const NAV_GROUPS: NavItem[][] = [
     { to: "/recalls", icon: ScanSearch },
     { to: "/ontology", icon: Shapes },
     { to: "/analysis", icon: ChartColumn },
+    { to: "/stats", icon: Gauge },
   ],
 ];
 

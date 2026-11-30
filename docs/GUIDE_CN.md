@@ -52,7 +52,7 @@
 
   每条结果带 `keys`（`{"month": "2026-10", "kind": "incident"}`）、`count` 和 `values`（`{"count": 3, "avg_score": 0.7, "p95_latency_ms": 462}`）。这类请求里，measure 只读数值 —— JSON 数字，或整体是十进制数的字符串；其他值不参与计算，不会被当成 0，并按 measure 计入 `skipped`；没有任何数值可算时结果是 `null`。百分位是精确值（线性插值）；为此需要保留超过 2,000,000 个值、或分组超过 100,000 个的请求会被拒绝。只带单个 `type`、不用上述任何选项的请求和以前一样回答，包括把非数值当作 0 的旧行为。
 
-- **图自己描述自己** — `graph_schema` 报告**观察到的** schema（有哪些节点类型和边类型、每种边实际连接哪对类型、每种节点带哪些属性键），`graph_property_values` 报告某个键实际取哪些值——因为照着键名写的过滤（`color == "black"` 而库里存的是 `BLK`）返回空，而空看起来像个事实。声明的本体是可选的，恰恰在"没人知道形状"的那些图上不存在；这个是从行里量出来的，还附带一份**可以直接贴进 prompt** 的文本形式。同组还有 `rank_graph_nodes`（这个大脑在结构上到底关于什么；结果带计算时间缓存，只在图变了之后才重算）、`graph_statistics`（连通分量远大于 1 说明实体写进去了却从没被连上）、`graph_health`（按 producer 的增长突增、度数长尾里的枢纽节点、每天的 supersede 次数、单值关系同时存在多个值）和 `predict_graph_edges`（缺的事实，或同一实体存了两份）。
+- **图自己描述自己** — `graph_schema` 报告**观察到的** schema（有哪些节点类型和边类型、每种边实际连接哪对类型、每种节点带哪些属性键），`graph_property_values` 报告某个键实际取哪些值——因为照着键名写的过滤（`color == "black"` 而库里存的是 `BLK`）返回空，而空看起来像个事实。声明的本体是可选的，恰恰在"没人知道形状"的那些图上不存在；这个是从行里量出来的，还附带一份**可以直接贴进 prompt** 的文本形式。同组还有 `rank_graph_nodes`（这个大脑在结构上到底关于什么；结果带计算时间缓存，只在图变了之后才重算）、`graph_statistics`（连通分量远大于 1 说明实体写进去了却从没被连上）、`graph_health`（按 producer 的增长突增、度数长尾里的枢纽节点、每天的 supersede 次数、单值关系同时存在多个值）、`brain_stats`（每个存储的行数、磁盘占用、向量索引，以及持有存储的进程的内存——经 gRPC 时是服务器的）和 `predict_graph_edges`（缺的事实，或同一实体存了两份）。
 - **整库问题** — `global_search` 把 GraphRAG 全局检索做成调用方显式选择的工具：`build_community_hierarchy` 用 Leiden 保留每一层社区（每一层的每个社区都内部连通，Louvain 保证不了这一点），自底向上写社区报告；`global_search` 在指定 `level` 的报告上做 map-reduce。有模型时由模型写报告和答案，没有模型时报告按确定性规则生成，按词面相关度排序后原样返回，不做综合。
 - **沿着图走的检索** — `retrieval_mode: "ppr"` 从问题点名的实体出发做个性化 PageRank（HippoRAG 2 的做法），再和词法或混合检索的第一阶段结果按排名融合。没有 embedder 时，问题点名了足够具体的实体（不是大多数段落都提到的那种，比如对话里的说话人），`auto` 就走这条路，否则保持词法检索。有 embedder 时，`auto` 先做向量检索，再从排在前面的命中提到的实体出发遍历实体图，把向量和图两个排名融合：两边都有的段落，图的权重是 0.3（向量是 1），只有图找到的段落是 0.7（embeddinggemma 下 recall@5，改前 → 改后：2WikiMultiHopQA 0.661 → 0.775，MuSiQue 0.587 → 0.59，MuSiQue 单跳 0.887 → 0.91；在一份线上共享大脑快照的 51 条标注查询上，只用向量 MRR@5 0.643，加上图 0.664）；`knowledge_memory_recall` 从记忆和知识的命中一起只走一次。不管有没有 embedder，`SaveKnowledge` 都会建好这张实体图；读起来像名字的标题会关联到文档的每个分块。经 `SaveKnowledge`/`SearchKnowledge` 实测（`cortexdb-bench`，无 embedder），recall@5 词法 → `auto`：2WikiMultiHopQA 0.657 → 0.807，MuSiQue 0.457 → 0.542，LoCoMo 0.493 → 0.495，LongMemEval 0.861 → 0.862；p95 低于 30 ms。`graph` 模式按排名融合词法、实体关联和扩展出来的片段，精确的词法命中不会被图上的邻居挤下去。
 - **变更事件流** — 对节点、边、三元组、记忆、知识和本体 schema 的每一次已提交写入，都在同一个事务里追加到 `change_log`：按提交顺序、恰好一次，回滚的事务不留任何记录。可以按游标读取（`changes_since`、`db.Changes`），也可以在进程内订阅；默认保留 7 天或 50 万条。推理结果就是靠它保持最新的，触发器和同步也可以建在它上面。
@@ -629,8 +629,13 @@ cortexdb workflow log <实例> [--node N]                      # 实例的只追
   问题：对某个元数据字段计数、求和、取平均值、中位数、p95、最小值或最大值，按字段分组、按时间
   分桶，或两者都要，范围是文档或分块；结果同时画成图和表格，表格可以复制或下载为 CSV。整个问题
   都写在链接里。它读的是知识库；记忆在另一张表里，数量在概览中。
+- **Stats**（`/stats`）：大脑装了什么、开着它要花多少。通过 `/api/stats/stream`（Server-Sent Events）实时推送，
+  每 2 秒一份 `brain_stats` 读数；所有打开的页面共用一个读取者，没有页面打开时不读（`/api/stats` 返回单次读数）。内容：
+  每个存储的行数、SQLite 文件和预写日志（页数、空闲页）或 PostgreSQL 数据库大小、向量索引，以及持有
+  存储的进程的内存（存活堆、运行时从系统拿到的内存、栈、协程、GC），存活堆和运行时内存按页面打开以来的
+  读数画成曲线。共享大脑时这个进程是服务器。
 
-Recalls、Library 和 Analysis 支持中文和英文，按 `?lang=`，否则按浏览器语言。这五个页面在
+Recalls、Library、Analysis 和 Stats 支持中文和英文，按 `?lang=`，否则按浏览器语言。这六个页面在
 第一次打开时才加载。
 
 应用由一条 Server-Sent Events 流 `/api/stream` 驱动。连接后先发 `snapshot`，带着拍快照时
@@ -665,9 +670,9 @@ sv, _ := liveview.New(ctx, src, 2*time.Second, false,
 只有它读的 API 也一起返回 404：去掉 Recalls 时是 `/api/recalls*`（图谱的"按召回着色"和召回回放
 也一起去掉），去掉 Library 时是 `/api/library*`，去掉 Versions 时是 `/api/ontology/history` 和
 `/api/ontology/diff`，Ontology 和 Versions 都去掉时才去掉 `/api/ontology`，去掉 Analysis 时是
-`/api/analysis/*`。去掉 Changes 时
+`/api/analysis/*`，去掉 Stats 时是 `/api/stats` 和 `/api/stats/stream`。去掉 Changes 时
 `/api/changes` 保留，因为图谱的检查面板和实体页要读它。可以去掉的页面是 `PageChanges`、
-`PageActivity`、`PageRecalls`、`PageLibrary`、`PageOntology`、`PageVersions` 和 `PageAnalysis`；图谱和实体页
+`PageActivity`、`PageRecalls`、`PageLibrary`、`PageOntology`、`PageVersions`、`PageAnalysis` 和 `PageStats`；图谱和实体页
 不能去掉，传其他名字时 `New` 会报错。去掉 `PageLibrary` 后，Graph 页面不再有 Library 切换。`Start` 接受同样的选项。
 
 前端源码在 `pkg/liveview/ui`，构建结果提交在 `pkg/liveview/dist` 并嵌入二进制，所以
@@ -921,6 +926,12 @@ trace（`CORTEXDB_TRACE=1`，或超过 `CORTEXDB_SLOW_MS` 的慢请求）是结�
 | `cortexdb_recalls_total{tool,key}`、`cortexdb_recalls_empty_total{tool,key}` | 按工具和 key 的召回次数，以及空结果的次数 |
 | `cortexdb_recall_floor_dropped_total{floor}` | 每个相关性阈值去掉的候选数 |
 | `cortexdb_grpc_response_bytes{grpc_method}` | 回复大小，在 MCP host 开始截断之前就能看到 |
+| `cortexdb_go_heap_alloc_bytes`、`cortexdb_go_heap_inuse_bytes`、`cortexdb_go_stack_inuse_bytes`、`cortexdb_go_sys_bytes`、`cortexdb_go_heap_released_bytes`、`cortexdb_go_goroutines`、`cortexdb_go_gc_cycles`、`cortexdb_start_time_seconds` | 服务器进程的内存、协程、GC，以及启动时间 |
+| `cortexdb_storage_bytes{part}`、`cortexdb_storage_freelist_pages` | 磁盘上的存储：`file`、`wal`、`total`（PostgreSQL 只有 `total`），以及 `VACUUM` 能回收的空闲页 |
+| `cortexdb_records{kind}` | 每个存储的行数：记忆、文档、分块、节点、边、三元组、会话、集合 |
+| `cortexdb_build_info{version,backend}` | 运行中的版本和存储后端 |
+
+进程、存储和行数这几组指标就是 `brain_stats`，每次抓取时读取（每张表一次 `COUNT`）；读取失败时保留上一次的值。
 
 `/healthz` 报告进程和向量服务：`ok`，或向量服务失败时的 `degraded`（都返回 200——大脑仍能按关键词回答；
 加 `?strict=1` 则返回 503）。服务端每 `CORTEXDB_EMBED_PROBE_SECONDS`（60；`0` 关闭）探测一次向量服务，

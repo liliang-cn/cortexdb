@@ -55,7 +55,7 @@ func TestEveryToolAndEveryArgumentIsClassifiedForConfinedKeys(t *testing.T) {
 	// The tools refused for a reason of their own, not the default one: each
 	// is a tool that looks like a search or a read of one store.
 	own := []string{"build_context", "changes_since", "cortex_query", "get_chunks",
-		"graph_health", "knowledge_memory_consolidate",
+		"graph_health", "brain_stats", "knowledge_memory_consolidate",
 		"knowledge_memory_promote_to_knowledge", "knowledge_memory_reflect", "memory_list_all", "memory_standing_rules",
 		"sweep_expired", "vector_dimension_repair",
 		"graph_list_all", "graph_export_page", "graph_cypher_query", "rank_graph_nodes", "predict_graph_edges", "disambiguate_mentions", "graph_statistics",

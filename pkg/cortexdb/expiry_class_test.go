@@ -50,6 +50,7 @@ var readToolsAndTheExpiry = map[string]string{
 	"graph_cypher_query":                  "the whole graph",
 	"graph_diff":                          "the whole graph",
 	"graph_health":                        "the whole graph",
+	"brain_stats":                         "row counts of every store",
 	"graph_history":                       "the whole graph",
 	"graph_list_all":                      "the whole graph",
 	"graph_export_page":                   "the whole graph",

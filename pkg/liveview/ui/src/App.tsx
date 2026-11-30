@@ -14,7 +14,7 @@ import { legacyLibrarySearch } from "@/lib/graphViews";
 import { legacyVersionsSearch } from "@/lib/ontologyTabs";
 import { SHELL_TEXT } from "@/lib/shellStrings";
 
-// The recalls, ontology (with its versions tab) and analysis pages are each a few hundred lines that
+// The recalls, ontology (with its versions tab), analysis and stats pages are each a few hundred lines that
 // most visits never open, so they load when they are first visited rather
 // than with every page. (The graph page lazy-loads its two views' scenes, the
 // graph and the library, and three with them.)
@@ -22,6 +22,7 @@ const RecallsPage = lazy(() => import("@/pages/RecallsPage").then((m) => ({ defa
 const OntologyPage = lazy(() => import("@/pages/OntologyPage").then((m) => ({ default: m.OntologyPage })));
 
 const AnalysisPage = lazy(() => import("@/pages/AnalysisPage").then((m) => ({ default: m.AnalysisPage })));
+const StatsPage = lazy(() => import("@/pages/StatsPage").then((m) => ({ default: m.StatsPage })));
 
 function Loading({ children }: { children: ReactNode }) {
   const t = useText(SHELL_TEXT);
@@ -69,6 +70,7 @@ export function App() {
           {shown("/ontology") && <Route path="ontology" element={<Loading><OntologyPage /></Loading>} />}
           {shown("/ontology-history") && <Route path="ontology-history" element={<ToVersionsTab />} />}
           {shown("/analysis") && <Route path="analysis" element={<Loading><AnalysisPage /></Loading>} />}
+          {shown("/stats") && <Route path="stats" element={<Loading><StatsPage /></Loading>} />}
           <Route path="*" element={<NotFoundPage />} />
         </Route>
       </Routes>

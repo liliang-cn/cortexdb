@@ -289,6 +289,11 @@ func (t *GraphRAGToolbox) Definitions() []ToolDefinition {
 			InputSchema: toolObjectSchema(nil, map[string]any{}),
 		},
 		{
+			Name:        "brain_stats",
+			Description: "Report what the brain holds and what keeping it open costs: rows per store (memories, documents, chunks, graph nodes and edges, triples, sessions, collections), the space on disk (SQLite file and write-ahead log with page and freelist counts, or the PostgreSQL database size), the vector index and its dimension, and the memory of the process holding the store (live heap, heap in use, stacks, total taken from the OS, goroutines, GC cycles), with version and uptime. Over gRPC it is the server's process, not the caller's. Read-only and cheap: one COUNT per table. Use graph_statistics for the graph's shape and graph_health for its problems.",
+			InputSchema: toolObjectSchema(nil, map[string]any{}),
+		},
+		{
 			Name:        "disambiguate_mentions",
 			Description: "Decide which graph entity each ambiguous name refers to, using the other names given alongside it. Returns each mention's candidates ranked by how well the graph connects them to the other mentions' candidates, every connecting path written out as a sentence, and the edge ids behind it — so you can take the top candidate or read the evidence and choose, and either way say afterwards why. Pass every mention from the same sentence or passage in one call: co-occurrence is the entire signal, and a mention sent on its own has nothing to disambiguate against. A mention whose candidates connect to nothing comes back marked unresolved rather than falling back to the closest string match; before reading that as \"not connected\", check search_incomplete and connected_beyond_max_length, which mean a bound stopped the search rather than the graph having no answer. Pass node_types on any brain that keeps documents and chunks as graph nodes: a long document title containing two of the mentions matches both by substring and then scores a perfect 1.0 for each, which ties with the real entity and resolves nothing. Naming the entity-like types — entity, project, protocol, tool, software, person — removes that and is also the cheapest bound there is.",
 			InputSchema: toolObjectSchema(
@@ -727,6 +732,8 @@ func (t *GraphRAGToolbox) Call(ctx context.Context, name string, input json.RawM
 			return nil, fmt.Errorf("decode %s: %w", name, err)
 		}
 		return t.GraphStatistics(ctx, req)
+	case "brain_stats":
+		return t.db.BrainStats(ctx)
 	case "disambiguate_mentions":
 		var req ToolDisambiguateMentionsRequest
 		if err := json.Unmarshal(input, &req); err != nil {

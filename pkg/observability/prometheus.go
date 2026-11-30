@@ -31,6 +31,7 @@ func (r *Registry) Handler() http.Handler {
 		if req.Method == http.MethodHead {
 			return
 		}
+		r.runScrapeHooks(req.Context())
 		// Errors here are a client that hung up mid-scrape. There is nothing to
 		// report to and nothing to retry: the next scrape is in fifteen seconds.
 		_ = r.WriteText(w)

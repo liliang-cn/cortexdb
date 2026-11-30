@@ -138,7 +138,7 @@ type Source struct {
 	// Call runs one of the brain's read-only tools for the page — find,
 	// expand, ask, Cypher; see explore.go. Nil hides those controls. The
 	// callers this package builds refuse every tool not on [ExploreTools],
-	// [RecallTools] or [AnalysisTools].
+	// [RecallTools], [AnalysisTools] or [StatsTools].
 	Call  Caller
 	Close func() error
 }
@@ -209,6 +209,8 @@ type Server struct {
 	// recalls follows the recall log's head; nil when the page is left out or
 	// the source cannot be asked (recall_watch.go).
 	recalls *recallWatch
+	// stats feeds the stats page's stream (stats_feed.go).
+	stats *statsFeed
 	// token is the access token every route asks for; empty serves anyone who
 	// can reach the listener (access.go).
 	token string
@@ -257,6 +259,7 @@ func New(ctx context.Context, src *Source, interval time.Duration, activity bool
 		hidden:   hidden,
 		token:    accessToken(opts),
 	}
+	s.stats = newStatsFeed(s.readStats, statsEvery)
 
 	// The feed's head is taken before the first read, so a change landing
 	// between the two is seen as a change rather than missed.
@@ -325,6 +328,8 @@ func New(ctx context.Context, src *Source, interval time.Duration, activity bool
 	mux.HandleFunc("/api/analysis/overview", s.serves(s.handleAnalysisOverview, PageAnalysis))
 	mux.HandleFunc("/api/analysis/fields", s.serves(s.handleAnalysisFields, PageAnalysis))
 	mux.HandleFunc("/api/analysis/query", s.serves(s.handleAnalysisQuery, PageAnalysis))
+	mux.HandleFunc("/api/stats", s.serves(s.handleStats, PageStats))
+	mux.HandleFunc("/api/stats/stream", s.serves(s.handleStatsStream, PageStats))
 	s.mux = mux
 
 	go s.poll(ctx)

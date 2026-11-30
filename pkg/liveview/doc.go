@@ -205,6 +205,13 @@
 // [Source.ChangeLog], [Source.Ontology] — so a Source gets the charts its
 // hooks can fill and the rest say why they are empty. See analysis.go.
 //
+// A page at /stats shows what the brain holds and what keeping it open costs:
+// rows per store, the size on disk, the vector index, and the memory of the
+// process holding the store. Readings of brain_stats ([StatsTools]) are pushed
+// over /api/stats/stream, one reader for all open pages and none while no page
+// is open. For a shared brain that process is the server. See stats.go and
+// stats_feed.go.
+//
 // A caller supplies a [Source], which is anything that can read nodes and
 // edges. [OpenSource] builds one from the ambient CortexDB configuration
 // (CORTEXDB_REMOTE for a shared brain, CORTEXDB_PATH otherwise), and

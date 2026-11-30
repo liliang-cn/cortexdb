@@ -173,6 +173,13 @@ func (db *DB) NewMCPServer(opts MCPServerOptions) *mcp.Server {
 		}
 		return *res, nil
 	})
+	addGraphRAGMCPTool(server, definitions["brain_stats"], func(ctx context.Context, _ BrainStatsRequest) (BrainStats, error) {
+		res, err := db.BrainStats(ctx)
+		if err != nil {
+			return BrainStats{}, err
+		}
+		return *res, nil
+	})
 	addGraphRAGMCPTool(server, definitions["disambiguate_mentions"], func(ctx context.Context, req ToolDisambiguateMentionsRequest) (DisambiguationResult, error) {
 		res, err := toolbox.DisambiguateMentions(ctx, req)
 		if err != nil {
