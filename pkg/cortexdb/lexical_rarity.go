@@ -8,6 +8,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/liliang-cn/cortexdb/v2/internal/chunkset"
 	"github.com/liliang-cn/cortexdb/v2/pkg/core"
 	"github.com/liliang-cn/cortexdb/v2/pkg/observability"
 	"github.com/liliang-cn/cortexdb/v2/pkg/sqldialect"
@@ -616,6 +617,17 @@ func (db *DB) chunkRarityScorer(ctx context.Context, collection string, q rarity
 		from = "embeddings e LEFT JOIN collections c ON e.collection_id = c.id"
 		where = "c.name = ?"
 		args = append(args, collection)
+	}
+	if ids := chunkset.JSON(ctx); ids != "" {
+		if where != "" {
+			where += " AND "
+		}
+		where += chunkset.Predicate(db.Dialect().Kind(), "e.id")
+		stats, err := db.scanCorpusStats(ctx, "e.content", from, where, append(args, ids), q.patterns())
+		if err != nil {
+			return nil, err
+		}
+		return newRarityScorer(q, stats.df, stats.n), nil
 	}
 	stats, err := db.cachedChunkStatsFor(ctx, collection, q.patterns(), func(patterns []string) (corpusStats, error) {
 		stats, indexed, err := db.chunkStatsByTrigrams(ctx, collection, patterns)

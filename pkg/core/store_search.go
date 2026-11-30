@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/liliang-cn/cortexdb/v2/internal/chunkset"
 	"github.com/liliang-cn/cortexdb/v2/internal/encoding"
 )
 
@@ -41,6 +42,11 @@ func (s *SQLiteStore) Search(ctx context.Context, query []float32, opts SearchOp
 		return nil, wrapError("search", err)
 	}
 
+	// Approximate indexes may route through neighbours outside a restricted
+	// population. Score the selected rows with the native exact search.
+	if chunkset.JSON(ctx) != "" {
+		return s.searchLinearTopK(ctx, query, opts)
+	}
 	if idx := s.currentBinaryIndex(); s.binaryEnabled() && idx != nil && idx.Size() > 0 {
 		return s.searchWithBinary(ctx, idx, query, opts)
 	}
@@ -72,6 +78,10 @@ func (s *SQLiteStore) searchLinearTopK(ctx context.Context, query []float32, opt
 		opts.TopK = 10
 	}
 	querySQL, args := s.buildSearchQuery(opts)
+	if ids := chunkset.JSON(ctx); ids != "" {
+		querySQL = "SELECT * FROM (" + querySQL + ") WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id"
+		args = append(args, ids)
+	}
 	rows, err := s.db.QueryContext(ctx, querySQL, args...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query embeddings: %w", err)

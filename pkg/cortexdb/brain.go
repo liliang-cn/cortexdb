@@ -45,11 +45,12 @@ func (b *KnowledgeMemory) Recall(ctx context.Context, req KnowledgeMemoryRecallR
 		return nil, ErrEmptyText
 	}
 
-	if _, err := withMinMemoryGrade(ctx, req.MinGrade); err != nil {
+	ctx, err := withMinMemoryGrade(ctx, req.MinGrade)
+	if err != nil {
 		return nil, err
 	}
 	// Kept on the context: graph facts and knowledge answer at it too.
-	ctx, err := withMemoryAsOf(ctx, req.AsOf)
+	ctx, err = withMemoryAsOf(ctx, req.AsOf)
 	if err != nil {
 		return nil, err
 	}
@@ -143,7 +144,6 @@ func (b *KnowledgeMemory) Recall(ctx context.Context, req KnowledgeMemoryRecallR
 			}
 		}
 		if req.MinGrade != "" {
-			ctx, _ := withMinMemoryGrade(ctx, req.MinGrade)
 			keepKnowledgeAtGrade(ctx, knowledgeResp)
 		}
 		if at := memoryAsOf(ctx); !at.IsZero() {

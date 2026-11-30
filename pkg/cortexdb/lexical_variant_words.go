@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/liliang-cn/cortexdb/v2/internal/chunkset"
 	"github.com/liliang-cn/cortexdb/v2/pkg/core"
 	"github.com/liliang-cn/cortexdb/v2/pkg/observability"
 	"github.com/liliang-cn/cortexdb/v2/pkg/sqldialect"
@@ -196,6 +197,10 @@ func (db *DB) chunkVariantWordsUpTo(ctx context.Context, collection string, alte
 	join, where, args := "", "1 = 1", []any(nil)
 	if collection != "" {
 		join, where, args = " JOIN collections c ON a.collection_id = c.id", "c.name = ?", []any{collection}
+	}
+	if ids := chunkset.JSON(ctx); ids != "" {
+		where += " AND " + chunkset.Predicate(db.Dialect().Kind(), "a.id")
+		args = append(args, ids)
 	}
 	return db.memoVariantWords(ctx, "chunks\x00"+collection, alternateQueries, func(orQuery string) ([]string, error) {
 		querySQL, queryArgs := variantMatchSQL(db.Dialect(), orQuery, "chunks_fts", "embeddings a", join, where, args, limit)

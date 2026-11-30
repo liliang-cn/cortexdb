@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/liliang-cn/cortexdb/v2/internal/chunkset"
 	"github.com/liliang-cn/cortexdb/v2/internal/encoding"
 )
 
@@ -90,6 +91,12 @@ func (s *SQLiteStore) HybridSearch(ctx context.Context, vectorQuery []float32, t
 			collectionArgs = append(collectionArgs, opts.Collection)
 		}
 
+		ids := chunkset.JSON(ctx)
+		if ids != "" {
+			collectionClause += " AND e.id IN (SELECT value FROM json_each(?))"
+			collectionArgs = append(collectionArgs, ids)
+		}
+
 		var ftsQuery string
 		ftsArgs := []interface{}{}
 		if BelowTrigramFloor(textQuery) {
@@ -127,6 +134,9 @@ func (s *SQLiteStore) HybridSearch(ctx context.Context, vectorQuery []float32, t
 			}
 		}
 		ftsArgs = append(ftsArgs, collectionArgs...)
+		if ids != "" && !BelowTrigramFloor(textQuery) && ftsQuery != "" {
+			ftsQuery, ftsArgs = SQLiteScopedFTSRanking(ids, textQuery, MatchExpression(textQuery))
+		}
 		// Fetch more than topK to have a better pool for fusion
 		limit := opts.TopK * 3
 		if limit <= 0 {

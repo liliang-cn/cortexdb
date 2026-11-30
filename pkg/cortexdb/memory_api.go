@@ -407,6 +407,12 @@ func (db *DB) searchMemory(ctx context.Context, req MemorySearchRequest, recordR
 	} else if !ok {
 		return &MemorySearchResponse{Query: resolution.Plan.Query, Plan: resolution.Plan, Decision: resolution.Decision}, nil
 	}
+	if resolution.Decision.EffectiveMode == RetrievalModePPR || !req.skipWalk && db.walksFromHits(resolution.Decision, req.DisableGraph) {
+		ctx, err = db.withPPRScope(ctx, applyRetrievalPlanCollection("", filters), filters, bucketID)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if req.TopK <= 0 {
 		req.TopK = 5
 	}

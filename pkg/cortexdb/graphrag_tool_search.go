@@ -429,6 +429,23 @@ func (db *DB) withoutExpiredDocuments(ctx context.Context, nodes []*graph.GraphN
 // so a caller tells an outage from a walk with nothing in it. Without a
 // caller scope rule it reads nothing and keeps every id.
 func (db *DB) servedSeeds(ctx context.Context, ids []string) ([]string, error) {
+	if s := pprScopeOf(ctx); s != nil {
+		kept := make([]string, 0, len(ids))
+		for _, id := range ids {
+			if strings.HasPrefix(id, EntityNodeIDPrefix) {
+				stats, err := s.entityStats(ctx, id)
+				if err != nil {
+					return nil, err
+				}
+				if stats.known {
+					kept = append(kept, id)
+				}
+			} else if s.admitsNode(id) {
+				kept = append(kept, id)
+			}
+		}
+		ids = kept
+	}
 	if scope, _ := callerScopeOf(ctx); scope.Knowledge == nil && scope.Memory == nil {
 		return ids, nil
 	}
