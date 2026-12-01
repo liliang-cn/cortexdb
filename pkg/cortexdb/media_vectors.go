@@ -434,10 +434,17 @@ func (db *DB) mediaChunksFor(ctx context.Context, collection string, filters *Re
 		docIDs = append(docIDs, h.docID)
 	}
 	hidden := db.hiddenAmong(ctx, filters, docIDs)
+	// Under knowledge_search's passage scope (document_ids, a metadata
+	// filter, a caller or review gate), a media hit counts only when its
+	// passage is one the scope admits, as for every other lane.
+	scope := pprScopeOf(ctx)
 	ids := make([]string, 0, len(hits))
 	scores := make(map[string]float64, len(hits))
 	for _, h := range hits {
 		if _, gone := hidden[h.docID]; gone {
+			continue
+		}
+		if scope != nil && !scope.passages[h.chunkID] {
 			continue
 		}
 		ids = append(ids, h.chunkID)

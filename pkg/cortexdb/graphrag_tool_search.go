@@ -30,6 +30,9 @@ func (t *GraphRAGToolbox) SearchText(ctx context.Context, req ToolSearchTextRequ
 	if strings.TrimSpace(resolution.Plan.Query) == "" {
 		return nil, ErrEmptyText
 	}
+	if err := requirePassageScope(ctx, resolution.Plan.Filters); err != nil {
+		return nil, err
+	}
 
 	results, err := t.searchTextCandidates(ctx, req, resolution)
 	if err != nil {

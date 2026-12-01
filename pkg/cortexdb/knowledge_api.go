@@ -327,7 +327,7 @@ func (db *DB) SearchKnowledge(ctx context.Context, req KnowledgeSearchRequest) (
 		return &KnowledgeSearchResponse{Query: resolution.Plan.Query, Plan: resolution.Plan, Decision: resolution.Decision}, nil
 	}
 	filters := resolution.Plan.Filters
-	documentFiltered := filters != nil && len(filters.DocumentIDs) > 0
+	documentFiltered := filters != nil && (len(filters.DocumentIDs) > 0 || len(filters.Metadata) > 0)
 	if documentFiltered || resolution.Decision.EffectiveMode == RetrievalModePPR || db.walksFromHits(resolution.Decision, req.DisableGraph) {
 		var err error
 		ctx, err = db.withPPRScope(ctx, collection, resolution.Plan.Filters, "")

@@ -516,6 +516,11 @@ func (db *DB) SearchGraphRAG(ctx context.Context, query string, opts GraphRAGQue
 }
 
 func (db *DB) searchGraphRAG(ctx context.Context, query string, opts GraphRAGQueryOptions) (*GraphRAGQueryResult, error) {
+	if opts.Plan != nil {
+		if err := requirePassageScope(ctx, opts.Plan.Filters); err != nil {
+			return nil, err
+		}
+	}
 	if db.embedder == nil {
 		return nil, ErrEmbedderNotConfigured
 	}

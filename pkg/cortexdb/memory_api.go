@@ -385,6 +385,14 @@ func (db *DB) searchMemory(ctx context.Context, req MemorySearchRequest, recordR
 	}
 
 	filters := resolution.Plan.Filters
+	// Memories are not filtered by document metadata, but a malformed filter
+	// is refused in every mode: a PPR walk applies it to the passages it
+	// crosses.
+	if filters != nil {
+		if err := filters.Metadata.Validate(); err != nil {
+			return nil, err
+		}
+	}
 	scope := req.Scope
 	userID := req.UserID
 	sessionID := req.SessionID
