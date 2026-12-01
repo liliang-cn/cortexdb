@@ -4,6 +4,24 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.179.0] - 2026-12-01
+
+### Added
+
+- `plan.filters.metadata` (#288): `knowledge_search` keeps only the documents
+  whose metadata a small boolean tree admits — `{"key", "eq"|"ne"|"in"|"exists"}`
+  comparisons under `and`, `or` and `not`, values compared as text and bound
+  as parameters. It applies to the passages a search may score before any is
+  ranked, so every lane and the fill of `top_k` see the same population; a
+  recall's knowledge side reads it too, memories ignore it, and the tools that
+  build no passage population refuse it rather than ignore it. A malformed or
+  oversized filter is an error.
+
+### Fixed
+
+- The media lane of `knowledge_search` honours `document_ids` (#288): an image
+  outside the listed documents no longer comes back.
+
 ## [2.178.0] - 2026-11-30
 
 ### Added
