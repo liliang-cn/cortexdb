@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.179.1] - 2026-12-03
+
+### Fixed
+
+- `cortexdb-dsh-memory`: `cortexdb_memory_search` declares the `grade` and
+  `gradeWhy` its hits carry (#289). The output schema refuses undeclared
+  fields, so DeepSeek Harness rejected every search that found a graded
+  memory. Both fields are always text, and a test checks real hits against
+  the host's own validator.
+
 ## [2.179.0] - 2026-12-01
 
 ### Added
