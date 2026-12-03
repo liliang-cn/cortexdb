@@ -21,7 +21,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { createBackend, defaultDataDir, mcpBinary } from "./backend.js";
 import { captureConfigured, createCapturer } from "./capture.js";
-import { formatRecall, recallArgs, recallHits } from "./recall.js";
+import { formatRecall, recallArgs, recallHits, searchOutputSchema } from "./recall.js";
 
 export const name = "cortexdb-memory";
 export const inject = ["tools"];
@@ -60,18 +60,6 @@ function textOf(messages) {
     .join("\n")
     .trim();
 }
-
-const hitSchema = {
-  type: "object",
-  additionalProperties: false,
-  properties: {
-    id: { type: "string", required: true },
-    title: { type: "string", required: true },
-    snippet: { type: "string", required: true },
-    score: { type: "number", required: true },
-    source: { type: "string", required: true },
-  },
-};
 
 export function apply(ctx, config) {
   const backend = createBackend(config);
@@ -184,14 +172,7 @@ export function apply(ctx, config) {
       limit: { type: "integer", description: "How many memories and knowledge hits to return (default 8)." },
     },
     output: {
-      schema: {
-        type: "object",
-        additionalProperties: false,
-        properties: {
-          context: { type: "string", required: true },
-          hits: { type: "array", required: true, items: hitSchema },
-        },
-      },
+      schema: searchOutputSchema,
       render: (_args, value) => [{
         type: "text",
         text: value.context || formatRecall(value.hits) || "No CortexDB memories or knowledge matched.",
