@@ -48,16 +48,44 @@ export function recallArgs(prompt, config) {
   return args;
 }
 
+// hitSchema is one hit as cortexdb_memory_search declares it, field for field
+// what recallHits returns. The host validates every answer against it and
+// refuses a field it does not declare (additionalProperties: false), so a
+// field added to a hit is added here in the same change.
+export const hitSchema = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    id: { type: "string", required: true },
+    title: { type: "string", required: true },
+    snippet: { type: "string", required: true },
+    score: { type: "number", required: true },
+    source: { type: "string", required: true },
+    grade: { type: "string", required: true },
+    gradeWhy: { type: "string", required: true },
+  },
+};
+
+// searchOutputSchema is the answer of cortexdb_memory_search.
+export const searchOutputSchema = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    context: { type: "string", required: true },
+    hits: { type: "array", required: true, items: hitSchema },
+  },
+};
+
 // recallHits reads hits out of the tool's answer: memories first, they are the
 // layer that changes. `results` is what an older, knowledge-only server sends.
 export function recallHits(payload) {
   const hits = [];
   for (const hit of payload?.memories ?? []) {
     const memory = hit?.memory ?? {};
-    hits.push({ id: memory.id ?? "", title: "", snippet: snippetOf(memory.content), score: Number(hit?.score ?? 0), source: "memory", grade: memory.grade ?? "", gradeWhy: memory.grade_why ?? "" });
+    hits.push({ id: memory.id ?? "", title: "", snippet: snippetOf(memory.content), score: Number(hit?.score ?? 0), source: "memory", grade: String(memory.grade ?? ""), gradeWhy: String(memory.grade_why ?? "") });
   }
   for (const hit of [...(payload?.knowledge ?? []), ...(payload?.results ?? [])]) {
-    hits.push({ id: hit?.knowledge_id ?? "", title: hit?.title ?? "", snippet: String(hit?.snippet ?? "").trim(), score: Number(hit?.score ?? 0), source: "knowledge", grade: String(hit?.metadata?._grade ?? "").toLowerCase(), gradeWhy: hit?.metadata?._why ?? "" });
+    hits.push({ id: hit?.knowledge_id ?? "", title: hit?.title ?? "", snippet: String(hit?.snippet ?? "").trim(), score: Number(hit?.score ?? 0), source: "knowledge", grade: String(hit?.metadata?._grade ?? "").toLowerCase(), gradeWhy: String(hit?.metadata?._why ?? "") });
   }
   return hits;
 }
