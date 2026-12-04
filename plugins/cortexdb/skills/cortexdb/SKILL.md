@@ -331,6 +331,8 @@ server := db.NewMCPServer(cortexdb.MCPServerOptions{})
 _ = server
 ```
 
+On Grok Build the same server is the `cortexdb` MCP plugin. That host does not inject SessionStart or UserPromptSubmit hook output, so call `knowledge_memory_recall` before answering from past decisions or preferences, and `memory_standing_rules` when a session has no prompt yet. `/remember` and `/recall` are those tools. Session-end capture still runs when `CORTEXDB_LLM_*` is set.
+
 Important tools:
 
 - GraphRAG: `ingest_document`, `search_text`, `expand_graph`, `build_context`, `search_paths` (multi-hop: chains of facts between named entities, each edge citing its chunk)

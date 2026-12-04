@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Grok Build plugin. `.grok-plugin/plugin.json` and the repository marketplace
+  at `.grok-plugin/marketplace.json` install the same skill, slash commands,
+  and MCP server with `grok plugin marketplace add liliang-cn/cortexdb` and
+  `grok plugin install cortexdb --trust`. Grok Build does not deliver
+  SessionStart or UserPromptSubmit hook output, so recall on that host is
+  `knowledge_memory_recall` and `/recall`. Session-end capture and file
+  context stay registered in `hooks/hooks.grok.json`.
+
 ## [2.179.1] - 2026-12-03
 
 ### Fixed

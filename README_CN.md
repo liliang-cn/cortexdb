@@ -21,6 +21,12 @@ Codex：
 codex plugin marketplace add liliang-cn/cortexdb && codex plugin add cortexdb@cortexdb
 ```
 
+Grok Build：
+
+```
+grok plugin marketplace add liliang-cn/cortexdb && grok plugin install cortexdb --trust
+```
+
 Go：
 
 ```

@@ -27,6 +27,12 @@ Antigravity (`agy`), from a clone of this repo:
 agy plugin install ./plugins/cortexdb
 ```
 
+Grok Build:
+
+```
+grok plugin marketplace add liliang-cn/cortexdb && grok plugin install cortexdb --trust
+```
+
 Go:
 
 ```

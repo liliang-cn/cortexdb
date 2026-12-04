@@ -1,0 +1,35 @@
+{
+  "name": "cortexdb",
+  "description": "Local-first AI memory and knowledge graph for Grok Build.",
+  "owner": {
+    "name": "Liang Li",
+    "email": "ll_faw@hotmail.com"
+  },
+  "plugins": [
+    {
+      "name": "cortexdb",
+      "description": "Local-first AI memory and knowledge graph: vector search, RAG, GraphRAG, RDF/SPARQL/RDFS/SHACL, scoped agent memory, and corpus-to-graph workflows — a skill, slash commands, and a live MCP server.",
+      "version": "2.179.1",
+      "category": "productivity",
+      "source": {
+        "type": "local",
+        "path": "./plugins/cortexdb"
+      },
+      "author": {
+        "name": "Liang Li",
+        "email": "ll_faw@hotmail.com"
+      },
+      "homepage": "https://github.com/liliang-cn/cortexdb",
+      "keywords": [
+        "memory",
+        "rag",
+        "graphrag",
+        "knowledge-graph",
+        "vector-search",
+        "sparql",
+        "sqlite",
+        "mcp"
+      ]
+    }
+  ]
+}

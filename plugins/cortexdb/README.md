@@ -1,11 +1,11 @@
-# CortexDB — Claude Code, Codex & Antigravity plugin
+# CortexDB — Claude Code, Codex, Antigravity & Grok Build plugin
 
 Local-first AI memory and knowledge graph, packaged for **Claude Code**, **Codex** and **Antigravity** (`agy`) from one plugin directory. It bundles:
 
 - **Skill** (`skills/cortexdb`) — guidance on CortexDB's layered API (`pkg/cortexdb`, `pkg/memoryflow`, `pkg/graphflow`, `pkg/importflow`, `pkg/connector`, `pkg/graph`, `pkg/core`), RAG, knowledge-graph, SPARQL/RDFS/SHACL, and MCP usage.
 - **MCP server** — runs `cmd/cortexdb-mcp-stdio`, exposing live tools: `knowledge_save`, `knowledge_search`, `memory_save`, `memory_search`, `knowledge_graph_upsert`, `knowledge_graph_query`, `knowledge_graph_shacl_validate`, `knowledge_memory_recall`, `build_context`, and more.
 
-The single directory carries three manifests — `.claude-plugin/plugin.json` (Claude Code), `.codex-plugin/plugin.json` (Codex) and `.antigravity-plugin/plugin.json` (Antigravity) — and a per-host MCP config (`.mcp.json` for Claude Code, `.mcp.codex.json` for Codex, `mcp_config.json` for Antigravity). The skill is shared.
+The single directory carries four manifests — `.claude-plugin/plugin.json` (Claude Code), `.codex-plugin/plugin.json` (Codex), `.antigravity-plugin/plugin.json` (Antigravity) and `.grok-plugin/plugin.json` (Grok Build) — and a per-host MCP config (`.mcp.json` for Claude Code, `.mcp.codex.json` for Codex, `mcp_config.json` for Antigravity, `.mcp.grok.json` for Grok Build). The skill is shared.
 
 **No Go toolchain required.** Both MCP configs invoke a launcher (`bin/cortexdb-mcp`) that, on first run, downloads the prebuilt MCP server binary for your OS/arch from the GitHub release, caches it in the plugin data dir, and execs it. Prebuilt targets: macOS (amd64, arm64), Windows (amd64, arm64), Linux (amd64, arm64).
 
@@ -52,13 +52,36 @@ hooks are Claude Code and Codex only for now: Antigravity's hooks take a
 different input and output, and have no prompt-submit event. Its loader also
 reads only the first 24,000 bytes of the skill.
 
+## Install — Grok Build
+
+The repo ships a Grok marketplace at `.grok-plugin/marketplace.json`:
+
+```bash
+grok plugin marketplace add liliang-cn/cortexdb
+grok plugin install cortexdb --trust
+```
+
+From a clone, without publishing:
+
+```bash
+grok plugin install ./plugins/cortexdb --trust
+```
+
+Grok Build loads the skill, the slash commands, and the MCP server (`bin/cortexdb-mcp`, same prebuilt binary as the other hosts). It does not deliver `SessionStart` or `UserPromptSubmit` hook output into the prompt, so recall on this host is the agent calling `knowledge_memory_recall` (or `/recall`) and `memory_standing_rules`, not an injected context block. The Grok hook file (`hooks/hooks.grok.json`) still runs session-end capture and the file-context hook. File context follows the same on/off switch as auto-recall; turn it on with `bin/cortexdb-recall --enable`, because the one-time question is not shown.
+
+To attach only the MCP server, without the plugin:
+
+```bash
+grok mcp add cortexdb -- /path/to/cortexdb-mcp
+```
+
 ## Requirements
 
-**No Go toolchain — ever.** Both the Claude Code and Codex configs invoke the same launcher (`bin/cortexdb-mcp`), which fetches a static, prebuilt binary from the GitHub release (no CGO, no external services; storage is a single SQLite file). It needs only `curl` or `wget` on macOS/Linux and PowerShell on Windows (built in). If neither downloader is present, it prints the exact manual-download command and exits — it never requires or invokes Go.
+**No Go toolchain — ever.** The Claude Code, Codex, and Grok Build configs invoke the same launcher (`bin/cortexdb-mcp`), which fetches a static, prebuilt binary from the GitHub release (no CGO, no external services; storage is a single SQLite file). It needs only `curl` or `wget` on macOS/Linux and PowerShell on Windows (built in). If neither downloader is present, it prints the exact manual-download command and exits — it never requires or invokes Go.
 
 ### Windows
 
-`.mcp.json` points at `bin/cortexdb-mcp` (the POSIX launcher), which covers macOS and Linux out of the box. On Windows, set the MCP server command to the bundled batch launcher instead:
+`.mcp.json` and `.mcp.grok.json` point at `bin/cortexdb-mcp` (the POSIX launcher), which covers macOS and Linux out of the box. On Windows, set the MCP server command to the bundled batch launcher instead:
 
 ```
 ${CLAUDE_PLUGIN_ROOT}/bin/cortexdb-mcp.cmd

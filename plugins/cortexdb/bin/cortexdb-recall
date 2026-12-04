@@ -61,11 +61,19 @@ case "$os" in Darwin) goos=darwin ;; Linux) goos=linux ;; *) exit 0 ;; esac
 case "$arch" in x86_64|amd64) goarch=amd64 ;; arm64|aarch64) goarch=arm64 ;; *) exit 0 ;; esac
 asset="cortexdb-mcp-${goos}-${goarch}"
 
-# Match the MCP launcher's cache layout: version-pinned and CLAUDE_PLUGIN_DATA-aware.
-bin_cache_dir="${CLAUDE_PLUGIN_DATA:-${XDG_CACHE_HOME:-$HOME/.cache}/cortexdb}/bin"
-plugin_root="${CLAUDE_PLUGIN_ROOT:-$(dirname "$self")/..}"
-version="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
-  "${plugin_root}/.claude-plugin/plugin.json" 2>/dev/null | head -n1)"
+# Match the MCP launcher's cache layout: version-pinned, and aware of both
+# GROK_PLUGIN_DATA (Grok Build) and CLAUDE_PLUGIN_DATA (Claude Code / Codex).
+bin_cache_dir="${GROK_PLUGIN_DATA:-${CLAUDE_PLUGIN_DATA:-${XDG_CACHE_HOME:-$HOME/.cache}/cortexdb}}/bin"
+plugin_root="${GROK_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:-$(dirname "$self")/..}}"
+version=""
+for manifest in \
+  "${plugin_root}/.grok-plugin/plugin.json" \
+  "${plugin_root}/.claude-plugin/plugin.json"
+do
+  version="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
+    "$manifest" 2>/dev/null | head -n1)"
+  [ -n "$version" ] && break
+done
 
 # Use the binary the MCP launcher already fetched (versioned first, then legacy).
 # Don't download from inside a per-prompt hook; stay quiet until it's cached.

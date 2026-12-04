@@ -13,7 +13,7 @@
 #
 # Override the download with a local binary by setting CORTEXDB_MCP_BIN.
 # No Go toolchain involved — only a prebuilt binary from the GitHub release.
-# Shared by both the Claude Code and Codex plugin configs.
+# Shared by the Claude Code, Codex, Antigravity, and Grok Build plugin configs.
 set -eu
 
 REPO="liliang-cn/cortexdb"
@@ -38,11 +38,19 @@ esac
 asset="cortexdb-mcp-${goos}-${goarch}"
 
 # Resolve the plugin version so the cache invalidates on upgrade.
-plugin_root="${CLAUDE_PLUGIN_ROOT:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)}"
-version="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
-  "${plugin_root}/.claude-plugin/plugin.json" 2>/dev/null | head -n1)"
+# Grok Build sets GROK_PLUGIN_*; Claude Code and Codex set CLAUDE_PLUGIN_*.
+plugin_root="${GROK_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)}}"
+version=""
+for manifest in \
+  "${plugin_root}/.grok-plugin/plugin.json" \
+  "${plugin_root}/.claude-plugin/plugin.json"
+do
+  version="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
+    "$manifest" 2>/dev/null | head -n1)"
+  [ -n "$version" ] && break
+done
 
-cache_root="${CLAUDE_PLUGIN_DATA:-${XDG_CACHE_HOME:-$HOME/.cache}/cortexdb}"
+cache_root="${GROK_PLUGIN_DATA:-${CLAUDE_PLUGIN_DATA:-${XDG_CACHE_HOME:-$HOME/.cache}/cortexdb}}"
 cache_dir="${cache_root}/bin"
 
 if [ -n "$version" ]; then

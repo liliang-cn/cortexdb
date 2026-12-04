@@ -31,6 +31,7 @@ Key facts:
 - Go library: `go get github.com/liliang-cn/cortexdb/v2`
 - Claude Code plugin: `/plugin marketplace add liliang-cn/cortexdb` then `/plugin install cortexdb@cortexdb`
 - Codex plugin: `codex plugin marketplace add liliang-cn/cortexdb && codex plugin add cortexdb@cortexdb`
+- Grok Build plugin: `grok plugin marketplace add liliang-cn/cortexdb && grok plugin install cortexdb --trust`
 - gRPC server: `go install github.com/liliang-cn/cortexdb/v2/cmd/cortexdb-grpc@latest`, or a release binary
 - Clients: `cargo add cortexdb-client` · `pip install cortexdb-client` · `npm install cortexdb-client`
 

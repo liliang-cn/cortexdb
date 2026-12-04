@@ -230,6 +230,6 @@ container image.
 
 If your agent is one of these, there is already a memory plugin:
 
-- Claude Code and Codex: the [`cortexdb` plugin](GUIDE.md#claude-code-and-codex-plugin).
+- Claude Code, Codex, and Grok Build: the [`cortexdb` plugin](GUIDE.md#claude-code-and-codex-plugin).
 - OpenClaw and Hermes Agent: [native memory plugins](GUIDE.md#openclaw-and-hermes-memory-plugins).
 - DeepSeek Harness and Obsidian: see the install table in the [README](../README.md#install).

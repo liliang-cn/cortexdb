@@ -72,7 +72,7 @@
         { "@type": "Question", "name": "CortexDB 需要 embedding 模型或大模型吗？", "acceptedAnswer": { "@type": "Answer", "text": "不需要。CortexDB 不引入任何大模型 SDK。没有 embedder 时使用词法检索（FTS5，中文、日文整句提问都能召回），并照样建立实体图供图游走检索使用。接入任意 OpenAI 兼容的 embeddings 端点（例如 Ollama）即可启用向量和混合检索。" } },
         { "@type": "Question", "name": "CortexDB 和向量数据库有什么区别？", "acceptedAnswer": { "@type": "Answer", "text": "向量数据库存 embedding、回答最近邻查询。CortexDB 是嵌入式库，除了向量，还管理分作用域的 Agent 记忆、RAG 文档，以及带推理和校验的知识图谱，全部在代码旁边的一个文件里。它不是分布式向量数据库，也不是企业级 RDF 服务器。" } },
         { "@type": "Question", "name": "Go 以外的语言能用 CortexDB 吗？", "acceptedAnswer": { "@type": "Answer", "text": "可以。cortexdb-grpc 服务端通过 gRPC 提供同一个大脑，并有 Rust（cargo add cortexdb-client）、Python（pip install cortexdb-client）和 Node.js（npm install cortexdb-client）的类型化客户端。Agent 也可以通过它的 MCP 服务端使用。" } },
-        { "@type": "Question", "name": "CortexDB 能接入 Claude Code 和 Codex 吗？", "acceptedAnswer": { "@type": "Answer", "text": "能。它为两者都提供插件。在 Claude Code 中运行 /plugin marketplace add liliang-cn/cortexdb，再运行 /plugin install cortexdb@cortexdb。插件默认词法模式，无需 API key，在 ~/.cortexdb/cortexdb.db 保存一个全局大脑；多台机器指向同一个 cortexdb-grpc 服务即可共享。" } },
+        { "@type": "Question", "name": "CortexDB 能接入 Claude Code 和 Codex 吗？", "acceptedAnswer": { "@type": "Answer", "text": "能。它为 Claude Code、Codex 和 Grok Build 都提供插件。在 Claude Code 中运行 /plugin marketplace add liliang-cn/cortexdb，再运行 /plugin install cortexdb@cortexdb。在 Grok Build 中运行 grok plugin marketplace add liliang-cn/cortexdb，再运行 grok plugin install cortexdb --trust。插件默认词法模式，无需 API key，在 ~/.cortexdb/cortexdb.db 保存一个全局大脑；多台机器指向同一个 cortexdb-grpc 服务即可共享。" } },
         { "@type": "Question", "name": "CortexDB 支持哪些数据库？", "acceptedAnswer": { "@type": "Answer", "text": "默认 SQLite，使用纯 Go 的 modernc.org/sqlite 驱动，因此没有 CGO。用 postgres:// 连接串即可把同一个大脑搬到 PostgreSQL + pgvector；向量、混合检索、记忆和 RDF 图在两者上行为一致。" } },
         { "@type": "Question", "name": "CortexDB 支持哪些图查询？", "acceptedAnswer": { "@type": "Answer", "text": "SPARQL 1.1（有文档说明的实用子集）及 SPARQL 1.2 三元组项，属性图上的只读 Cypher，随事实变化自动保持最新的 RDFS 与 OWL 2 RL 子集推理，SHACL 校验和 SHACL-AF 三元组规则。范围内的 W3C RDF 1.2 与 SPARQL 1.2 测试集在 SQLite 和 PostgreSQL 上均通过。" } },
         { "@type": "Question", "name": "不用 embedder 时，CortexDB 的检索效果如何？", "acceptedAnswer": { "@type": "Answer", "text": "用 cortexdb-bench 经公开 API 实测，不接 embedder，默认 auto 模式与纯词法检索的 recall@5 对比：2WikiMultiHopQA 0.807 对 0.657，MuSiQue 0.542 对 0.457，LoCoMo 0.495 对 0.493，LongMemEval 0.862 对 0.861，p95 延迟低于 30 毫秒。多跳问题的提升来自在实体图上做的个性化 PageRank 游走。" } }
@@ -263,6 +263,10 @@ fmt.<span class="tok-f">Println</span>(rec.ContextPack.Text) <span class="tok-c"
 codex plugin marketplace add liliang-cn/cortexdb
 codex plugin add cortexdb@cortexdb
 
+<span class="tok-c"># Grok Build</span>
+grok plugin marketplace add liliang-cn/cortexdb
+grok plugin install cortexdb --trust
+
 <span class="tok-c"># 之后在任何会话里</span>
 /remember 预发数据库在 45432 端口
 /recall 预发数据库</code></pre>
@@ -393,7 +397,7 @@ export CORTEXDB_REMOTE=host:port</code></pre>
       <details><summary>CortexDB 需要 embedding 模型或大模型吗？</summary><div><p>不需要。CortexDB 不引入任何大模型 SDK。没有 embedder 时使用词法检索（FTS5，中文、日文整句提问都能召回），并照样建立实体图供图游走检索使用。接入任意 OpenAI 兼容的 embeddings 端点（例如 Ollama）即可启用向量和混合检索。</p></div></details>
       <details><summary>CortexDB 和向量数据库有什么区别？</summary><div><p>向量数据库存 embedding、回答最近邻查询。CortexDB 是嵌入式库，除了向量，还管理分作用域的 Agent 记忆、RAG 文档，以及带推理和校验的知识图谱，全部在代码旁边的一个文件里。它不是分布式向量数据库，也不是企业级 RDF 服务器。</p></div></details>
       <details><summary>Go 以外的语言能用 CortexDB 吗？</summary><div><p>可以。<code>cortexdb-grpc</code> 服务端通过 gRPC 提供同一个大脑，并有 Rust（<code>cargo add cortexdb-client</code>）、Python（<code>pip install cortexdb-client</code>）和 Node.js（<code>npm install cortexdb-client</code>）的类型化客户端。Agent 也可以通过它的 MCP 服务端使用。</p></div></details>
-      <details><summary>CortexDB 能接入 Claude Code 和 Codex 吗？</summary><div><p>能。它为两者都提供插件。在 Claude Code 中运行 <code>/plugin marketplace add liliang-cn/cortexdb</code>，再运行 <code>/plugin install cortexdb@cortexdb</code>。插件默认词法模式，无需 API key，在 <code>~/.cortexdb/cortexdb.db</code> 保存一个全局大脑；多台机器指向同一个 <code>cortexdb-grpc</code> 服务即可共享。</p></div></details>
+      <details><summary>CortexDB 能接入 Claude Code 和 Codex 吗？</summary><div><p>能。它为 Claude Code、Codex 和 Grok Build 都提供插件。在 Claude Code 中运行 <code>/plugin marketplace add liliang-cn/cortexdb</code>，再运行 <code>/plugin install cortexdb@cortexdb</code>。在 Grok Build 中运行 <code>grok plugin marketplace add liliang-cn/cortexdb</code>，再运行 <code>grok plugin install cortexdb --trust</code>。插件默认词法模式，无需 API key，在 <code>~/.cortexdb/cortexdb.db</code> 保存一个全局大脑；多台机器指向同一个 <code>cortexdb-grpc</code> 服务即可共享。</p></div></details>
       <details><summary>CortexDB 支持哪些数据库？</summary><div><p>默认 SQLite，使用纯 Go 的 modernc.org/sqlite 驱动，因此没有 CGO。用 <code>postgres://</code> 连接串即可把同一个大脑搬到 PostgreSQL + pgvector；向量、混合检索、记忆和 RDF 图在两者上行为一致。</p></div></details>
       <details><summary>CortexDB 支持哪些图查询？</summary><div><p>SPARQL 1.1（有文档说明的实用子集）及 SPARQL 1.2 三元组项，属性图上的只读 Cypher，随事实变化自动保持最新的 RDFS 与 OWL 2 RL 子集推理，SHACL 校验和 SHACL-AF 三元组规则。范围内的 W3C RDF 1.2 与 SPARQL 1.2 测试集在 SQLite 和 PostgreSQL 上均通过。</p></div></details>
       <details><summary>不用 embedder 时，CortexDB 的检索效果如何？</summary><div><p>用 <code>cortexdb-bench</code> 经公开 API 实测，不接 embedder，默认 <code>auto</code> 模式与纯词法检索的 recall@5 对比：2WikiMultiHopQA 0.807 对 0.657，MuSiQue 0.542 对 0.457，LoCoMo 0.495 对 0.493，LongMemEval 0.862 对 0.861，p95 延迟低于 30 毫秒。多跳问题的提升来自在实体图上做的个性化 PageRank 游走。</p></div></details>

@@ -1096,6 +1096,15 @@ agy plugin install ./plugins/cortexdb
 
 Antigravity gets the skill, the MCP tools and a rule telling the agent to recall and save; the auto-recall hooks are Claude Code and Codex only for now.
 
+**Install — Grok Build** — run in your shell:
+
+```bash
+grok plugin marketplace add liliang-cn/cortexdb
+grok plugin install cortexdb --trust
+```
+
+Grok Build uses the same default global brain at `~/.cortexdb/cortexdb.db` and the same MCP tools. It does not inject `SessionStart` or `UserPromptSubmit` hook output, so the agent recalls by calling `knowledge_memory_recall` and `/recall`. Session-end capture and file-context hooks still run; see `plugins/cortexdb/README.md`.
+
 **Use** — just talk to Claude; it calls the MCP tools for you ("remember that I prefer …", "what do you know about X?"). Or use the slash commands: `/remember <text>`, `/recall <query>`, `/cortexdb-graph` (interactive knowledge-graph view), or `/cortexdb` for the skill. Key tools: `memory_save` / `memory_search`, `knowledge_save` / `knowledge_search`, `knowledge_graph_query`, and the unified `knowledge_memory_recall`. When enabled, a `SessionStart` directive + `UserPromptSubmit` auto-recall hook make Claude recall and save proactively (it asks once, per machine).
 
 **Where data lives** — `~/.cortexdb/cortexdb.db` by default, so memory follows you across projects (multiple sessions share it safely via SQLite WAL). Override per project:

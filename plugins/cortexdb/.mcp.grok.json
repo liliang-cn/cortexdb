@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "cortexdb": {
+      "command": "${GROK_PLUGIN_ROOT}/bin/cortexdb-mcp"
+    }
+  }
+}
