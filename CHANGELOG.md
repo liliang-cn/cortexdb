@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.179.2] - 2026-12-04
+
 ### Added
 
 - Grok Build plugin. `.grok-plugin/plugin.json` and the repository marketplace
