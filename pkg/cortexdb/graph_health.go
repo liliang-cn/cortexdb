@@ -29,6 +29,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/liliang-cn/cortexdb/v2/pkg/sqldialect"
 )
 
 // GraphHealthOptions tunes the checks. Zero values take the defaults.
@@ -189,6 +191,39 @@ type TemporalInvariantCheck struct {
 
 var bookkeepingEdgeTypes = []string{"has_chunk", "mentions"}
 
+// healthTime is how the checks select a timestamp column. SQLite's driver
+// turns every column declared TIMESTAMP into a time.Time by trying its layouts
+// in turn, and over a whole graph that costs more than reading the rows: on a
+// brain of a million edges, reading the two timestamps of graph_edges took
+// 1.33 s that way and 0.52 s as text. Read as text, the value reaches
+// nullableTime, which parses the layouts the engine writes. PostgreSQL's driver returns a time.Time without parsing
+// text, so the column stays as it is there.
+func (db *DB) healthTime(column string) string {
+	if db.Dialect().Kind() == sqldialect.SQLite {
+		return "CAST(" + column + " AS TEXT)"
+	}
+	return column
+}
+
+// growthScanSQL reads what the growth check needs of every row of table.
+func (db *DB) growthScanSQL(table string) string {
+	return `SELECT COALESCE(properties, ''), ` + db.healthTime("recorded_at") + `, ` +
+		db.healthTime("created_at") + ` FROM ` + table
+}
+
+// supersessionHistorySQL reads the closing times of the archived edges.
+func (db *DB) supersessionHistorySQL() string {
+	return `SELECT ` + db.healthTime("valid_to") + `, ` + db.healthTime("retracted_at") + ` FROM graph_edge_history`
+}
+
+// temporalEdgesSQL reads the claim edges, in storage order.
+func (db *DB) temporalEdgesSQL() (string, []any) {
+	holes, args := sqlPlaceholders(bookkeepingEdgeTypes)
+	return db.Dialect().Rebind(`
+		SELECT id, from_node_id, to_node_id, COALESCE(edge_type, ''), COALESCE(properties, '')
+		FROM graph_edges WHERE COALESCE(edge_type, '') NOT IN (` + holes + `)`), args
+}
+
 // GraphHealth runs every check.
 func (db *DB) GraphHealth(ctx context.Context, opts GraphHealthOptions) (*GraphHealthReport, error) {
 	if db == nil {
@@ -295,7 +330,7 @@ func (db *DB) healthGrowth(ctx context.Context, since time.Time, opts GraphHealt
 	}
 	byProducer := map[string]*acc{}
 	scan := func(table string, isEdge bool) error {
-		rows, err := db.query(ctx, `SELECT COALESCE(properties, ''), recorded_at, created_at FROM `+table)
+		rows, err := db.query(ctx, db.growthScanSQL(table))
 		if err != nil {
 			return err
 		}
@@ -490,7 +525,7 @@ func (db *DB) healthSupersession(ctx context.Context, since time.Time, opts Grap
 	}
 	_ = rows.Close()
 
-	hrows, err := db.query(ctx, `SELECT valid_to, retracted_at FROM graph_edge_history`)
+	hrows, err := db.query(ctx, db.supersessionHistorySQL())
 	if err != nil {
 		return SupersessionHealth{}, err
 	}
@@ -536,10 +571,8 @@ func (db *DB) healthTemporal(ctx context.Context, opts GraphHealthOptions) (Temp
 			declared[k] = true
 		}
 	}
-	holes, args := sqlPlaceholders(bookkeepingEdgeTypes)
-	rows, err := db.query(ctx, db.Dialect().Rebind(`
-		SELECT id, from_node_id, to_node_id, COALESCE(edge_type, ''), COALESCE(properties, '')
-		FROM graph_edges WHERE COALESCE(edge_type, '') NOT IN (`+holes+`) ORDER BY id`), args...)
+	query, args := db.temporalEdgesSQL()
+	rows, err := db.query(ctx, query, args...)
 	if err != nil {
 		return TemporalInvariantCheck{}, err
 	}
@@ -548,6 +581,10 @@ func (db *DB) healthTemporal(ctx context.Context, opts GraphHealthOptions) (Temp
 	if err != nil {
 		return TemporalInvariantCheck{}, err
 	}
+	// In id order, as the report lists what it finds. Sorted here rather than
+	// by the query: ORDER BY id walks the primary-key index and looks up every
+	// row's properties one by one, three times the cost of reading the table.
+	sort.Slice(edges, func(i, j int) bool { return edges[i].id < edges[j].id })
 
 	out := TemporalInvariantCheck{SingleValuedTypes: []string{}, Violations: []TemporalViolation{}}
 	single := map[string]bool{}
