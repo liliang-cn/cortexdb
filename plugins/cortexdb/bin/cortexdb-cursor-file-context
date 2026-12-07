@@ -1,0 +1,11 @@
+#!/bin/sh
+# Cursor postToolUse hook for Read and Write.
+#
+# Same file-memory lookup as the Claude Code PreToolUse hook. Cursor injects
+# context from postToolUse's additional_context, so the answer is rewritten
+# onto that field.
+set -eu
+
+here="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+eval "$("$here/cortexdb-cursor-env")"
+"$here/cortexdb-file-context" | "$here/cortexdb-cursor-adapt"

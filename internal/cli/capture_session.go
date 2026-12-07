@@ -44,16 +44,18 @@ func runCaptureSession(args []string) {
 	}
 	if transcriptPath == "" {
 		var payload struct {
-			SessionID      string `json:"session_id"`
-			TranscriptPath string `json:"transcript_path"`
-			Cwd            string `json:"cwd"`
+			SessionID      string   `json:"session_id"`
+			ConversationID string   `json:"conversation_id"`
+			TranscriptPath string   `json:"transcript_path"`
+			Cwd            string   `json:"cwd"`
+			WorkspaceRoots []string `json:"workspace_roots"`
 		}
 		if err := json.NewDecoder(os.Stdin).Decode(&payload); err != nil {
 			return // no payload, nothing to do — a hook must never fail the session
 		}
 		transcriptPath = payload.TranscriptPath
-		sessionID = payload.SessionID
-		cwd = payload.Cwd
+		sessionID = hookSessionID(payload.SessionID, payload.ConversationID)
+		cwd = hookWorkDir(payload.Cwd, payload.WorkspaceRoots)
 	}
 	if transcriptPath == "" {
 		return
@@ -262,6 +264,7 @@ func digestTranscript(path string) (string, int, error) {
 	for scanner.Scan() {
 		var entry struct {
 			Type    string `json:"type"`
+			Role    string `json:"role"`
 			Cwd     string `json:"cwd"`
 			Message struct {
 				Content json.RawMessage `json:"content"`
@@ -270,7 +273,13 @@ func digestTranscript(path string) (string, int, error) {
 		if err := json.Unmarshal(scanner.Bytes(), &entry); err != nil {
 			continue
 		}
-		switch entry.Type {
+		// Claude Code and Codex name the speaker in type. Cursor's transcript
+		// leaves type empty and puts the speaker in role.
+		kind := entry.Type
+		if kind == "" {
+			kind = entry.Role
+		}
+		switch kind {
 		case "user":
 			text := textFromContent(entry.Message.Content)
 			text = stripTranscriptNoise(text)

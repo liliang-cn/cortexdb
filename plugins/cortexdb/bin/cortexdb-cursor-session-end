@@ -1,0 +1,8 @@
+#!/bin/sh
+# Cursor sessionEnd hook. Same capture as Claude Code's SessionEnd, after
+# loading the shared-brain and LLM env Cursor does not pass to a hook.
+set -eu
+
+here="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+eval "$("$here/cortexdb-cursor-env")"
+exec "$here/cortexdb-session-end"

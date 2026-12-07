@@ -27,6 +27,8 @@ Grok Build：
 grok plugin marketplace add liliang-cn/cortexdb && grok plugin install cortexdb --trust
 ```
 
+Cursor 从 `.cursor-plugin/plugin.json` 加载同一插件。会话开始时注入这个项目的记忆，读完文件后补上关于该文件的记忆，会话结束时把这次对话记下来。
+
 Go：
 
 ```

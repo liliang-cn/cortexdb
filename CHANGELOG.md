@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Cursor plugin. `.cursor-plugin/plugin.json` and `hooks/hooks.cursor.json`
+  inject the project's standing rules and memory index at session start, add
+  what the brain knows about a file after a Read or Write, and capture the
+  transcript when the session ends. Cursor's `beforeSubmitPrompt` hook cannot
+  add context, so a later turn still recalls through `knowledge_memory_recall`.
+  The wrappers read `CORTEXDB_REMOTE` and `CORTEXDB_GRPC_TOKEN` from
+  `~/.cursor/mcp.json` when the hook process was not given them.
+
+### Fixed
+
+- A gRPC client accepts a response of up to 32MB. `graph_list_all` of a shared
+  brain already exceeds gRPC's 4MB default, and the ontology page failed with
+  `ResourceExhausted` (4,482,679 bytes against 4,194,304).
+
 ## [2.179.2] - 2026-12-04
 
 ### Added

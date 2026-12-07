@@ -27,6 +27,9 @@ type hookSpecificOutput struct {
 }
 
 type hookOutput struct {
+	// AdditionalContext is the field Cursor reads (sessionStart, postToolUse).
+	// Claude Code and Codex read HookSpecificOutput and ignore this one.
+	AdditionalContext  string             `json:"additional_context,omitempty"`
 	HookSpecificOutput hookSpecificOutput `json:"hookSpecificOutput"`
 }
 
@@ -108,14 +111,48 @@ func runRecall() {
 // emitRecall prints the additionalContext block, or nothing at all when there
 // is nothing worth injecting.
 func emitRecall(context string) {
+	emitHook("UserPromptSubmit", context)
+}
+
+// emitHook prints one context block in both shapes a host accepts. Claude Code
+// and Codex read hookSpecificOutput.additionalContext. Cursor reads the
+// top-level additional_context on sessionStart and postToolUse.
+func emitHook(event, context string) {
+	context = strings.TrimRight(context, "\n")
 	if context == "" {
 		return
 	}
-	out := hookOutput{HookSpecificOutput: hookSpecificOutput{
-		HookEventName:     "UserPromptSubmit",
-		AdditionalContext: strings.TrimRight(context, "\n"),
-	}}
-	_ = json.NewEncoder(os.Stdout).Encode(out)
+	_ = json.NewEncoder(os.Stdout).Encode(hookOutput{
+		AdditionalContext: context,
+		HookSpecificOutput: hookSpecificOutput{
+			HookEventName:     event,
+			AdditionalContext: context,
+		},
+	})
+}
+
+// hookWorkDir is the session's directory. Claude Code and Codex send cwd.
+// Cursor sends workspace_roots and often leaves cwd empty.
+func hookWorkDir(cwd string, roots []string) string {
+	if cwd != "" {
+		return cwd
+	}
+	for _, root := range roots {
+		if root != "" {
+			return root
+		}
+	}
+	return ""
+}
+
+// hookSessionID is the id shared by the hooks of one conversation. Cursor's
+// sessionStart and sessionEnd send session_id; other events send
+// conversation_id for the same conversation.
+func hookSessionID(sessionID, conversationID string) string {
+	if sessionID != "" {
+		return sessionID
+	}
+	return conversationID
 }
 
 // envInt reads a positive integer from an env var, falling back to def.

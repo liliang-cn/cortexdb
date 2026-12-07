@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -143,5 +144,41 @@ func TestShellRecallPutsRulesFirst(t *testing.T) {
 	lines := strings.Split(formatRecallHits(hitsFromRecall(resp)), "\n")
 	if !strings.HasPrefix(lines[1], "- rule [STANDING RULE") || !strings.HasPrefix(lines[2], "- fact") {
 		t.Fatalf("%q", lines)
+	}
+}
+
+func TestHookWorkDirAndSessionIDFallBackToCursorFields(t *testing.T) {
+	if got := hookWorkDir("", []string{"", "/src/CortexDB"}); got != "/src/CortexDB" {
+		t.Fatalf("workdir %q", got)
+	}
+	if got := hookWorkDir("/explicit", []string{"/other"}); got != "/explicit" {
+		t.Fatalf("cwd lost: %q", got)
+	}
+	if got := hookSessionID("", "conv-1"); got != "conv-1" {
+		t.Fatalf("session %q", got)
+	}
+}
+
+func TestHookOutputCarriesCursorAndClaudeFields(t *testing.T) {
+	raw, err := json.Marshal(hookOutput{
+		AdditionalContext: "rules",
+		HookSpecificOutput: hookSpecificOutput{
+			HookEventName:     "SessionStart",
+			AdditionalContext: "rules",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["additional_context"] != "rules" {
+		t.Fatalf("cursor field: %#v", got["additional_context"])
+	}
+	nested, _ := got["hookSpecificOutput"].(map[string]any)
+	if nested["additionalContext"] != "rules" || nested["hookEventName"] != "SessionStart" {
+		t.Fatalf("claude field: %#v", nested)
 	}
 }

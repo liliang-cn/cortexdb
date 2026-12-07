@@ -1,0 +1,20 @@
+#!/bin/sh
+# Cursor sessionStart hook.
+#
+# Loads the shared-brain env Cursor did not pass in, asks once when auto-recall
+# has never been chosen, then runs the same SessionStart hook Claude Code uses.
+# Its stdout is rewritten so Cursor's additional_context field is set.
+set -eu
+
+here="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+eval "$("$here/cortexdb-cursor-env")"
+
+cache_root="${XDG_CACHE_HOME:-$HOME/.cache}/cortexdb"
+sentinel="${cache_root}/autorecall"
+if [ ! -f "$sentinel" ]; then
+  msg="CortexDB auto-recall is installed but not yet configured on this machine. Before answering, ask the user once whether they want CortexDB memories automatically retrieved at the start of a Cursor session and saved when it ends. If they say yes, run: ${here}/cortexdb-recall --enable . If they say no, run: ${here}/cortexdb-recall --disable . Then continue with their request."
+  printf '{"additional_context":"%s","hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"}}\n' "$msg" "$msg"
+  exit 0
+fi
+
+"$here/cortexdb-session-start" | "$here/cortexdb-cursor-adapt"

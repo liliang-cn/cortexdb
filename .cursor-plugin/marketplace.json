@@ -1,0 +1,33 @@
+{
+  "name": "cortexdb",
+  "owner": {
+    "name": "Liang Li",
+    "email": "ll_faw@hotmail.com"
+  },
+  "metadata": {
+    "description": "Local-first AI memory and knowledge graph for Cursor."
+  },
+  "plugins": [
+    {
+      "name": "cortexdb",
+      "source": "plugins/cortexdb",
+      "description": "Local-first AI memory and knowledge graph: vector search, RAG, GraphRAG, RDF/SPARQL/RDFS/SHACL, scoped agent memory, and corpus-to-graph workflows — a skill, slash commands, hooks, and a live MCP server.",
+      "version": "2.179.2",
+      "author": {
+        "name": "Liang Li",
+        "email": "ll_faw@hotmail.com"
+      },
+      "homepage": "https://github.com/liliang-cn/cortexdb",
+      "keywords": [
+        "memory",
+        "rag",
+        "graphrag",
+        "knowledge-graph",
+        "vector-search",
+        "sparql",
+        "sqlite",
+        "mcp"
+      ]
+    }
+  ]
+}

@@ -63,10 +63,11 @@ asset="cortexdb-mcp-${goos}-${goarch}"
 
 # Match the MCP launcher's cache layout: version-pinned, and aware of both
 # GROK_PLUGIN_DATA (Grok Build) and CLAUDE_PLUGIN_DATA (Claude Code / Codex).
-bin_cache_dir="${GROK_PLUGIN_DATA:-${CLAUDE_PLUGIN_DATA:-${XDG_CACHE_HOME:-$HOME/.cache}/cortexdb}}/bin"
-plugin_root="${GROK_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:-$(dirname "$self")/..}}"
+bin_cache_dir="${CURSOR_PLUGIN_DATA:-${GROK_PLUGIN_DATA:-${CLAUDE_PLUGIN_DATA:-${XDG_CACHE_HOME:-$HOME/.cache}/cortexdb}}}/bin"
+plugin_root="${CURSOR_PLUGIN_ROOT:-${GROK_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:-$(dirname "$self")/..}}}"
 version=""
 for manifest in \
+  "${plugin_root}/.cursor-plugin/plugin.json" \
   "${plugin_root}/.grok-plugin/plugin.json" \
   "${plugin_root}/.claude-plugin/plugin.json"
 do

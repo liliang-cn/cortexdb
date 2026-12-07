@@ -63,10 +63,14 @@ func remoteToolCaller(client rpcv1.ToolsServiceClient) toolCaller {
 
 func runSessionContext() {
 	var in struct {
-		Cwd       string `json:"cwd"`
-		SessionID string `json:"session_id"`
+		Cwd            string   `json:"cwd"`
+		SessionID      string   `json:"session_id"`
+		ConversationID string   `json:"conversation_id"`
+		WorkspaceRoots []string `json:"workspace_roots"`
 	}
 	_ = json.NewDecoder(os.Stdin).Decode(&in)
+	in.Cwd = hookWorkDir(in.Cwd, in.WorkspaceRoots)
+	in.SessionID = hookSessionID(in.SessionID, in.ConversationID)
 
 	// The plugin's standing instruction, handed over by the hook so both
 	// arrive as one context block. It is written as a JSON string body there.
@@ -100,10 +104,7 @@ func runSessionContext() {
 	if text == "" {
 		return
 	}
-	_ = json.NewEncoder(os.Stdout).Encode(hookOutput{HookSpecificOutput: hookSpecificOutput{
-		HookEventName:     "SessionStart",
-		AdditionalContext: text,
-	}})
+	emitHook("SessionStart", text)
 }
 
 // sessionRulesChars bounds the standing rules block at session start.

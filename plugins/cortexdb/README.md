@@ -67,7 +67,17 @@ From a clone, without publishing:
 grok plugin install ./plugins/cortexdb --trust
 ```
 
-Grok Build loads the skill, the slash commands, and the MCP server (`bin/cortexdb-mcp`, same prebuilt binary as the other hosts). It does not deliver `SessionStart` or `UserPromptSubmit` hook output into the prompt, so recall on this host is the agent calling `knowledge_memory_recall` (or `/recall`) and `memory_standing_rules`, not an injected context block. The Grok hook file (`hooks/hooks.grok.json`) still runs session-end capture and the file-context hook. File context follows the same on/off switch as auto-recall; turn it on with `bin/cortexdb-recall --enable`, because the one-time question is not shown.
+Grok Build's CLI loads the skill, the slash commands, and the MCP server (`bin/cortexdb-mcp`, same prebuilt binary as the other hosts). That CLI does not deliver `SessionStart` or `UserPromptSubmit` hook output into the prompt, so recall there is the agent calling `knowledge_memory_recall` (or `/recall`) and `memory_standing_rules`, not an injected context block. The Grok hook file (`hooks/hooks.grok.json`) still runs session-end capture and the file-context hook. File context follows the same on/off switch as auto-recall; turn it on with `bin/cortexdb-recall --enable`, because the one-time question is not shown.
+
+## Install — Cursor
+
+Cursor loads this plugin through `.cursor-plugin/plugin.json`. The hook file is `hooks/hooks.cursor.json` (Cursor's own format; `hooks/hooks.json` stays the Claude Code one):
+
+- `sessionStart` injects the standing directive, the standing rules, and an index of this project's memories. The first session on a machine asks once whether to turn that on; `bin/cortexdb-recall --enable` records the answer.
+- `postToolUse` on Read and Write adds what the brain already knows about that file. Cursor's `preToolUse` cannot inject context, so this runs after the read.
+- `sessionEnd` captures the transcript into memories when `CORTEXDB_LLM_*` is set.
+
+Cursor does not pass the MCP server's environment into a hook, so the Cursor wrappers read `CORTEXDB_REMOTE`, `CORTEXDB_GRPC_TOKEN`, and `CORTEXDB_LLM_*` from `~/.cursor/mcp.json` and `~/.claude/settings.json` when the process does not already have them. A prompt-by-prompt recall is not injected: Cursor's `beforeSubmitPrompt` hook can block a prompt and cannot add context. The session-start block tells the agent to call `knowledge_memory_recall` for that.
 
 To attach only the MCP server, without the plugin:
 

@@ -1,0 +1,35 @@
+#!/bin/sh
+# Rewrites a hook's JSON so Cursor sees additional_context.
+#
+# The shared hook binaries speak Claude Code's hookSpecificOutput. Cursor
+# injects the top-level additional_context field on sessionStart and
+# postToolUse, and ignores the nested one. Pass the binary's stdout through
+# this. Empty and non-JSON output is forwarded unchanged.
+set -eu
+
+if ! command -v python3 >/dev/null 2>&1; then
+  cat
+  exit 0
+fi
+
+# The program is an argument, not a heredoc: the hook JSON arrives on stdin.
+python3 -c '
+import json, sys
+raw = sys.stdin.read()
+if not raw.strip():
+    sys.exit(0)
+try:
+    payload = json.loads(raw)
+except json.JSONDecodeError:
+    sys.stdout.write(raw)
+    sys.exit(0)
+if not isinstance(payload, dict):
+    sys.stdout.write(raw)
+    sys.exit(0)
+nested = payload.get("hookSpecificOutput") or {}
+context = payload.get("additional_context") or nested.get("additionalContext") or ""
+if context and not payload.get("additional_context"):
+    payload["additional_context"] = context
+json.dump(payload, sys.stdout, ensure_ascii=False)
+sys.stdout.write("\n")
+'

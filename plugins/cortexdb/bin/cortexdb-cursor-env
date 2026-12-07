@@ -1,0 +1,67 @@
+#!/bin/sh
+# Prints `export KEY=value` lines for a Cursor hook.
+#
+# Cursor runs a plugin hook outside the MCP server process, so the hook does
+# not see the env block of mcp.json. When this process was not given a shared
+# brain, take the same CORTEXDB_* values the Cursor MCP server and Claude Code
+# were given. Prints nothing it was already given, and never prints a value
+# except as a quoted export for the caller to eval.
+set -eu
+
+if ! command -v python3 >/dev/null 2>&1; then
+  exit 0
+fi
+
+python3 - <<'PY'
+import json, os, shlex
+
+wanted = (
+    "CORTEXDB_REMOTE",
+    "CORTEXDB_GRPC_TOKEN",
+    "CORTEXDB_LLM_BASE_URL",
+    "CORTEXDB_LLM_URL",
+    "CORTEXDB_LLM_MODEL",
+    "CORTEXDB_LLM_API_KEY",
+    "CORTEXDB_PATH",
+    "CORTEXDB_MCP_BIN",
+)
+found = {}
+
+def take(env):
+    if not isinstance(env, dict):
+        return
+    for key in wanted:
+        if key in found or os.environ.get(key):
+            continue
+        value = env.get(key)
+        if isinstance(value, str) and value.strip():
+            found[key] = value.strip()
+
+home = os.path.expanduser("~")
+try:
+    with open(os.path.join(home, ".cursor", "mcp.json")) as fh:
+        servers = (json.load(fh).get("mcpServers") or {})
+except (OSError, json.JSONDecodeError):
+    servers = {}
+chosen = None
+for name, server in servers.items():
+    if not isinstance(server, dict):
+        continue
+    env = server.get("env") or {}
+    command = str(server.get("command") or "")
+    if env.get("CORTEXDB_REMOTE") or "cortexdb" in name.lower() or "cortexdb" in command.lower():
+        chosen = env
+        if env.get("CORTEXDB_REMOTE"):
+            break
+take(chosen)
+
+try:
+    with open(os.path.join(home, ".claude", "settings.json")) as fh:
+        claude_env = json.load(fh).get("env") or {}
+except (OSError, json.JSONDecodeError):
+    claude_env = {}
+take(claude_env)
+
+for key, value in found.items():
+    print(f"export {key}={shlex.quote(value)}")
+PY

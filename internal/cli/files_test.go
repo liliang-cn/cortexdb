@@ -57,6 +57,21 @@ func TestDigestListsTheFilesASessionTouched(t *testing.T) {
 	}
 }
 
+func TestDigestReadsACursorTranscript(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.jsonl")
+	write(t, path, jsonl(t,
+		map[string]any{"role": "user", "message": map[string]any{"content": []map[string]any{{"type": "text", "text": "the vip is on node-b"}}}},
+		map[string]any{"role": "assistant", "message": map[string]any{"content": []map[string]any{{"type": "text", "text": "noted"}}}},
+	), time.Time{})
+	digest, turns, err := digestTranscript(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if turns != 1 || !strings.Contains(digest, "USER: the vip is on node-b") || !strings.Contains(digest, "ASSISTANT: noted") {
+		t.Fatalf("turns=%d digest:\n%s", turns, digest)
+	}
+}
+
 func TestFileIndexListsTheFilesMemoriesOncePerSession(t *testing.T) {
 	db, err := cortexdb.Open(cortexdb.DefaultConfig(filepath.Join(t.TempDir(), "brain.db")))
 	if err != nil {

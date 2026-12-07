@@ -23,6 +23,9 @@ go.work
 *.swp
 *.swo
 
+# Playwright MCP dumps (page snapshots and screenshots)
+.playwright-mcp/
+
 # Local environment secrets
 .env
 **/.env

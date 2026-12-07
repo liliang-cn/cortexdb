@@ -30,18 +30,23 @@ const (
 
 func runFileContext() {
 	var in struct {
-		SessionID string `json:"session_id"`
-		Cwd       string `json:"cwd"`
-		ToolName  string `json:"tool_name"`
-		ToolInput struct {
+		SessionID      string   `json:"session_id"`
+		ConversationID string   `json:"conversation_id"`
+		Cwd            string   `json:"cwd"`
+		WorkspaceRoots []string `json:"workspace_roots"`
+		ToolName       string   `json:"tool_name"`
+		ToolInput      struct {
 			FilePath     string `json:"file_path"`
+			Path         string `json:"path"`
 			NotebookPath string `json:"notebook_path"`
 		} `json:"tool_input"`
 	}
 	if json.NewDecoder(os.Stdin).Decode(&in) != nil {
 		return
 	}
-	path := firstNonEmptyStr(in.ToolInput.FilePath, in.ToolInput.NotebookPath)
+	in.Cwd = hookWorkDir(in.Cwd, in.WorkspaceRoots)
+	in.SessionID = hookSessionID(in.SessionID, in.ConversationID)
+	path := firstNonEmptyStr(firstNonEmptyStr(in.ToolInput.FilePath, in.ToolInput.Path), in.ToolInput.NotebookPath)
 	if path == "" {
 		return
 	}
@@ -60,10 +65,7 @@ func runFileContext() {
 	if block == "" {
 		return
 	}
-	_ = json.NewEncoder(os.Stdout).Encode(hookOutput{HookSpecificOutput: hookSpecificOutput{
-		HookEventName:     "PreToolUse",
-		AdditionalContext: block,
-	}})
+	emitHook("PreToolUse", block)
 }
 
 // fileIndex is the block for one file, or "" when the brain has no current

@@ -1105,6 +1105,8 @@ grok plugin install cortexdb --trust
 
 Grok Build uses the same default global brain at `~/.cortexdb/cortexdb.db` and the same MCP tools. It does not inject `SessionStart` or `UserPromptSubmit` hook output, so the agent recalls by calling `knowledge_memory_recall` and `/recall`. Session-end capture and file-context hooks still run; see `plugins/cortexdb/README.md`.
 
+**Install — Cursor** — the editor loads `.cursor-plugin/plugin.json` from this repository. Its hooks inject project memory at session start, add file memory after a read, and capture the session when it ends. A prompt-by-prompt injection is not available: `beforeSubmitPrompt` cannot add context. See `plugins/cortexdb/README.md`.
+
 **Use** — just talk to Claude; it calls the MCP tools for you ("remember that I prefer …", "what do you know about X?"). Or use the slash commands: `/remember <text>`, `/recall <query>`, `/cortexdb-graph` (interactive knowledge-graph view), or `/cortexdb` for the skill. Key tools: `memory_save` / `memory_search`, `knowledge_save` / `knowledge_search`, `knowledge_graph_query`, and the unified `knowledge_memory_recall`. When enabled, a `SessionStart` directive + `UserPromptSubmit` auto-recall hook make Claude recall and save proactively (it asks once, per machine).
 
 **Where data lives** — `~/.cortexdb/cortexdb.db` by default, so memory follows you across projects (multiple sessions share it safely via SQLite WAL). Override per project:

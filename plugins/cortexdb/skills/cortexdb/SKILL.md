@@ -331,7 +331,9 @@ server := db.NewMCPServer(cortexdb.MCPServerOptions{})
 _ = server
 ```
 
-On Grok Build the same server is the `cortexdb` MCP plugin. That host does not inject SessionStart or UserPromptSubmit hook output, so call `knowledge_memory_recall` before answering from past decisions or preferences, and `memory_standing_rules` when a session has no prompt yet. `/remember` and `/recall` are those tools. Session-end capture still runs when `CORTEXDB_LLM_*` is set.
+On the Grok Build CLI the same server is the `cortexdb` MCP plugin. That CLI does not inject SessionStart or UserPromptSubmit hook output, so call `knowledge_memory_recall` before answering from past decisions or preferences, and `memory_standing_rules` when a session has no prompt yet. `/remember` and `/recall` are those tools. Session-end capture still runs when `CORTEXDB_LLM_*` is set.
+
+Cursor's plugin hooks do inject at session start (standing rules and the project's memory index) and capture the transcript at session end. Cursor cannot inject context from `beforeSubmitPrompt`, so a later turn still needs `knowledge_memory_recall`. After a Read or Write, the file-context hook adds memories about that file.
 
 Important tools:
 

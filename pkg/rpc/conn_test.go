@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -178,6 +179,39 @@ func TestPlainDialFailsAfterASilentlyDroppedConnection(t *testing.T) {
 	d.drop()
 	if err := health(t, conn); status.Code(err) != codes.Unavailable {
 		t.Fatalf("call after the connection was lost = %v, want Unavailable", err)
+	}
+}
+
+// A graph_list_all of a few thousand nodes is already past the 4MB a client
+// accepts unless DialOptions says otherwise. This is that response, smaller
+// than the cap the options set and larger than the default.
+type wideReply struct {
+	rpcv1.UnimplementedToolsServiceServer
+}
+
+func (wideReply) CallTool(context.Context, *rpcv1.CallToolRequest) (*rpcv1.CallToolResponse, error) {
+	return &rpcv1.CallToolResponse{ResultJson: strings.Repeat("x", 5<<20)}, nil
+}
+
+func TestDialOptionsAcceptAResponsePastFourMegabytes(t *testing.T) {
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := grpc.NewServer(ServerOptions()...)
+	rpcv1.RegisterToolsServiceServer(s, wideReply{})
+	go func() { _ = s.Serve(lis) }()
+	t.Cleanup(s.Stop)
+
+	conn := dialThrough(t, lis.Addr().String(), DialOptions()...)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	resp, err := rpcv1.NewToolsServiceClient(conn).CallTool(ctx, &rpcv1.CallToolRequest{Name: "graph_list_all"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(resp.GetResultJson()); got != 5<<20 {
+		t.Fatalf("result is %d bytes, want %d", got, 5<<20)
 	}
 }
 

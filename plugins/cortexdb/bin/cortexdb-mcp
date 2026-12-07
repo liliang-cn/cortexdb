@@ -38,10 +38,12 @@ esac
 asset="cortexdb-mcp-${goos}-${goarch}"
 
 # Resolve the plugin version so the cache invalidates on upgrade.
-# Grok Build sets GROK_PLUGIN_*; Claude Code and Codex set CLAUDE_PLUGIN_*.
-plugin_root="${GROK_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)}}"
+# Cursor sets CURSOR_PLUGIN_*; Grok Build sets GROK_PLUGIN_*; Claude Code and
+# Codex set CLAUDE_PLUGIN_*.
+plugin_root="${CURSOR_PLUGIN_ROOT:-${GROK_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)}}}"
 version=""
 for manifest in \
+  "${plugin_root}/.cursor-plugin/plugin.json" \
   "${plugin_root}/.grok-plugin/plugin.json" \
   "${plugin_root}/.claude-plugin/plugin.json"
 do
@@ -50,7 +52,7 @@ do
   [ -n "$version" ] && break
 done
 
-cache_root="${GROK_PLUGIN_DATA:-${CLAUDE_PLUGIN_DATA:-${XDG_CACHE_HOME:-$HOME/.cache}/cortexdb}}"
+cache_root="${CURSOR_PLUGIN_DATA:-${GROK_PLUGIN_DATA:-${CLAUDE_PLUGIN_DATA:-${XDG_CACHE_HOME:-$HOME/.cache}/cortexdb}}}"
 cache_dir="${cache_root}/bin"
 
 if [ -n "$version" ]; then

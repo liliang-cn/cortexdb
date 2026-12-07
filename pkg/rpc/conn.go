@@ -35,6 +35,13 @@ const (
 	serverMinPingInterval = 20 * time.Second
 )
 
+// maxRecvMsgSize is how large a response a client of a brain will accept.
+// gRPC's own default is 4MB, and graph_list_all of a shared brain already
+// passes it: the ontology page of a brain with 2,008 entity nodes and 4,902
+// edges failed with ResourceExhausted at 4,482,679 bytes against 4,194,304.
+// 32MB is several times that graph, which is the call the live view makes.
+const maxRecvMsgSize = 32 << 20
+
 // retryServiceConfig makes every method retry once on UNAVAILABLE.
 const retryServiceConfig = `{
 	"methodConfig": [{
@@ -53,6 +60,7 @@ const retryServiceConfig = `{
 // connection to a brain open between calls.
 func DialOptions() []grpc.DialOption {
 	return []grpc.DialOption{
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(maxRecvMsgSize)),
 		grpc.WithKeepaliveParams(keepalive.ClientParameters{
 			Time:                clientPingInterval,
 			Timeout:             clientPingTimeout,
