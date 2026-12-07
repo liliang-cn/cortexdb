@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.179.3] - 2026-12-07
+
 ### Added
 
 - Cursor plugin. `.cursor-plugin/plugin.json` and `hooks/hooks.cursor.json`
@@ -19,6 +21,13 @@ All notable changes to this project will be documented in this file.
 - A gRPC client accepts a response of up to 32MB. `graph_list_all` of a shared
   brain already exceeds gRPC's 4MB default, and the ontology page failed with
   `ResourceExhausted` (4,482,679 bytes against 4,194,304).
+
+### Changed
+
+- `graph_health` reads its timestamps as text and sorts claim edges in Go
+  (#291). On SQLite the driver no longer parses every timestamp while
+  scanning, and a timestamp it cannot parse becomes zero instead of failing
+  the whole report.
 
 ## [2.179.2] - 2026-12-04
 
