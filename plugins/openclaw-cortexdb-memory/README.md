@@ -7,7 +7,7 @@ and the generic OpenClaw memory search runtime.
 Install the public release:
 
 ```bash
-openclaw plugins install npm:cortexdb-openclaw-memory@2.57.2
+openclaw plugins install npm:cortexdb-openclaw-memory@2.58.0
 openclaw config set plugins.slots.memory cortexdb-memory
 openclaw gateway restart
 openclaw plugins inspect cortexdb-memory --runtime --json

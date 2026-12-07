@@ -187,5 +187,5 @@ curl -s http://127.0.0.1:47823/v1/tools/knowledge_memory_recall \
 如果你的 agent 是下面这些，已经有现成的记忆插件：
 
 - Claude Code、Codex、Grok Build 和 Cursor：[`cortexdb` 插件](GUIDE_CN.md)。
-- OpenClaw 和 Hermes Agent：[原生记忆插件](GUIDE.md#openclaw-and-hermes-memory-plugins)。
+- Pi、OpenClaw 和 Hermes Agent：[宿主记忆插件](GUIDE_CN.md#pi-openclaw-hermes)。
 - DeepSeek Harness 和 Obsidian：见 [README](../README_CN.md) 里的安装表。

@@ -267,6 +267,7 @@ func digestTranscript(path string) (string, int, error) {
 			Role    string `json:"role"`
 			Cwd     string `json:"cwd"`
 			Message struct {
+				Role    string          `json:"role"`
 				Content json.RawMessage `json:"content"`
 			} `json:"message"`
 		}
@@ -274,10 +275,14 @@ func digestTranscript(path string) (string, int, error) {
 			continue
 		}
 		// Claude Code and Codex name the speaker in type. Cursor's transcript
-		// leaves type empty and puts the speaker in role.
+		// leaves type empty and puts the speaker in role. Pi wraps the same
+		// turn as type "message" and puts the speaker on message.role.
 		kind := entry.Type
 		if kind == "" {
 			kind = entry.Role
+		}
+		if kind == "message" {
+			kind = entry.Message.Role
 		}
 		switch kind {
 		case "user":
@@ -289,21 +294,7 @@ func digestTranscript(path string) (string, int, error) {
 			userTurns++
 			fmt.Fprintf(&b, "USER: %s\n", clip(text, 2000))
 		case "assistant":
-			var blocks []struct {
-				Type  string `json:"type"`
-				Name  string `json:"name"`
-				Input struct {
-					FilePath     string `json:"file_path"`
-					NotebookPath string `json:"notebook_path"`
-				} `json:"input"`
-			}
-			if json.Unmarshal(entry.Message.Content, &blocks) == nil {
-				for _, blk := range blocks {
-					if blk.Type == "tool_use" {
-						files.add(blk.Name, firstNonEmptyStr(blk.Input.FilePath, blk.Input.NotebookPath), entry.Cwd)
-					}
-				}
-			}
+			noteFilesFromContent(entry.Message.Content, entry.Cwd, &files)
 			text := scrubForCapture(textFromContent(entry.Message.Content))
 			if strings.TrimSpace(text) == "" {
 				continue
@@ -336,6 +327,37 @@ func budgetDigest(digest string) string {
 		tail++
 	}
 	return digest[:head] + "\n[...trimmed...]\n" + digest[tail:]
+}
+
+// noteFilesFromContent records files named by tool blocks in one assistant
+// message. Claude Code uses tool_use and input.file_path. Pi uses toolCall
+// and arguments.path.
+func noteFilesFromContent(raw json.RawMessage, cwd string, files *touchedFiles) {
+	var blocks []struct {
+		Type string `json:"type"`
+		Name string `json:"name"`
+		Input struct {
+			FilePath     string `json:"file_path"`
+			Path         string `json:"path"`
+			NotebookPath string `json:"notebook_path"`
+		} `json:"input"`
+		Arguments struct {
+			FilePath     string `json:"file_path"`
+			Path         string `json:"path"`
+			NotebookPath string `json:"notebook_path"`
+		} `json:"arguments"`
+	}
+	if json.Unmarshal(raw, &blocks) != nil {
+		return
+	}
+	for _, blk := range blocks {
+		if blk.Type != "tool_use" && blk.Type != "toolCall" && blk.Type != "tool_call" {
+			continue
+		}
+		path := firstNonEmptyStr(firstNonEmptyStr(blk.Input.FilePath, blk.Input.Path), blk.Input.NotebookPath)
+		path = firstNonEmptyStr(path, firstNonEmptyStr(firstNonEmptyStr(blk.Arguments.FilePath, blk.Arguments.Path), blk.Arguments.NotebookPath))
+		files.add(blk.Name, path, cwd)
+	}
 }
 
 // textFromContent extracts the text of a message whose content is either a

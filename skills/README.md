@@ -1,10 +1,11 @@
 # CortexDB Agent Integrations
 
 Native memory plugins and [agentskills.io](https://agentskills.io)-format skills
-wire CortexDB into OpenClaw and Hermes Agent through the gRPC sidecar.
+wire CortexDB into Pi, OpenClaw and Hermes Agent.
 
 | Integration | Target | Behavior | Location |
 |---|---|---|---|
+| Extension | Pi | Per-turn recall section, file memory, session capture | [`plugins/pi-cortexdb`](../plugins/pi-cortexdb) |
 | Native memory plugin | OpenClaw | Exclusive `memory` capability, prompt guidance, search/store/delete tools | [`liliang-cn/openclaw-cortexdb-memory`](https://github.com/liliang-cn/openclaw-cortexdb-memory) |
 | Native memory provider | Hermes Agent | Automatic prefetch, turn sync, explicit memory tools | [`liliang-cn/hermes-cortexdb-memory`](https://github.com/liliang-cn/hermes-cortexdb-memory) |
 | Agent skill | OpenClaw | Instructions and reusable Node helpers | [`cortexdb-memory-openclaw`](cortexdb-memory-openclaw/) |

@@ -79,6 +79,8 @@ Cursor loads this plugin through `.cursor-plugin/plugin.json`. The hook file is 
 
 Cursor does not pass the MCP server's environment into a hook, so the Cursor wrappers read `CORTEXDB_REMOTE`, `CORTEXDB_GRPC_TOKEN`, and `CORTEXDB_LLM_*` from `~/.cursor/mcp.json` and `~/.claude/settings.json` when the process does not already have them. A prompt-by-prompt recall is not injected: Cursor's `beforeSubmitPrompt` hook can block a prompt and cannot add context. The session-start block tells the agent to call `knowledge_memory_recall` for that.
 
+Pi, OpenClaw and Hermes use their own adapters: `plugins/pi-cortexdb`, `plugins/openclaw-cortexdb-memory` and `plugins/hermes-cortexdb-memory`.
+
 To attach only the MCP server, without the plugin:
 
 ```bash

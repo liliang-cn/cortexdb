@@ -57,6 +57,28 @@ func TestDigestListsTheFilesASessionTouched(t *testing.T) {
 	}
 }
 
+func TestDigestReadsAPiSession(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "app")
+	if err := os.MkdirAll(filepath.Join(root, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "s.jsonl")
+	write(t, path, jsonl(t,
+		map[string]any{"type": "message", "message": map[string]any{"role": "user", "content": []map[string]any{{"type": "text", "text": "the vip is on node-e"}}}},
+		map[string]any{"type": "message", "message": map[string]any{"role": "assistant", "content": []map[string]any{
+			{"type": "toolCall", "name": "read", "arguments": map[string]any{"path": filepath.Join(root, "router.go")}},
+			{"type": "text", "text": "noted"},
+		}}},
+	), time.Time{})
+	digest, turns, err := digestTranscript(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if turns != 1 || !strings.Contains(digest, "read: router.go") || !strings.Contains(digest, "USER: the vip is on node-e") || !strings.Contains(digest, "ASSISTANT: noted") {
+		t.Fatalf("turns=%d digest:\n%s", turns, digest)
+	}
+}
+
 func TestDigestReadsACursorTranscript(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "s.jsonl")
 	write(t, path, jsonl(t,

@@ -1337,20 +1337,28 @@ Haiku runs on Claude Code's own model access, so no API key is needed. Language:
 | `CORTEXDB_MEDIA_FRAME_INTERVAL` / `CORTEXDB_MEDIA_MAX_BYTES` | Seconds between the video frames captioned (`10`, `0` = none; needs `ffmpeg`), and the size cap of one file (32 MiB) |
 
 
-## OpenClaw and Hermes memory plugins
+## Pi, OpenClaw and Hermes
 
-CortexDB also ships native memory-layer adapters for agents that expose a memory
-lifecycle API. Both use the existing gRPC sidecar and unified
-`knowledge_memory_recall`; they do not add a parallel storage path.
+These hosts have their own memory adapters. Each one calls the same brain.
+Use one adapter on a host: the Pi extension also registers the MCP server, and
+OpenClaw's memory slot replaces `memory-core`.
 
+- Pi: [`plugins/pi-cortexdb`](../plugins/pi-cortexdb) recalls before each turn,
+  adds file memory when Pi reads or writes a file, and captures the session on
+  shutdown. The block is a named `cortexdb` section. The extension does not
+  return `systemPrompt`, which on Pi 1.5 and later would drop `<mcp_servers>`.
 - OpenClaw: [`liliang-cn/openclaw-cortexdb-memory`](https://github.com/liliang-cn/openclaw-cortexdb-memory)
   registers the exclusive `memory` capability plus recall/store/delete tools.
 - Hermes Agent: [`liliang-cn/hermes-cortexdb-memory`](https://github.com/liliang-cn/hermes-cortexdb-memory)
   registers a `MemoryProvider` with automatic pre-turn recall and completed-turn capture.
 
 ```bash
+# Pi, from a clone of this repository
+mkdir -p ~/.pi/agent/extensions
+ln -s "$PWD/plugins/pi-cortexdb" ~/.pi/agent/extensions/cortexdb
+
 # OpenClaw
-openclaw plugins install npm:cortexdb-openclaw-memory@2.57.2
+openclaw plugins install npm:cortexdb-openclaw-memory@2.58.0
 openclaw config set plugins.slots.memory cortexdb-memory
 openclaw gateway restart
 
@@ -1360,10 +1368,11 @@ hermes config set memory.provider cortexdb
 hermes gateway restart
 ```
 
-Run `cortexdb-grpc`, then install the adapter. The existing
-[`skills/`](../skills/) remain useful for explicit tool instructions and helper
-functions, but a skill alone does not replace the host agent's native memory
-backend.
+OpenClaw and Hermes talk to `cortexdb-grpc`. Pi uses the hook scripts in
+`plugins/cortexdb/bin` and the same auto-recall switch as Claude Code
+(`cortexdb-recall --enable`). The existing [`skills/`](../skills/) remain
+useful for explicit tool instructions, but a skill alone does not replace the
+host agent's native memory backend.
 
 ## Other languages (gRPC sidecar)
 

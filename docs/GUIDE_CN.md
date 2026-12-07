@@ -1024,19 +1024,25 @@ haiku 用的是 Claude Code 自己的模型额度，不需要 API key。语言�
 | `CORTEXDB_MEDIA_FRAME_INTERVAL` / `CORTEXDB_MEDIA_MAX_BYTES` | 视频每隔几秒取一帧写说明（`10`，`0` 不取；需要 `ffmpeg`），单个文件的大小上限（32 MiB） |
 
 
-## OpenClaw 与 Hermes 原生记忆插件
+<a id="pi-openclaw-hermes"></a>
 
-CortexDB 还提供两个会进入宿主记忆生命周期的原生适配器。它们都复用现有
-gRPC sidecar 与统一的 `knowledge_memory_recall`，不会建立平行的存储路径。
+## Pi、OpenClaw 与 Hermes
 
+这三家各有自己的记忆适配器，连的是同一个大脑。一个宿主只用一个适配器：Pi 扩展自己会注册 MCP 服务，OpenClaw 的 memory 槽会换掉 `memory-core`。
+
+- Pi：[`plugins/pi-cortexdb`](../plugins/pi-cortexdb) 在每轮开始前召回，读或写文件时补上关于该文件的记忆，会话结束时把对话记下来。内容放进名为 `cortexdb` 的系统提示段。扩展不返回 `systemPrompt`，Pi 1.5 及以后那样做会丢掉 `<mcp_servers>` 段。
 - OpenClaw：[`liliang-cn/openclaw-cortexdb-memory`](https://github.com/liliang-cn/openclaw-cortexdb-memory)
   注册独占的 `memory` capability，以及召回、保存、删除工具。
 - Hermes Agent：[`liliang-cn/hermes-cortexdb-memory`](https://github.com/liliang-cn/hermes-cortexdb-memory)
   注册 `MemoryProvider`，自动执行每轮前召回与完成轮次同步。
 
 ```bash
+# Pi，从本仓库的克隆
+mkdir -p ~/.pi/agent/extensions
+ln -s "$PWD/plugins/pi-cortexdb" ~/.pi/agent/extensions/cortexdb
+
 # OpenClaw
-openclaw plugins install npm:cortexdb-openclaw-memory@2.57.2
+openclaw plugins install npm:cortexdb-openclaw-memory@2.58.0
 openclaw config set plugins.slots.memory cortexdb-memory
 openclaw gateway restart
 
@@ -1046,8 +1052,7 @@ hermes config set memory.provider cortexdb
 hermes gateway restart
 ```
 
-先运行 `cortexdb-grpc`，再按各插件 README 安装。现有 [`skills/`](../skills/)
-仍适合提供显式工具指引与 helper，但 skill 本身不会替换宿主的原生记忆后端。
+OpenClaw 和 Hermes 连 `cortexdb-grpc`。Pi 用 `plugins/cortexdb/bin` 里的钩子脚本，自动召回开关和 Claude Code 相同（`cortexdb-recall --enable`）。现有 [`skills/`](../skills/) 仍适合提供显式工具指引，但 skill 本身不会替换宿主的原生记忆后端。
 
 ## 在其他语言中使用（gRPC sidecar）
 

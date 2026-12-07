@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Pi extension (`plugins/pi-cortexdb`). Before each turn it puts standing rules
+  and recall into a `cortexdb` prompt section, adds file memory onto a read or
+  write result, and captures the session on shutdown. It does not return
+  `systemPrompt`, so Pi 1.5 and later still keep the `<mcp_servers>` section.
+  A Pi session transcript (`type: message`, `toolCall`) is read by capture.
+
 ## [2.179.3] - 2026-12-07
 
 ### Added

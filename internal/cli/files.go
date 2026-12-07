@@ -53,6 +53,25 @@ var fileEditTools = map[string]bool{"Edit": true, "Write": true, "MultiEdit": tr
 // fileTools are the tools whose input names a file, and the field it is in.
 var fileTools = map[string]bool{"Read": true, "Edit": true, "Write": true, "MultiEdit": true, "NotebookEdit": true}
 
+// canonicalFileTool maps a host's own spelling onto the Claude Code tool name
+// the file lists use. Pi calls them read, write and edit.
+func canonicalFileTool(tool string) string {
+	switch strings.ToLower(tool) {
+	case "read":
+		return "Read"
+	case "write":
+		return "Write"
+	case "edit":
+		return "Edit"
+	case "multiedit":
+		return "MultiEdit"
+	case "notebookedit":
+		return "NotebookEdit"
+	default:
+		return tool
+	}
+}
+
 // touchedFiles collects the files a session read and modified, in the order
 // first touched, bounded so a session that walked a whole tree does not
 // crowd out the conversation.
@@ -64,6 +83,7 @@ type touchedFiles struct {
 const maxTouchedFiles = 40
 
 func (t *touchedFiles) add(tool, path, cwd string) {
+	tool = canonicalFileTool(tool)
 	if !fileTools[tool] || path == "" {
 		return
 	}
