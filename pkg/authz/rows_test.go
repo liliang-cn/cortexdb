@@ -86,10 +86,10 @@ func TestTheGuardWithholdsAForeignIdAndPassesAMissingOneOnEveryRowIdField(t *tes
 		}
 	}
 	// document_id twice (ingest_document, ingest_media), knowledge_id four times, memory_id five times,
-	// supersedes once. A field added or lost changes the count, and the
-	// body of the change says which.
-	if fields != 12 {
-		t.Fatalf("%d id fields were checked, want 12; the allowlist changed its row-id fields", fields)
+	// supersedes once, and memory_conflict_resolve's three memory id fields (old_memory_id, new_memory_id,
+	// merged_memory_id). A field added or lost changes the count, and the body of the change says which.
+	if fields != 15 {
+		t.Fatalf("%d id fields were checked, want 15; the allowlist changed its row-id fields", fields)
 	}
 }
 

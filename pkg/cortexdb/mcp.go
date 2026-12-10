@@ -539,6 +539,20 @@ func (db *DB) NewMCPServer(opts MCPServerOptions) *mcp.Server {
 	addGraphRAGMCPTool(server, definitions["contract_needs_attention"], func(ctx context.Context, req NeedsAttentionRequest) (NeedsAttentionResponse, error) {
 		return db.NeedsAttentionTool(ctx, req)
 	})
+	addGraphRAGMCPTool(server, definitions["memory_conflicts_scan"], func(ctx context.Context, req MemoryConflictsScanRequest) (MemoryConflictsScanResponse, error) {
+		resp, err := db.ScanMemoryConflictsTool(ctx, req)
+		if err != nil || resp == nil {
+			return MemoryConflictsScanResponse{}, err
+		}
+		return *resp, nil
+	})
+	addGraphRAGMCPTool(server, definitions["memory_conflict_resolve"], func(ctx context.Context, req MemoryConflictResolveRequest) (MemoryConflictResolveResponse, error) {
+		resp, err := db.ResolveMemoryConflictTool(ctx, req)
+		if err != nil || resp == nil {
+			return MemoryConflictResolveResponse{}, err
+		}
+		return *resp, nil
+	})
 	addGraphRAGMCPTool(server, definitions["graph_list_all"], func(ctx context.Context, req GraphListAllRequest) (GraphListAllResponse, error) {
 		resp, err := db.ListGraphAll(ctx, req)
 		if err != nil || resp == nil {

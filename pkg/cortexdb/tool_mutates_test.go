@@ -135,6 +135,8 @@ var toolWrites = map[string]bool{
 	// able to mark something verified without anything having checked it.
 	"contract_tally":           false,
 	"contract_needs_attention": false,
+	"memory_conflicts_scan":    true, // writes held ConflictReview nodes unless dry_run
+	"memory_conflict_resolve":  true, // writes supersede chain and resolution decision
 
 	// The decision ledger. Recording writes a node and its edges; the other
 	// two walk what is already there. decision_chain is the one worth saying
@@ -223,7 +225,7 @@ var toolWrites = map[string]bool{
 // table so that a tool added without a decision cannot slip through by sharing
 // a name with one already listed, and so that a tool quietly disappearing is
 // noticed too. Change it in the same commit that adds the tool and its row.
-const toolCount = 135
+const toolCount = 137
 
 // TestEveryToolDeclaresWhetherItWrites is the test the Mutates doc comment
 // promises: it makes forgetting impossible rather than merely unlikely.

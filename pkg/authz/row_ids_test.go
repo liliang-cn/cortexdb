@@ -25,6 +25,8 @@ var loggedPaths = map[string][]string{
 	"memory_get":                             {"memory_id", "memory_ids"},
 	"memory_update":                          {"memory_id"},
 	"memory_delete":                          {"memory_id"},
+	"memory_conflicts_scan":                  nil,
+	"memory_conflict_resolve":                {"old_memory_id", "new_memory_id", "merged_memory_id", "review_id"},
 	"knowledge_search":                       {"plan.filters.document_ids"},
 	"search_text":                            {"plan.filters.document_ids"},
 	"search_graphrag_lexical":                {"plan.filters.document_ids"},

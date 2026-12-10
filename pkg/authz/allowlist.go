@@ -275,6 +275,11 @@ var confinedTools = map[string]toolRule{
 	"memory_get":    {stores: storeMemory, args: []string{"memory_ids"}, ids: []idField{{"memory_id", idMemory}}, oneOf: []string{"memory_id", "memory_ids"}},
 	"memory_update": {stores: storeMemory, rewritten: cortexdb.EngineMemoryKeys, args: paths([]string{"content", "importance", "ttl_seconds", "metadata.*", "grade", "grade_why"}, reviewArgs), ids: []idField{{"memory_id", idMemory}}},
 	"memory_delete": {stores: storeMemory, ids: []idField{{"memory_id", idMemory}}},
+	"memory_conflicts_scan": {scope: memoryScope, stores: storeMemory,
+		args: []string{"since", "single_valued", "dry_run", "limit", "max_candidates_per_memory", "max_fallback_memories"}},
+	"memory_conflict_resolve": {stores: storeMemory,
+		args: []string{"review_id", "decision", "action", "merged_content", "actor", "reason"},
+		ids:  []idField{{"old_memory_id", idMemory}, {"new_memory_id", idMemory}, {"merged_memory_id", idMemory}}},
 
 	// The graph, walked from a seed or read by node id. Under a caller scope
 	// the facade leaves out the chunks and documents of a collection the key
@@ -756,6 +761,8 @@ var rowData = []string{
 	// The recall log's: a logged recall, and the memory or document a
 	// recall returned.
 	"recall_id", "record_id",
+	// Conflict review node id (facade enforces CallerScope on its memories).
+	"review_id",
 }
 
 // rowPaths are the argument paths of the tool that name rows: its ids, and

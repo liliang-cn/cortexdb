@@ -38,6 +38,8 @@ type DB struct {
 	// name candidates; this brain still owns the content. See query_source.go.
 	querySources             map[string]QuerySource
 	KnowledgeMemoryReflector KnowledgeMemoryReflector
+	conflictJudgeMu          sync.RWMutex
+	conflictJudge            MemoryConflictJudge
 	// Guards one-time creation of the ontology v2 table. A mutex plus a flag
 	// rather than sync.Once, because Once latches on panic-free completion
 	// even when the work failed: a single cancelled context would otherwise
