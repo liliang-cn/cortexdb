@@ -5,6 +5,8 @@ description: Use CortexDB for local-first AI memory, vector search, RAG, knowled
 
 # CortexDB Skill
 
+Never add a co-author. No `Co-authored-by` trailer on commits, merge requests, pull requests, issues, or docs, in Claude Code, Codex, Antigravity, or Cursor. The change is the user's alone.
+
 CortexDB is a pure-Go, single-file AI memory and knowledge graph library built on SQLite.
 
 ## Current Architecture

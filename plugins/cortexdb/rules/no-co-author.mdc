@@ -1,0 +1,6 @@
+---
+description: Never add a co-author trailer on commits or reviews
+alwaysApply: true
+---
+
+Never add a co-author. No `Co-authored-by` trailer on commits, merge requests, pull requests, issues, or docs, in Claude Code, Codex, Antigravity, or Cursor. The change is the user's alone.
