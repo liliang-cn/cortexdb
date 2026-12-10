@@ -2,6 +2,25 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.179.5] - 2026-12-11
+
+### Added
+
+- Antigravity plugin hooks (`plugins/cortexdb/hooks.json` and
+  `plugins/cortexdb/bin/cortexdb-agy-hook`). `SessionStart` injects the
+  standing directive, standing rules, and project memory index; `PreInvocation`
+  runs automatic recall on the first model call of each turn
+  (`invocationNum == 0`) with previous-reply context from `transcriptPath` and
+  per-conversation deduplication; `Stop` converts Antigravity's
+  `transcript.jsonl` and triggers debounced background session capture when
+  `CORTEXDB_LLM_*` is configured. The adapter loads `CORTEXDB_*` variables from
+  the plugin's `mcp_config.json` (and global fallbacks) and writes lightweight
+  per-conversation status to `~/.cache/cortexdb/agy-status.json` for CLI status
+  lines.
+- Added the no-co-author rule across the CortexDB plugin rules and skill
+  (`plugins/cortexdb/rules/AGENTS.md`, `plugins/cortexdb/rules/no-co-author.mdc`,
+  `plugins/cortexdb/skills/cortexdb/SKILL.md`).
+
 ## [2.179.4] - 2026-12-07
 
 ### Added
