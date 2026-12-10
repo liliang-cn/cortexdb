@@ -112,6 +112,17 @@ func SaveTemporalFact(ctx context.Context, db *cortexdb.DB, fact TemporalFact) e
 		validFrom = *earlier
 	}
 
+	// Ensure the endpoint entity nodes exist first: relation edges carry a
+	// foreign key to graph_nodes, so an edge to a non-existent node is silently
+	// dropped. Creating them before supersession also means review findings
+	// resolve the replacement entity's display name and an entity failure never
+	// closes the prior fact.
+	if _, err := db.GraphRAGTools().UpsertEntities(ctx, cortexdb.ToolUpsertEntitiesRequest{
+		Entities: []cortexdb.ToolEntityInput{{Name: fact.From}, {Name: fact.To}},
+	}); err != nil {
+		return fmt.Errorf("graphflow: save temporal fact: ensure entities: %w", err)
+	}
+
 	supersede := fact.Supersede
 	decidedBySchema := false
 	if !supersede {
@@ -123,7 +134,10 @@ func SaveTemporalFact(ctx context.Context, db *cortexdb.DB, fact TemporalFact) e
 		// the closed fact's history names what replaced it.
 		newID := fmt.Sprintf("edge:relation:%s:%s:%s",
 			cortexdb.EntityNodeID(fact.From), cortexdb.EntityNodeID(fact.To), typ)
-		opts := SupersedeOptions{SupersededBy: newID}
+		opts := SupersedeOptions{
+			SupersededBy: newID,
+			NewTo:        cortexdb.EntityNodeID(fact.To),
+		}
 		if decidedBySchema {
 			// The ontology decided this closure, so the closed fact records the
 			// schema version that did.
@@ -140,15 +154,6 @@ func SaveTemporalFact(ctx context.Context, db *cortexdb.DB, fact TemporalFact) e
 	}
 	if fact.ValidTo != nil {
 		metadata[factValidToKey] = fact.ValidTo.UTC().Format(time.RFC3339)
-	}
-
-	// Ensure the endpoint entity nodes exist first: relation edges carry a
-	// foreign key to graph_nodes, so an edge to a non-existent node is silently
-	// dropped. This also seeds the display names QueryFactsAsOf reads back.
-	if _, err := db.GraphRAGTools().UpsertEntities(ctx, cortexdb.ToolUpsertEntitiesRequest{
-		Entities: []cortexdb.ToolEntityInput{{Name: fact.From}, {Name: fact.To}},
-	}); err != nil {
-		return fmt.Errorf("graphflow: save temporal fact: ensure entities: %w", err)
 	}
 
 	if _, err := db.GraphRAGTools().UpsertRelations(ctx, cortexdb.ToolUpsertRelationsRequest{
@@ -226,6 +231,9 @@ type SupersedeOptions struct {
 	// SupersededBy is the id of the fact that replaces the closed ones, when
 	// there is one. SaveTemporalFact fills it with the new fact's edge id.
 	SupersededBy string
+	// NewTo is the replacement object node id, when known, so review findings
+	// can name what replaced the closed edge.
+	NewTo string
 	// Producer names the caller; empty records ProducerTemporal.
 	Producer string
 	// SchemaID and SchemaVersion name the ontology schema that decided the
@@ -303,9 +311,14 @@ func SupersedeFactWith(ctx context.Context, db *cortexdb.DB, from, typ string, a
 		return 0, fmt.Errorf("graphflow: supersede: %w", err)
 	}
 	closed := 0
+	var closedEdges []graph.ClosedEdge
 	for _, e := range edges {
 		if e == nil {
 			continue
+		}
+		priorProps := make(map[string]interface{}, len(e.Properties))
+		for k, v := range e.Properties {
+			priorProps[k] = v
 		}
 		if e.Properties == nil {
 			e.Properties = map[string]interface{}{}
@@ -321,6 +334,26 @@ func SupersedeFactWith(ctx context.Context, db *cortexdb.DB, from, typ string, a
 			return closed, fmt.Errorf("graphflow: supersede: %w", err)
 		}
 		closed++
+		closedEdges = append(closedEdges, graph.ClosedEdge{
+			ID:            e.ID,
+			FromNodeID:    e.FromNodeID,
+			ToNodeID:      e.ToNodeID,
+			EdgeType:      e.EdgeType,
+			Properties:    priorProps,
+			SupersededBy:  strings.TrimSpace(opts.SupersededBy),
+			NewFromNodeID: e.FromNodeID,
+			NewToNodeID:   strings.TrimSpace(opts.NewTo),
+			NewEdgeType:   e.EdgeType,
+			Producer:      producer,
+			SchemaID:      strings.TrimSpace(opts.SchemaID),
+			SchemaVersion: opts.SchemaVersion,
+			ClosedAt:      asOf.UTC(),
+		})
+	}
+	if len(closedEdges) > 0 {
+		if _, err := db.RaiseClosedEdgeReviews(ctx, closedEdges); err != nil {
+			return closed, fmt.Errorf("graphflow: supersede: raise reviews: %w", err)
+		}
 	}
 	return closed, nil
 }
