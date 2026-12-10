@@ -1,0 +1,622 @@
+#!/bin/sh
+# CortexDB hook adapter for Antigravity (agy CLI, Antigravity App, Antigravity IDE).
+#
+# Bridges Antigravity's native camelCase hook payloads and protojson responses
+# (SessionStart, PreInvocation, Stop) to the shared CortexDB hook scripts:
+#   - session-start  -> cortexdb-session-start  (injects directive, standing rules, project index)
+#   - pre-invocation -> cortexdb-recall         (auto-recall on invocationNum == 0)
+#   - stop           -> cortexdb-session-end    (debounced background session capture)
+#
+# Antigravity runs plugin hooks outside the MCP server process, so this adapter
+# also loads CORTEXDB_* variables from the plugin's mcp_config.json (and global
+# fallbacks) when not already set in the environment.
+#
+# Always exits 0 with valid JSON so it never blocks a conversation turn.
+set -eu
+
+if ! command -v python3 >/dev/null 2>&1; then
+  printf '{}\n'
+  exit 0
+fi
+
+event="${1:-}"
+here="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+
+# Program is passed via -c (not a heredoc) so hook JSON arrives on stdin.
+exec python3 -c '
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+WANTED_ENV = (
+    "CORTEXDB_REMOTE",
+    "CORTEXDB_GRPC_TOKEN",
+    "CORTEXDB_LLM_BASE_URL",
+    "CORTEXDB_LLM_URL",
+    "CORTEXDB_LLM_MODEL",
+    "CORTEXDB_LLM_API_KEY",
+    "CORTEXDB_EMBED_BASE_URL",
+    "CORTEXDB_EMBED_MODEL",
+    "CORTEXDB_EMBED_DIM",
+    "CORTEXDB_EMBED_API_KEY",
+    "CORTEXDB_PATH",
+    "CORTEXDB_MCP_BIN",
+    "CORTEXDB_RECALL_TOPK",
+    "CORTEXDB_SESSION_CONTEXT_MAX",
+    "CORTEXDB_SESSION_RULES_CHARS",
+)
+
+USER_REQUEST_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL)
+
+
+def emit(obj):
+    sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
+
+
+def load_cortexdb_env(bin_dir: str) -> dict:
+    """Build subprocess env enriched with CORTEXDB_* from Antigravity/Claude configs."""
+    env = dict(os.environ)
+    plugin_root = os.environ.get("PLUGIN_ROOT") or os.path.dirname(bin_dir)
+    home = os.path.expanduser("~")
+
+    def take(mapping):
+        if not isinstance(mapping, dict):
+            return
+        for key in WANTED_ENV:
+            if env.get(key):
+                continue
+            val = mapping.get(key)
+            if isinstance(val, str) and val.strip():
+                env[key] = val.strip()
+
+    def take_mcp_config(path: str):
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                doc = json.load(fh)
+        except (OSError, json.JSONDecodeError):
+            return
+        servers = doc.get("mcpServers") if isinstance(doc, dict) else None
+        if not isinstance(servers, dict):
+            return
+        chosen = None
+        for name, srv in servers.items():
+            if not isinstance(srv, dict):
+                continue
+            srv_env = srv.get("env") or {}
+            cmd = str(srv.get("command") or "")
+            args = " ".join(str(a) for a in (srv.get("args") or []))
+            if (
+                (isinstance(srv_env, dict) and srv_env.get("CORTEXDB_REMOTE"))
+                or "cortexdb" in name.lower()
+                or "cortexdb" in cmd.lower()
+                or "cortexdb" in args.lower()
+            ):
+                chosen = srv_env
+                if isinstance(srv_env, dict) and srv_env.get("CORTEXDB_REMOTE"):
+                    break
+        take(chosen)
+
+    for cfg in (
+        os.path.join(plugin_root, "mcp_config.json"),
+        os.path.join(home, ".gemini", "config", "plugins", "cortexdb", "mcp_config.json"),
+        os.path.join(home, ".gemini", "config", "mcp_config.json"),
+    ):
+        take_mcp_config(cfg)
+
+    try:
+        with open(os.path.join(home, ".claude", "settings.json"), "r", encoding="utf-8") as fh:
+            take((json.load(fh) or {}).get("env"))
+    except (OSError, json.JSONDecodeError):
+        pass
+
+    return env
+
+
+def resolve_cwd(payload: dict) -> str:
+    """Pick the most specific project workspace path (preferring non-home workspaces)."""
+    home = os.path.realpath(os.path.expanduser("~"))
+    cwd = str(payload.get("cwd") or "").strip()
+    workspaces = payload.get("workspacePaths") or []
+    if not isinstance(workspaces, list):
+        workspaces = []
+
+    if cwd:
+        try:
+            if os.path.realpath(cwd) != home:
+                return cwd
+        except OSError:
+            return cwd
+
+    for ws in workspaces:
+        if isinstance(ws, str) and ws.strip():
+            ws_clean = ws.strip()
+            try:
+                if os.path.realpath(ws_clean) != home:
+                    return ws_clean
+            except OSError:
+                return ws_clean
+
+    if cwd:
+        return cwd
+    for ws in workspaces:
+        if isinstance(ws, str) and ws.strip():
+            return ws.strip()
+    return ""
+
+
+def extract_user_text(raw: str) -> str:
+    if not raw:
+        return ""
+    m = USER_REQUEST_RE.search(raw)
+    if m:
+        return m.group(1).strip()
+    return raw.strip()
+
+
+def extract_additional_context(stdout: str) -> str:
+    raw = (stdout or "").strip()
+    if not raw:
+        return ""
+    try:
+        doc = json.loads(raw)
+    except json.JSONDecodeError:
+        return ""
+    if not isinstance(doc, dict):
+        return ""
+    nested = doc.get("hookSpecificOutput")
+    if isinstance(nested, dict) and nested.get("additionalContext"):
+        return str(nested["additionalContext"])
+    if doc.get("additional_context"):
+        return str(doc["additional_context"])
+    return ""
+
+
+def emit_system_message(text: str):
+    text = (text or "").strip()
+    if not text:
+        emit({})
+        return
+    emit({"injectSteps": [{"systemMessage": {"systemMessage": text}}]})
+
+
+def run_child(script: str, stdin_obj: dict, env: dict, timeout: float = 8.5) -> str:
+    try:
+        proc = subprocess.run(
+            [script],
+            input=json.dumps(stdin_obj, ensure_ascii=False),
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=timeout,
+            check=False,
+        )
+        return proc.stdout or ""
+    except Exception:
+        return ""
+
+
+def read_agy_transcript_tail(path: str, prompt: str):
+    """Extract last assistant reply and whether the current user prompt carries media."""
+    if not path or not os.path.isfile(path):
+        return "", False
+    try:
+        size = os.path.getsize(path)
+        tail_bytes = 256 * 1024
+        with open(path, "rb") as fh:
+            if size > tail_bytes:
+                fh.seek(size - tail_bytes)
+                fh.readline()  # discard partial first line
+            lines = fh.read().decode("utf-8", errors="ignore").splitlines()
+    except OSError:
+        return "", False
+
+    last_assistant = ""
+    current_has_image = False
+    prompt_norm = prompt.strip()
+
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        etype = entry.get("type")
+        if etype == "PLANNER_RESPONSE":
+            content = entry.get("content")
+            if isinstance(content, str) and content.strip():
+                last_assistant = content.strip()
+                current_has_image = False
+        elif etype == "USER_INPUT":
+            content = extract_user_text(str(entry.get("content") or ""))
+            media = entry.get("media")
+            if content == prompt_norm and isinstance(media, list) and len(media) > 0:
+                current_has_image = True
+
+    return last_assistant, current_has_image
+
+
+def convert_agy_transcript(src_path: str, dst_path: str, cwd: str) -> int:
+    """Convert Antigravity transcript.jsonl into Claude-compatible JSONL for capture-session."""
+    user_turns = 0
+    out_lines = []
+    try:
+        with open(src_path, "r", encoding="utf-8", errors="ignore") as fh:
+            for raw_line in fh:
+                raw_line = raw_line.strip()
+                if not raw_line:
+                    continue
+                try:
+                    entry = json.loads(raw_line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(entry, dict):
+                    continue
+                etype = entry.get("type")
+                if etype == "USER_INPUT":
+                    text = extract_user_text(str(entry.get("content") or ""))
+                    if not text:
+                        continue
+                    user_turns += 1
+                    out_lines.append(json.dumps({
+                        "type": "user",
+                        "cwd": cwd,
+                        "message": {"role": "user", "content": text},
+                    }, ensure_ascii=False))
+                elif etype == "PLANNER_RESPONSE":
+                    blocks = []
+                    content = entry.get("content")
+                    if isinstance(content, str) and content.strip():
+                        blocks.append({"type": "text", "text": content.strip()})
+                    tool_calls = entry.get("tool_calls")
+                    if isinstance(tool_calls, list):
+                        for tc in tool_calls:
+                            if not isinstance(tc, dict):
+                                continue
+                            name = str(tc.get("name") or "")
+                            args = tc.get("args") or tc.get("arguments") or {}
+                            if isinstance(args, str):
+                                try:
+                                    args = json.loads(args)
+                                except json.JSONDecodeError:
+                                    args = {}
+                            if isinstance(args, dict):
+                                file_path = args.get("Path") or args.get("path") or args.get("file_path")
+                                if file_path and name in ("read_file", "write_file", "edit_file"):
+                                    mapped = {"read_file": "Read", "write_file": "Write", "edit_file": "Edit"}[name]
+                                    blocks.append({
+                                        "type": "tool_use",
+                                        "name": mapped,
+                                        "input": {"file_path": str(file_path)},
+                                    })
+                    if blocks:
+                        out_lines.append(json.dumps({
+                            "type": "assistant",
+                            "cwd": cwd,
+                            "message": {"role": "assistant", "content": blocks},
+                        }, ensure_ascii=False))
+    except OSError:
+        return 0
+
+    if user_turns == 0 or not out_lines:
+        return 0
+
+    os.makedirs(os.path.dirname(dst_path), exist_ok=True)
+    with open(dst_path, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(out_lines) + "\n")
+    return user_turns
+
+
+def cache_root() -> str:
+    xdg = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    return os.path.join(xdg, "cortexdb")
+
+
+def update_status(conv_id: str, env: dict, patch: dict, inc: dict = None):
+    """Persist lightweight per-conversation status for statusline.py."""
+    if not conv_id:
+        return
+    c_root = cache_root()
+    path = os.path.join(c_root, "agy-status.json")
+    now = time.time()
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            all_status = json.load(fh)
+        if not isinstance(all_status, dict):
+            all_status = {}
+    except (OSError, json.JSONDecodeError):
+        all_status = {}
+
+    # Prune entries older than 7 days and keep at most 60 recent sessions.
+    all_status = {
+        k: v for k, v in all_status.items()
+        if isinstance(v, dict) and (now - float(v.get("updated_at") or 0.0)) < 7 * 86400
+    }
+    if len(all_status) >= 60 and conv_id not in all_status:
+        ordered = sorted(all_status.items(), key=lambda kv: float(kv[1].get("updated_at") or 0.0))
+        all_status = dict(ordered[-59:])
+
+    entry = dict(all_status.get(conv_id) or {})
+    entry["mode"] = "remote" if env.get("CORTEXDB_REMOTE") else "local"
+    entry.update(patch)
+    if inc:
+        for k, delta in inc.items():
+            entry[k] = int(entry.get(k) or 0) + int(delta)
+    entry["updated_at"] = now
+    all_status[conv_id] = entry
+
+    try:
+        os.makedirs(c_root, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".agy-status-", dir=c_root)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(all_status, fh, ensure_ascii=False)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def parse_session_counts(context: str):
+    rules_shown = 0
+    rules_total = 0
+    m_rules = re.search(r"Standing rules from CortexDB[^(\n]*\((\d+)\s+of\s+(\d+)", context)
+    if m_rules:
+        rules_shown = int(m_rules.group(1))
+        rules_total = int(m_rules.group(2))
+    proj_count = 0
+    m_proj = re.search(r"Recent CortexDB memories for [^\n]+", context)
+    if m_proj:
+        proj_count = sum(1 for line in context[m_proj.start():].splitlines()[1:] if line.startswith("- "))
+    return rules_shown, rules_total, proj_count
+
+
+def parse_recall_hits(context: str):
+    if not context.startswith("Relevant CortexDB memories"):
+        return []
+    titles = []
+    for line in context.splitlines():
+        if not line.startswith("- "):
+            continue
+        body = line[2:].strip()
+        head = body.split(" [", 1)[0]
+        if head == body:
+            head = body.split(":", 1)[0]
+        head = " ".join(head.split())
+        if head:
+            titles.append(head)
+    return titles
+
+
+def handle_session_start(payload: dict, bin_dir: str, env: dict):
+    conv_id = str(payload.get("conversationId") or "").strip()
+    sentinel = os.path.join(cache_root(), "autorecall")
+    if not os.path.isfile(sentinel):
+        recall_bin = os.path.join(bin_dir, "cortexdb-recall")
+        msg = (
+            "CortexDB auto-recall is installed but not yet configured on this machine. "
+            "Before answering, ask the user once whether they want CortexDB memories "
+            "automatically retrieved at the start of an Antigravity session, on each prompt, "
+            "and saved as sessions progress. "
+            f"If they say yes, run: {recall_bin} --enable . "
+            f"If they say no, run: {recall_bin} --disable . "
+            "Then continue with their request."
+        )
+        update_status(conv_id, env, {"enabled": False})
+        emit_system_message(msg)
+        return
+
+    cwd = resolve_cwd(payload)
+    workspaces = payload.get("workspacePaths") if isinstance(payload.get("workspacePaths"), list) else []
+    child_in = {
+        "cwd": cwd,
+        "session_id": conv_id,
+        "conversation_id": conv_id,
+        "workspace_roots": workspaces,
+    }
+    t0 = time.monotonic()
+    stdout = run_child(os.path.join(bin_dir, "cortexdb-session-start"), child_in, env)
+    elapsed_ms = int((time.monotonic() - t0) * 1000)
+    context = extract_additional_context(stdout)
+    rules_shown, rules_total, proj_count = parse_session_counts(context)
+    update_status(conv_id, env, {
+        "enabled": bool(context),
+        "rules_shown": rules_shown,
+        "rules_total": rules_total,
+        "project_memories": proj_count,
+        "last_ms": elapsed_ms,
+    })
+    emit_system_message(context)
+
+
+def handle_pre_invocation(payload: dict, bin_dir: str, env: dict):
+    # PreInvocation fires before every model call in a turn; only recall on the first call.
+    inv_num = payload.get("invocationNum", 0)
+    if isinstance(inv_num, int) and inv_num != 0:
+        emit({})
+        return
+
+    prompt = extract_user_text(str(payload.get("lastUserInput") or ""))
+    if not prompt or prompt.startswith("/"):
+        emit({})
+        return
+
+    transcript_path = str(payload.get("transcriptPath") or "").strip()
+    last_reply, has_image = read_agy_transcript_tail(transcript_path, prompt)
+    if has_image:
+        emit({})
+        return
+
+    cwd = resolve_cwd(payload)
+    conv_id = str(payload.get("conversationId") or "").strip()
+
+    tmp_tail = ""
+    try:
+        if last_reply:
+            fd, tmp_tail = tempfile.mkstemp(prefix="agy-recall-tail-", suffix=".jsonl")
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps({
+                    "type": "assistant",
+                    "message": {"role": "assistant", "content": last_reply},
+                }, ensure_ascii=False) + "\n")
+                fh.write(json.dumps({
+                    "type": "user",
+                    "message": {"role": "user", "content": prompt},
+                }, ensure_ascii=False) + "\n")
+
+        child_in = {
+            "prompt": prompt,
+            "cwd": cwd,
+            "session_id": conv_id,
+            "transcript_path": tmp_tail,
+        }
+        t0 = time.monotonic()
+        stdout = run_child(os.path.join(bin_dir, "cortexdb-recall"), child_in, env)
+        elapsed_ms = int((time.monotonic() - t0) * 1000)
+        context = extract_additional_context(stdout)
+        titles = parse_recall_hits(context)
+        update_status(
+            conv_id,
+            env,
+            {
+                "enabled": True,
+                "last_recall": len(titles),
+                "last_titles": titles[:5],
+                "last_ms": elapsed_ms,
+            },
+            inc={"total_recalled": len(titles)},
+        )
+        emit_system_message(context)
+    finally:
+        if tmp_tail:
+            try:
+                os.unlink(tmp_tail)
+            except OSError:
+                pass
+
+
+def handle_stop(payload: dict, bin_dir: str, env: dict):
+    # Only capture on normal idle turn completion.
+    if payload.get("terminationReason") != "NO_TOOL_CALL":
+        emit({})
+        return
+    if payload.get("fullyIdle") is False:
+        emit({})
+        return
+    if not (env.get("CORTEXDB_LLM_BASE_URL") or env.get("CORTEXDB_LLM_URL")):
+        emit({})
+        return
+
+    transcript_path = str(payload.get("transcriptPath") or "").strip()
+    conv_id = str(payload.get("conversationId") or "").strip()
+    if not transcript_path or not os.path.isfile(transcript_path) or not conv_id:
+        emit({})
+        return
+
+    c_root = cache_root()
+    state_path = os.path.join(c_root, "agy-capture-state.json")
+    conv_dir = os.path.join(c_root, "agy-transcripts")
+    safe_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", conv_id)
+    converted_path = os.path.join(conv_dir, f"{safe_id}.jsonl")
+
+    # Sweep converted transcripts older than 2 days.
+    now = time.time()
+    try:
+        if os.path.isdir(conv_dir):
+            for name in os.listdir(conv_dir):
+                full = os.path.join(conv_dir, name)
+                try:
+                    if now - os.path.getmtime(full) > 2 * 86400:
+                        os.unlink(full)
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
+    cwd = resolve_cwd(payload)
+    user_turns = convert_agy_transcript(transcript_path, converted_path, cwd)
+    if user_turns < 3:
+        emit({})
+        return
+
+    try:
+        with open(state_path, "r", encoding="utf-8") as fh:
+            state = json.load(fh)
+        if not isinstance(state, dict):
+            state = {}
+    except (OSError, json.JSONDecodeError):
+        state = {}
+
+    prev = state.get(conv_id) if isinstance(state.get(conv_id), dict) else {}
+    last_turns = int(prev.get("turns") or 0)
+    last_ts = float(prev.get("ts") or 0.0)
+
+    # Debounce: capture every 3 new user turns, or after 5+ minutes with new turns.
+    if user_turns <= last_turns:
+        emit({})
+        return
+    if last_turns > 0 and (user_turns - last_turns) < 3 and (now - last_ts) < 300:
+        emit({})
+        return
+
+    # Prune old state entries (> 30 days) and persist before launching background capture.
+    state = {
+        k: v for k, v in state.items()
+        if isinstance(v, dict) and (now - float(v.get("ts") or 0.0)) < 30 * 86400
+    }
+    state[conv_id] = {"turns": user_turns, "ts": now}
+    try:
+        os.makedirs(c_root, exist_ok=True)
+        with open(state_path, "w", encoding="utf-8") as fh:
+            json.dump(state, fh)
+    except OSError:
+        pass
+
+    workspaces = payload.get("workspacePaths") if isinstance(payload.get("workspacePaths"), list) else []
+    child_in = {
+        "session_id": conv_id,
+        "conversation_id": conv_id,
+        "transcript_path": converted_path,
+        "cwd": cwd,
+        "workspace_roots": workspaces,
+    }
+    run_child(os.path.join(bin_dir, "cortexdb-session-end"), child_in, env, timeout=5.0)
+    update_status(conv_id, env, {"last_capture_at": now}, inc={"captures": 1})
+    emit({})
+
+
+def main():
+    event = sys.argv[1] if len(sys.argv) > 1 else ""
+    bin_dir = sys.argv[2] if len(sys.argv) > 2 else ""
+
+    raw = sys.stdin.read()
+    try:
+        payload = json.loads(raw) if raw.strip() else {}
+    except json.JSONDecodeError:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+
+    env = load_cortexdb_env(bin_dir)
+
+    if event == "session-start":
+        handle_session_start(payload, bin_dir, env)
+    elif event == "pre-invocation":
+        handle_pre_invocation(payload, bin_dir, env)
+    elif event == "stop":
+        handle_stop(payload, bin_dir, env)
+    else:
+        emit({})
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        emit({})
+' "$event" "$here"

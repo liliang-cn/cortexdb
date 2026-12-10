@@ -46,11 +46,13 @@ From a clone of this repository:
 agy plugin install ./plugins/cortexdb
 ```
 
-Antigravity gets the skill, the MCP tools, and `rules/AGENTS.md`, which tells the
-agent to recall before answering and to save durable facts. The automatic-recall
-hooks are Claude Code and Codex only for now: Antigravity's hooks take a
-different input and output, and have no prompt-submit event. Its loader also
-reads only the first 24,000 bytes of the skill.
+Antigravity loads this plugin through `.antigravity-plugin/plugin.json`, getting the skill, the MCP tools (`mcp_config.json`), `rules/AGENTS.md`, and the native root hook file `hooks.json` (backed by `bin/cortexdb-agy-hook`; `hooks/hooks.json` stays the Claude Code one):
+
+- `SessionStart` injects the standing directive, the standing rules, and an index of this project's memories. The first session on a machine asks once whether to turn auto-recall on; `bin/cortexdb-recall --enable` records the answer.
+- `PreInvocation` runs automatic recall on the first model call of each turn (`invocationNum == 0`) using `lastUserInput`, the previous reply from `transcriptPath`, and session-level deduplication (`conversationId`). Follow-up tool-loop invocations and image prompts are skipped.
+- `Stop` converts Antigravity's `transcript.jsonl` into the capture format and launches `bin/cortexdb-session-end` in the background when `CORTEXDB_LLM_*` is set (debounced to every 3 new user turns or after 5 minutes with new turns, so turns are never blocked).
+
+Antigravity runs plugin hooks outside the MCP server process, so `bin/cortexdb-agy-hook` reads `CORTEXDB_REMOTE`, `CORTEXDB_GRPC_TOKEN`, `CORTEXDB_MCP_BIN`, and `CORTEXDB_LLM_*` from the plugin's `mcp_config.json` (falling back to `~/.gemini/config/mcp_config.json` and `~/.claude/settings.json`) when the process does not already have them. Run `/hooks` in `agy` to verify that `cortexdb-memory` is active. Note that Antigravity's skill loader reads only the first 24,000 bytes of `SKILL.md`.
 
 ## Install — Grok Build
 

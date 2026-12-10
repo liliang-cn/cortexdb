@@ -1,0 +1,25 @@
+{
+  "cortexdb-memory": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "./bin/cortexdb-agy-hook session-start",
+        "timeout": 10
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "./bin/cortexdb-agy-hook pre-invocation",
+        "timeout": 10
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "./bin/cortexdb-agy-hook stop",
+        "timeout": 10
+      }
+    ]
+  }
+}
