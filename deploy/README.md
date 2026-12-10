@@ -16,6 +16,7 @@ This directory holds what that host needs:
 | [`docker/Dockerfile`](docker/Dockerfile) | static image with a built-in healthcheck |
 | [`docker/docker-compose.yml`](docker/docker-compose.yml) | the same, as one service you can `up -d` |
 | [`docker/.env.example`](docker/.env.example) | every override the compose file reads |
+| [`floo/README.md`](floo/README.md) | hosted on Floo: REST surface over HTTPS, brain in managed Postgres |
 | [`agents-demo/`](agents-demo/) | a different thing: CortexDB plus two agents, for trying it out |
 
 ## Ports
@@ -104,6 +105,16 @@ runs as uid 10001, so `chown 10001` that directory first.
 `CORTEXDB_GRPC_PORT` in `.env` moves the listener, the published port and the
 healthcheck at once. `CORTEXDB_BIND_HOST` decides who can reach it, and stays
 on `127.0.0.1` until you say otherwise.
+
+## Floo
+
+[Floo](https://getfloo.com) hosts the brain as a web app your agent deploys
+and manages through MCP, with the brain in Floo's managed Postgres instead of
+a SQLite file. The public surface there is REST over HTTPS
+(`CORTEXDB_HTTP_ADDR`); gRPC stays on loopback, so typed gRPC clients and MCP
+remote mode cannot reach that deployment from outside. The full guide,
+including the environment and its limits, is in
+[`floo/README.md`](floo/README.md).
 
 ## What the service does and does not carry
 
