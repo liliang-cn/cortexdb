@@ -12,7 +12,7 @@
       "name": "cortexdb",
       "source": "plugins/cortexdb",
       "description": "Local-first AI memory and knowledge graph: vector search, RAG, GraphRAG, RDF/SPARQL/RDFS/SHACL, scoped agent memory, and corpus-to-graph workflows — a skill, slash commands, hooks, and a live MCP server.",
-      "version": "2.182.0",
+      "version": "2.183.0",
       "author": {
         "name": "Liang Li",
         "email": "ll_faw@hotmail.com"

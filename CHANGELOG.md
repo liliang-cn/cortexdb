@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.183.0] - 2026-12-11
+
+### Added
+
+- Dual-Graph Agent Harness expansion (#297):
+  - **Flow-scored path retrieval, cost analytics & checkpoint replay**: `search_paths` gains `scoring_mode: "flow"` (resource-allocation hub dilution pruning with `alpha`, `flow_threshold`, and `order: "reliability_asc"`) wired into workflow `memory.reads` (`paths`). `WorkflowNode` gains `model`, `model_tier`, `cascade`, `thinking`, `max_tool_turns`, `budget_ms`, `deadline_ms`, and `continue_partial` rework exhaustion. Added `execution_cost_stats` (`ExecutionCostStats`) for cost-per-success & latency percentiles and `workflow_fork` (`ForkWorkflowFromNode`) for checkpoint replay.
+  - **Self-evolution & closed-loop learning**: added diagnostic evaluation graph (`eval_record`, `eval_list`, deterministic `SelectIntervention`), structured experience memory (`experience_save`, `experience_recall`, `learning_promote`, `learning_gc`, wired into workflow `experiences` reads), self-observing/self-amending/rollbackable skills (`skill_observe`, `skill_amend`, `skill_rollback`, `rank_by: "performance"`), and evolution proposals with anti-forgetting circuit breakers (`evolution_propose`, `evolution_promote`, `evolution_rollback`, `evolution_metrics`).
+  - **Memory lifecycle & knowledge modeling depth**: wired cross-encoder reranking into `SearchMemory`, boosted causal/decision edge weights in `DefaultPPREdgeTypeWeights`, extended `GraphHealth` with `ontology_coverage`, `freshness`, and `recall_latency`, added `traversal_role`/`traversal_weight` on `OntologyLinkType`, ontology `links` in `ExtractorTypeVocabulary`, SHACL `pre_action_shapes` validation on `StartWorkflowToolCall`, plus `memory_tiering`, `memory_evolve_neighbors`, `memory_idle_maintenance`, and non-destructive `graph_link_subject_domain`.
+  - **Enterprise governance, subgraph RBAC & compliance**: added `StepGovernance` metadata on execution steps (`access_role`, `data_sources`, `pii_accessed`, `human_review_required`, `retention_policy`) and `execution_audit`, fine-grained `SubgraphPolicy` RBAC with security transparency integrated into `walkAdmit` and `SanitizeGraphNodes`, PII pseudonymization (`pii_pseudonymize`) and soft/hard subject erasure (`pii_erase_subject`), and differentiated per-type graph retention (`graph_apply_retention`) with hub preservation.
+
 ## [2.182.0] - 2026-12-11
 
 ### Added
