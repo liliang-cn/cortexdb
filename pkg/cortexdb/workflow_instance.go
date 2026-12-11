@@ -401,6 +401,9 @@ func addReportData(data map[string]any, req WorkflowReportRequest) {
 	if req.Escalations > 0 {
 		data["escalations"] = req.Escalations
 	}
+	if req.Governance != nil {
+		data["governance"] = req.Governance
+	}
 }
 
 // checkWorkflowReport says why a done report does not meet the node's

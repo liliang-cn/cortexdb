@@ -440,11 +440,12 @@ type WorkflowReportRequest struct {
 	// Tokens, CostUSD, Confidence, ModelID and Escalations record what the
 	// attempt cost, how sure it was, which model answered, and how many cascade
 	// escalations occurred.
-	Tokens      int64    `json:"tokens,omitempty"`
-	CostUSD     float64  `json:"cost_usd,omitempty"`
-	Confidence  *float64 `json:"confidence,omitempty"`
-	ModelID     string   `json:"model_id,omitempty"`
-	Escalations int      `json:"escalations,omitempty"`
+	Tokens      int64           `json:"tokens,omitempty"`
+	CostUSD     float64         `json:"cost_usd,omitempty"`
+	Confidence  *float64        `json:"confidence,omitempty"`
+	ModelID     string          `json:"model_id,omitempty"`
+	Escalations int             `json:"escalations,omitempty"`
+	Governance  *StepGovernance `json:"governance,omitempty"`
 }
 
 // WorkflowPatch rewrites the nodes of an instance that have not started.

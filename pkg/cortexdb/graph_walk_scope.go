@@ -51,11 +51,18 @@ import (
 // leads to cannot be read, the walk stops with the error; the checks that
 // withoutExpiredDocuments and servedEdges make fail closed on their own.
 func (db *DB) walkAdmit(ctx context.Context) graph.StepFilter {
-	if scope, _ := callerScopeOf(ctx); scope.Knowledge == nil && scope.Memory == nil {
+	subPol := SubgraphPolicyFromContext(ctx)
+	scope, _ := callerScopeOf(ctx)
+	if scope.Knowledge == nil && scope.Memory == nil && subPol == nil {
 		return pprStepFilter(ctx)
 	}
 	served := map[string]bool{}
 	return func(ctx context.Context, from string, edges []*graph.GraphEdge) ([]*graph.GraphEdge, error) {
+		if subPol != nil {
+			edges = slices.DeleteFunc(slices.Clone(edges), func(edge *graph.GraphEdge) bool {
+				return !subPol.AllowsEdge(edge.EdgeType)
+			})
+		}
 		var unjudged []string
 		for _, edge := range edges {
 			if next := farEnd(edge, from); !mapHas(served, next) {
@@ -72,15 +79,23 @@ func (db *DB) walkAdmit(ctx context.Context) graph.StepFilter {
 			for _, id := range unjudged {
 				served[id] = false
 			}
-			kept, _ := db.withoutExpiredDocuments(ctx, nodes, nil, nil)
+			kept := nodes
+			if scope.Knowledge != nil || scope.Memory != nil {
+				kept, _ = db.withoutExpiredDocuments(ctx, nodes, nil, nil)
+			}
 			for _, node := range kept {
-				served[node.ID] = true
+				if subPol == nil || subPol.AllowsNode(node.NodeType) {
+					served[node.ID] = true
+				}
 			}
 		}
 		toServed := slices.DeleteFunc(slices.Clone(edges), func(edge *graph.GraphEdge) bool { return !served[farEnd(edge, from)] })
-		kept := db.servedEdges(ctx, toServed)
-		if scope := pprScopeOf(ctx); scope != nil {
-			return scope.admit(ctx, from, kept)
+		kept := toServed
+		if scope.Knowledge != nil || scope.Memory != nil {
+			kept = db.servedEdges(ctx, toServed)
+		}
+		if ppr := pprScopeOf(ctx); ppr != nil {
+			return ppr.admit(ctx, from, kept)
 		}
 		return kept, nil
 	}

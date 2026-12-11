@@ -96,10 +96,15 @@ const (
 	execPropLatency    = "latency_ms"
 	execPropTokens      = "tokens"
 	execPropCost        = "cost_usd"
-	execPropModelID     = "model_id"
-	execPropEscalations = "escalations"
-	execPropStartedAt   = "started_at"
-	execPropEndedAt     = "ended_at"
+	execPropModelID             = "model_id"
+	execPropEscalations         = "escalations"
+	execPropAccessRole          = "access_role"
+	execPropDataSources         = "data_sources"
+	execPropPIIAccessed         = "pii_accessed"
+	execPropHumanReviewRequired = "human_review_required"
+	execPropRetentionPolicy     = "retention_policy"
+	execPropStartedAt           = "started_at"
+	execPropEndedAt             = "ended_at"
 )
 
 var execReserved = map[string]bool{
@@ -107,6 +112,7 @@ var execReserved = map[string]bool{
 	execPropAgent: true, execPropOutcome: true, execPropParents: true, execPropParentStep: true,
 	execPropInput: true, execPropOutput: true, execPropError: true, execPropConfidence: true,
 	execPropLatency: true, execPropTokens: true, execPropCost: true, execPropModelID: true, execPropEscalations: true,
+	execPropAccessRole: true, execPropDataSources: true, execPropPIIAccessed: true, execPropHumanReviewRequired: true, execPropRetentionPolicy: true,
 	execPropStartedAt: true, execPropEndedAt: true,
 }
 
@@ -195,33 +201,35 @@ type StepEnd struct {
 	LatencyMS   int64   `json:"latency_ms,omitempty"`
 	Tokens      int64   `json:"tokens,omitempty"`
 	CostUSD     float64 `json:"cost_usd,omitempty"`
-	ModelID     string  `json:"model_id,omitempty"`
-	Escalations int     `json:"escalations,omitempty"`
+	ModelID     string          `json:"model_id,omitempty"`
+	Escalations int             `json:"escalations,omitempty"`
+	Governance  *StepGovernance `json:"governance,omitempty"`
 	// Attributes are merged into the ones BeginStep wrote.
 	Attributes map[string]any `json:"attributes,omitempty"`
 }
 
 // Step is a step read back.
 type Step struct {
-	ID          string         `json:"id"`
-	RunID       string         `json:"run_id"`
-	Seq         int            `json:"seq"`
-	Kind        string         `json:"kind"`
-	Name        string         `json:"name"`
-	Status      string         `json:"status"`
-	Parents     []string       `json:"parents,omitempty"`
-	Input       string         `json:"input,omitempty"`
-	Output      string         `json:"output,omitempty"`
-	Error       string         `json:"error,omitempty"`
-	Confidence  *float64       `json:"confidence,omitempty"`
-	LatencyMS   int64          `json:"latency_ms,omitempty"`
-	Tokens      int64          `json:"tokens,omitempty"`
-	CostUSD     float64        `json:"cost_usd,omitempty"`
-	ModelID     string         `json:"model_id,omitempty"`
-	Escalations int            `json:"escalations,omitempty"`
-	StartedAt   time.Time      `json:"started_at,omitzero"`
-	EndedAt     time.Time      `json:"ended_at,omitzero"`
-	Attributes  map[string]any `json:"attributes,omitempty"`
+	ID          string          `json:"id"`
+	RunID       string          `json:"run_id"`
+	Seq         int             `json:"seq"`
+	Kind        string          `json:"kind"`
+	Name        string          `json:"name"`
+	Status      string          `json:"status"`
+	Parents     []string        `json:"parents,omitempty"`
+	Input       string          `json:"input,omitempty"`
+	Output      string          `json:"output,omitempty"`
+	Error       string          `json:"error,omitempty"`
+	Confidence  *float64        `json:"confidence,omitempty"`
+	LatencyMS   int64           `json:"latency_ms,omitempty"`
+	Tokens      int64           `json:"tokens,omitempty"`
+	CostUSD     float64         `json:"cost_usd,omitempty"`
+	ModelID     string          `json:"model_id,omitempty"`
+	Escalations int             `json:"escalations,omitempty"`
+	Governance  *StepGovernance `json:"governance,omitempty"`
+	StartedAt   time.Time       `json:"started_at,omitzero"`
+	EndedAt     time.Time       `json:"ended_at,omitzero"`
+	Attributes  map[string]any  `json:"attributes,omitempty"`
 }
 
 // StartRun opens a run: an AgentRun node in status running.
@@ -490,6 +498,23 @@ func (db *DB) EndStep(ctx context.Context, stepID string, req StepEnd) (Step, er
 	}
 	if req.Escalations > 0 {
 		node.Properties[execPropEscalations] = req.Escalations
+	}
+	if req.Governance != nil {
+		if r := strings.TrimSpace(req.Governance.AccessRole); r != "" {
+			node.Properties[execPropAccessRole] = r
+		}
+		if len(req.Governance.DataSources) > 0 {
+			node.Properties[execPropDataSources] = req.Governance.DataSources
+		}
+		if req.Governance.PIIAccessed {
+			node.Properties[execPropPIIAccessed] = true
+		}
+		if req.Governance.HumanReviewRequired {
+			node.Properties[execPropHumanReviewRequired] = true
+		}
+		if rp := strings.TrimSpace(req.Governance.RetentionPolicy); rp != "" {
+			node.Properties[execPropRetentionPolicy] = rp
+		}
 	}
 	node.ValidFrom = time.Time{}
 	if err := db.graph.UpsertNode(ctx, node); err != nil {
@@ -884,6 +909,16 @@ func stepFromNode(n *graph.GraphNode) Step {
 	if _, ok := p[execPropConfidence]; ok {
 		c := propNumber(p, execPropConfidence)
 		st.Confidence = &c
+	}
+	gov := StepGovernance{
+		AccessRole:      propString(p, execPropAccessRole),
+		DataSources:     propStringSlice(p, execPropDataSources),
+		RetentionPolicy: propString(p, execPropRetentionPolicy),
+	}
+	gov.PIIAccessed, _ = p[execPropPIIAccessed].(bool)
+	gov.HumanReviewRequired, _ = p[execPropHumanReviewRequired].(bool)
+	if gov.AccessRole != "" || len(gov.DataSources) > 0 || gov.PIIAccessed || gov.HumanReviewRequired || gov.RetentionPolicy != "" {
+		st.Governance = &gov
 	}
 	switch parents := p[execPropParents].(type) {
 	case []string:

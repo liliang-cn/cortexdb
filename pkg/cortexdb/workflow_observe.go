@@ -436,6 +436,16 @@ func (db *DB) mirrorObservation(ctx context.Context, runID, defID, instanceID st
 			if v, ok := o.Data["escalations"].(float64); ok {
 				end.Escalations = int(v)
 			}
+			if rawGov, ok := o.Data["governance"].(map[string]any); ok {
+				gov := &StepGovernance{
+					AccessRole:      stringOf(rawGov["access_role"]),
+					DataSources:     propStringSlice(rawGov, "data_sources"),
+					RetentionPolicy: stringOf(rawGov["retention_policy"]),
+				}
+				gov.PIIAccessed, _ = rawGov["pii_accessed"].(bool)
+				gov.HumanReviewRequired, _ = rawGov["human_review_required"].(bool)
+				end.Governance = gov
+			}
 			attrs := map[string]any{}
 			if b := stringOf(o.Data["branch"]); b != "" {
 				attrs["workflow_branch"] = b

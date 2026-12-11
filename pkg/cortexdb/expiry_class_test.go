@@ -92,6 +92,7 @@ var readToolsAndTheExpiry = map[string]string{
 	"execution_runs_list":      "no document: runs",
 	"execution_step_lineage":   "no document: runs",
 	"execution_cost_stats":     "no document: runs",
+	"execution_audit":          "no document: runs",
 	"workflow_definition_get":  "no document: workflows",
 	"workflow_get":             "no document: workflows",
 	"workflow_list":            "no document: workflows",

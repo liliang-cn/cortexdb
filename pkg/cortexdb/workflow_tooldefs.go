@@ -496,6 +496,62 @@ func workflowToolDefinitions() []ToolDefinition {
 			}),
 		},
 		{
+			Name:        "execution_audit",
+			Description: "Query execution graph steps as a compliance artifact filtered by access_role, model_id, pii_accessed, human_review_required, retention_policy, and time range.",
+			InputSchema: toolObjectSchema(nil, map[string]any{
+				"access_role":           toolStringSchema("Filter by executing access role."),
+				"model_id":              toolStringSchema("Filter by model_id."),
+				"pii_accessed":          toolBooleanSchema("Filter by PII access flag."),
+				"human_review_required": toolBooleanSchema("Filter by human review requirement flag."),
+				"retention_policy":      toolStringSchema("Filter by retention policy tag."),
+				"since":                 toolStringSchema("RFC 3339 lower bound."),
+				"until":                 toolStringSchema("RFC 3339 upper bound."),
+				"limit":                 toolIntegerSchema("Maximum audit records to return (default 200)."),
+			}),
+		},
+		{
+			Name:        "privacy_pseudonymize",
+			Mutates:     true,
+			Idempotent:  true,
+			Destructive: true,
+			Description: "Store PII attributes in a separated identity_store table and return an opaque UUID safe for storage in the knowledge graph.",
+			InputSchema: toolObjectSchema([]string{"subject_key"}, map[string]any{
+				"subject_key": toolStringSchema("Unique subject key (e.g. email or customer ID)."),
+				"pii":         toolMapSchema("PII attributes stored outside the graph."),
+			}),
+		},
+		{
+			Name:        "privacy_erase_subject",
+			Mutates:     true,
+			Idempotent:  true,
+			Destructive: true,
+			Description: "Execute right-to-erasure for a subject in soft mode (O(1) identity_store mask preserving anonymous graph structure) or hard mode (scrubbing live graph, bitemporal history, messages, and recall_log).",
+			InputSchema: toolObjectSchema(nil, map[string]any{
+				"uuid":        toolStringSchema("Opaque pseudonym UUID returned by privacy_pseudonymize."),
+				"subject_key": toolStringSchema("Subject key to erase."),
+				"mode":        toolEnumSchema("soft (default) or hard.", "soft", "hard"),
+			}),
+		},
+		{
+			Name:        "graph_retention_apply",
+			Mutates:     true,
+			Idempotent:  true,
+			Destructive: true,
+			Description: "Apply differentiated per-node-type retention policies across live graph nodes while protecting high-degree anchor hubs.",
+			InputSchema: toolObjectSchema([]string{"rules"}, map[string]any{
+				"rules": map[string]any{
+					"type": "array",
+					"items": toolObjectSchema([]string{"node_type", "max_age_days"}, map[string]any{
+						"node_type":         toolStringSchema("Node type to govern."),
+						"max_age_days":      toolIntegerSchema("Maximum age in days before retract/purge."),
+						"exempt_min_degree": toolIntegerSchema("Optional minimum degree to protect high-degree anchor hubs."),
+						"action":            toolEnumSchema("retract (default) or purge.", "retract", "purge"),
+					}),
+				},
+				"dry_run": toolBooleanSchema("Preview affected nodes without modifying the graph."),
+			}),
+		},
+		{
 			Name:        "dual_graph_template_list",
 			Description: "List built-in Dual-Graph starter templates combining event-centric vertical ontologies, projected capability tools, and horizontal workflow DAGs.",
 			InputSchema: toolObjectSchema(nil, map[string]any{}),
@@ -679,6 +735,9 @@ func (t *GraphRAGToolbox) callWorkflowTool(ctx context.Context, name string, inp
 		name != "memory_evolve_neighbors" &&
 		name != "memory_idle_maintenance" &&
 		name != "graph_link_subject_domain" &&
+		name != "execution_audit" &&
+		!strings.HasPrefix(name, "privacy_") &&
+		name != "graph_retention_apply" &&
 		!strings.HasPrefix(name, "dual_graph_") {
 		return nil, false, nil
 	}
@@ -819,6 +878,18 @@ func (t *GraphRAGToolbox) callWorkflowTool(ctx context.Context, name string, inp
 	case "graph_link_subject_domain":
 		var req SubjectLinkRequest
 		return call(&req, func() (any, error) { return db.LinkSubjectToDomain(ctx, req) })
+	case "execution_audit":
+		var req ExecutionAuditRequest
+		return call(&req, func() (any, error) { return db.AuditExecutionGovernance(ctx, req) })
+	case "privacy_pseudonymize":
+		var req PseudonymizeRequest
+		return call(&req, func() (any, error) { return db.PseudonymizeSubject(ctx, req) })
+	case "privacy_erase_subject":
+		var req EraseSubjectRequest
+		return call(&req, func() (any, error) { return db.EraseSubject(ctx, req) })
+	case "graph_retention_apply":
+		var req GraphRetentionRequest
+		return call(&req, func() (any, error) { return db.ApplyGraphRetention(ctx, req) })
 	case "dual_graph_template_list":
 		return DualGraphTemplateListResponse{Templates: ListDualGraphTemplates()}, true, nil
 	case "dual_graph_template_install":
@@ -1034,6 +1105,34 @@ func addWorkflowMCPTools(server *mcp.Server, definitions map[string]ToolDefiniti
 		resp, err := db.LinkSubjectToDomain(ctx, req)
 		if err != nil || resp == nil {
 			return SubjectLinkResponse{}, err
+		}
+		return *resp, nil
+	})
+	addGraphRAGMCPTool(server, definitions["execution_audit"], func(ctx context.Context, req ExecutionAuditRequest) (ExecutionAuditResponse, error) {
+		resp, err := db.AuditExecutionGovernance(ctx, req)
+		if err != nil || resp == nil {
+			return ExecutionAuditResponse{}, err
+		}
+		return *resp, nil
+	})
+	addGraphRAGMCPTool(server, definitions["privacy_pseudonymize"], func(ctx context.Context, req PseudonymizeRequest) (PseudonymizeResponse, error) {
+		resp, err := db.PseudonymizeSubject(ctx, req)
+		if err != nil || resp == nil {
+			return PseudonymizeResponse{}, err
+		}
+		return *resp, nil
+	})
+	addGraphRAGMCPTool(server, definitions["privacy_erase_subject"], func(ctx context.Context, req EraseSubjectRequest) (EraseSubjectResponse, error) {
+		resp, err := db.EraseSubject(ctx, req)
+		if err != nil || resp == nil {
+			return EraseSubjectResponse{}, err
+		}
+		return *resp, nil
+	})
+	addGraphRAGMCPTool(server, definitions["graph_retention_apply"], func(ctx context.Context, req GraphRetentionRequest) (GraphRetentionResponse, error) {
+		resp, err := db.ApplyGraphRetention(ctx, req)
+		if err != nil || resp == nil {
+			return GraphRetentionResponse{}, err
 		}
 		return *resp, nil
 	})
