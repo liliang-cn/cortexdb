@@ -135,8 +135,14 @@ type WorkflowTool struct {
 	// Outputs maps output field names to semantic DataType names (e.g.
 	// {"short_name": "ISO_3166_1_alpha_2"}). Properties declaring "x-data-type"
 	// in OutputSchema are also extracted automatically.
-	Outputs   map[string]string `json:"outputs,omitempty"`
-	CreatedAt time.Time         `json:"created_at,omitzero"`
+	Outputs map[string]string `json:"outputs,omitempty"`
+	// PreActionShapes is an optional SHACL shapes slice validated against
+	// the knowledge graph before permitting this tool call.
+	PreActionShapes []KnowledgeGraphTriple `json:"pre_action_shapes,omitempty"`
+	// PostWriteShapes is an optional SHACL shapes slice validated after
+	// a write tool executes.
+	PostWriteShapes []KnowledgeGraphTriple `json:"post_write_shapes,omitempty"`
+	CreatedAt       time.Time              `json:"created_at,omitzero"`
 }
 
 // WorkflowPolicy is a named, versioned rule set the graph advances under.

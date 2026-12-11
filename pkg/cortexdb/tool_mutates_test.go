@@ -198,6 +198,10 @@ var toolWrites = map[string]bool{
 	"evolution_promote":             true,
 	"evolution_rollback":            true,
 	"evolution_metrics":             false,
+	"memory_tiering":                true,
+	"memory_evolve_neighbors":       true,
+	"memory_idle_maintenance":       true,
+	"graph_link_subject_domain":     true,
 	"dual_graph_template_list":      false,
 	"dual_graph_template_install":   true,
 
@@ -247,7 +251,7 @@ var toolWrites = map[string]bool{
 // table so that a tool added without a decision cannot slip through by sharing
 // a name with one already listed, and so that a tool quietly disappearing is
 // noticed too. Change it in the same commit that adds the tool and its row.
-const toolCount = 159
+const toolCount = 163
 
 // TestEveryToolDeclaresWhetherItWrites is the test the Mutates doc comment
 // promises: it makes forgetting impossible rather than merely unlikely.
@@ -395,6 +399,10 @@ var toolEffects = map[string]struct{ idempotent, destructive bool }{
 	"evolution_propose":           {false, false},
 	"evolution_promote":           {true, true},
 	"evolution_rollback":          {true, true},
+	"memory_tiering":              {true, true},
+	"memory_evolve_neighbors":     {true, true},
+	"memory_idle_maintenance":     {true, true},
+	"graph_link_subject_domain":   {true, false},
 	"recall_feedback": {false, false},
 	"vacuum_graph":    {true, true}, "sweep_expired": {true, true},
 	"knowledge_memory_remember": {false, true}, "knowledge_memory_promote_to_knowledge": {false, true},

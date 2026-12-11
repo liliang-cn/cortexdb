@@ -35,19 +35,27 @@ type ExtractorObjectType struct {
 	Aliases     []string `json:"aliases,omitempty"`
 }
 
-// ExtractorTypeVocabulary is the bounded list of object types an extractor is
-// told to choose from. The zero value means "no active ontology": every
-// prompt built from it is the prompt the extractor always had.
+// ExtractorLinkType is one declared relationship predicate as an extractor sees it.
+type ExtractorLinkType struct {
+	APIName     string `json:"api_name"`
+	Description string `json:"description,omitempty"`
+	FromType    string `json:"from_type,omitempty"`
+	ToType      string `json:"to_type,omitempty"`
+}
+
+// ExtractorTypeVocabulary is the bounded list of object and link types an
+// extractor is told to choose from. The zero value means "no active ontology".
 type ExtractorTypeVocabulary struct {
 	SchemaID string                `json:"schema_id,omitempty"`
 	Types    []ExtractorObjectType `json:"types,omitempty"`
+	Links    []ExtractorLinkType   `json:"links,omitempty"`
 	// Omitted counts declared types past ExtractorTypeLimit.
 	Omitted int `json:"omitted,omitempty"`
 
 	// canonical maps every listed type's api name and aliases, folded the way
-	// the ontology folds api names, to the api name. It covers omitted types
-	// too: a model may still name one, and it is declared.
-	canonical map[string]string
+	// the ontology folds api names, to the api name.
+	canonical     map[string]string
+	canonicalLink map[string]string
 }
 
 // ExtractorVocabularyFromSchemas builds the vocabulary from an ontology_list
@@ -97,6 +105,27 @@ func ExtractorVocabularyFromSchemas(schemas []OntologySchema) ExtractorTypeVocab
 			Aliases:     aliases,
 		})
 	}
+	seenLinks := map[string]bool{}
+	for _, linkType := range schema.LinkTypes {
+		apiName := strings.TrimSpace(linkType.APIName)
+		key := ontologyAPIKey(apiName)
+		if apiName == "" || seenLinks[key] || linkType.Status == OntologyStatusDeprecated {
+			continue
+		}
+		seenLinks[key] = true
+		if vocab.canonicalLink == nil {
+			vocab.canonicalLink = map[string]string{}
+		}
+		vocab.canonicalLink[key] = apiName
+		if len(vocab.Links) < ExtractorTypeLimit {
+			vocab.Links = append(vocab.Links, ExtractorLinkType{
+				APIName:     apiName,
+				Description: clipExtractorText(linkType.Description, ExtractorDescriptionChars),
+				FromType:    linkType.A.ObjectTypeAPIName,
+				ToType:      linkType.B.ObjectTypeAPIName,
+			})
+		}
+	}
 	return vocab
 }
 
@@ -117,6 +146,13 @@ func (v ExtractorTypeVocabulary) Empty() bool { return len(v.Types) == 0 }
 // name itself or one of its aliases, in any case — and whether it is declared.
 func (v ExtractorTypeVocabulary) Canonical(typeName string) (string, bool) {
 	apiName, ok := v.canonical[ontologyAPIKey(strings.TrimSpace(typeName))]
+	return apiName, ok
+}
+
+// CanonicalLink returns the declared relationship predicate api name matching
+// relName (case/separator folded) and whether it is declared in the active ontology.
+func (v ExtractorTypeVocabulary) CanonicalLink(relName string) (string, bool) {
+	apiName, ok := v.canonicalLink[ontologyAPIKey(strings.TrimSpace(relName))]
 	return apiName, ok
 }
 

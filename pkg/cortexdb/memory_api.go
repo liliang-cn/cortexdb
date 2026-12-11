@@ -602,6 +602,9 @@ func (db *DB) searchMemory(ctx context.Context, req MemorySearchRequest, recordR
 		}
 		resolution.Decision.UseGraph = len(graphEntities) > 0
 	}
+	if db.reranker != nil && len(hits) > 1 && strings.TrimSpace(resolution.Plan.Query) != "" {
+		hits = db.rerankMemoryHits(ctx, resolution.Plan.Query, hits)
+	}
 	if recordRecalls {
 		db.recordMemoryRecalls(ctx, hits)
 	}
@@ -613,6 +616,43 @@ func (db *DB) searchMemory(ctx context.Context, req MemorySearchRequest, recordR
 		GraphEntities: graphEntities,
 		Degraded:      degraded,
 	}, nil
+}
+
+// rerankMemoryHits reorders SearchMemory hits using the configured cross-encoder
+// Reranker when present. Best-effort: any reranker error leaves hits untouched.
+func (db *DB) rerankMemoryHits(ctx context.Context, query string, hits []MemorySearchHit) []MemorySearchHit {
+	if db.reranker == nil || len(hits) <= 1 {
+		return hits
+	}
+	docs := make([]string, len(hits))
+	for i, h := range hits {
+		docs[i] = h.Memory.Content
+	}
+	scores, err := db.reranker.Rerank(ctx, query, docs)
+	if err != nil || len(scores) != len(hits) {
+		return hits
+	}
+	type scoredHit struct {
+		hit   MemorySearchHit
+		score float64
+		orig  int
+	}
+	ranked := make([]scoredHit, len(hits))
+	for i, h := range hits {
+		h.Score = scores[i]
+		ranked[i] = scoredHit{hit: h, score: scores[i], orig: i}
+	}
+	sort.SliceStable(ranked, func(i, j int) bool {
+		if ranked[i].score != ranked[j].score {
+			return ranked[i].score > ranked[j].score
+		}
+		return ranked[i].orig < ranked[j].orig
+	})
+	out := make([]MemorySearchHit, len(hits))
+	for i, r := range ranked {
+		out[i] = r.hit
+	}
+	return out
 }
 
 // memoryFilteredBy names the filter that keeps record out of a recall —

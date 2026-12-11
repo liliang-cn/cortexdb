@@ -182,6 +182,8 @@ func workflowToolDefinitions() []ToolDefinition {
 				"data_trust":        toolEnumSchema("Information flow control (IFC) trust label of outputs produced by this tool.", WorkflowDataTrusted, WorkflowDataUntrusted),
 				"inputs":            toolMapSchema("Optional parameter_name -> semantic DataType map (e.g. {\"location\": \"ISO_3166_1_alpha_2\"}). Merged with x-data-type annotations in input_schema."),
 				"outputs":           toolMapSchema("Optional output_field -> semantic DataType map (e.g. {\"short_name\": \"ISO_3166_1_alpha_2\"}). Merged with x-data-type annotations in output_schema."),
+				"pre_action_shapes": map[string]any{"type": "array", "description": "Optional SHACL triples validated against the knowledge graph before permitting this tool call."},
+				"post_write_shapes": map[string]any{"type": "array", "description": "Optional SHACL triples validated after a write tool executes."},
 				"requires_approval": toolBooleanSchema("Whether invoking this tool requires human or gate approval."),
 			}),
 		},
@@ -444,6 +446,56 @@ func workflowToolDefinitions() []ToolDefinition {
 			}),
 		},
 		{
+			Name:        "memory_tiering",
+			Mutates:     true,
+			Idempotent:  true,
+			Destructive: true,
+			Description: "Enforce a bounded core working memory tier by demoting lower-utility memories to archival storage and promoting frequently recalled archival memories back to core.",
+			InputSchema: toolObjectSchema(nil, map[string]any{
+				"core_limit":          toolIntegerSchema("Maximum number of memories kept in the core tier (default 20)."),
+				"promote_min_recalls": toolIntegerSchema("Minimum recall_count to promote an archival memory back to core (default 3)."),
+				"half_life_days":      toolNumberSchema("Recency decay half-life in days (default 30)."),
+				"dry_run":             toolBooleanSchema("Report planned tier transitions without mutating memories."),
+			}),
+		},
+		{
+			Name:        "memory_evolve_neighbors",
+			Mutates:     true,
+			Idempotent:  true,
+			Destructive: true,
+			Description: "Link a memory to related 1-hop neighbor memories via typed evolution edges (refines, contradicts, supports, related_memory) and flag contradicted neighbors for review.",
+			InputSchema: toolObjectSchema([]string{"memory_id"}, map[string]any{
+				"memory_id":     toolStringSchema("Source memory ID."),
+				"relation_type": toolEnumSchema("Evolution link type.", "refines", "contradicts", "supports", "related_memory"),
+				"top_k":         toolIntegerSchema("Maximum neighbor memories to link (default 5)."),
+				"min_score":     toolNumberSchema("Minimum token overlap threshold in [0,1] (default 0.2)."),
+			}),
+		},
+		{
+			Name:        "memory_idle_maintenance",
+			Mutates:     true,
+			Idempotent:  true,
+			Destructive: true,
+			Description: "Run off-hot-path idle maintenance: memory tiering, autonomous learning GC, episode-cluster pattern consolidation with DERIVED_FROM edges, and optional PageRank refresh.",
+			InputSchema: toolObjectSchema(nil, map[string]any{
+				"core_limit":            toolIntegerSchema("Core memory tier cap (default 20)."),
+				"learning_max_age_days": toolIntegerSchema("TTL in days for unaccessed autonomous learnings (default 30)."),
+				"min_cluster_size":      toolIntegerSchema("Minimum autonomous experiences per task_type to consolidate into a curated pattern (default 3)."),
+				"refresh_pagerank":      toolBooleanSchema("When true, proactively refresh cached graph PageRank scores."),
+				"dry_run":               toolBooleanSchema("Preview maintenance actions without mutating state."),
+			}),
+		},
+		{
+			Name:       "graph_link_subject_domain",
+			Mutates:    true,
+			Idempotent: true,
+			Description: "Non-destructively link extracted subject-layer nodes (_layer=subject) to curated domain-layer nodes (_layer=domain) via CORRESPONDS_TO edges scored by name similarity, type agreement, and shared neighbors.",
+			InputSchema: toolObjectSchema(nil, map[string]any{
+				"min_confidence": toolNumberSchema("Minimum match confidence in [0,1] (default 0.85)."),
+				"dry_run":        toolBooleanSchema("Compute candidate links and metrics without writing edges."),
+			}),
+		},
+		{
 			Name:        "dual_graph_template_list",
 			Description: "List built-in Dual-Graph starter templates combining event-centric vertical ontologies, projected capability tools, and horizontal workflow DAGs.",
 			InputSchema: toolObjectSchema(nil, map[string]any{}),
@@ -623,6 +675,10 @@ func (t *GraphRAGToolbox) callWorkflowTool(ctx context.Context, name string, inp
 		!strings.HasPrefix(name, "experience_") &&
 		!strings.HasPrefix(name, "learning_") &&
 		!strings.HasPrefix(name, "evolution_") &&
+		name != "memory_tiering" &&
+		name != "memory_evolve_neighbors" &&
+		name != "memory_idle_maintenance" &&
+		name != "graph_link_subject_domain" &&
 		!strings.HasPrefix(name, "dual_graph_") {
 		return nil, false, nil
 	}
@@ -751,6 +807,18 @@ func (t *GraphRAGToolbox) callWorkflowTool(ctx context.Context, name string, inp
 	case "evolution_metrics":
 		var req EvolutionMetricsRequest
 		return call(&req, func() (any, error) { return db.ComputeForgettingMetrics(ctx, req) })
+	case "memory_tiering":
+		var req MemoryTieringRequest
+		return call(&req, func() (any, error) { return db.RunMemoryTiering(ctx, req) })
+	case "memory_evolve_neighbors":
+		var req MemoryEvolveNeighborsRequest
+		return call(&req, func() (any, error) { return db.EvolveMemoryNeighbors(ctx, req) })
+	case "memory_idle_maintenance":
+		var req IdleMaintenanceRequest
+		return call(&req, func() (any, error) { return db.RunIdleMaintenance(ctx, req) })
+	case "graph_link_subject_domain":
+		var req SubjectLinkRequest
+		return call(&req, func() (any, error) { return db.LinkSubjectToDomain(ctx, req) })
 	case "dual_graph_template_list":
 		return DualGraphTemplateListResponse{Templates: ListDualGraphTemplates()}, true, nil
 	case "dual_graph_template_install":
@@ -938,6 +1006,34 @@ func addWorkflowMCPTools(server *mcp.Server, definitions map[string]ToolDefiniti
 		resp, err := db.ComputeForgettingMetrics(ctx, req)
 		if err != nil || resp == nil {
 			return EvolutionMetricsResponse{}, err
+		}
+		return *resp, nil
+	})
+	addGraphRAGMCPTool(server, definitions["memory_tiering"], func(ctx context.Context, req MemoryTieringRequest) (MemoryTieringResponse, error) {
+		resp, err := db.RunMemoryTiering(ctx, req)
+		if err != nil || resp == nil {
+			return MemoryTieringResponse{}, err
+		}
+		return *resp, nil
+	})
+	addGraphRAGMCPTool(server, definitions["memory_evolve_neighbors"], func(ctx context.Context, req MemoryEvolveNeighborsRequest) (MemoryEvolveNeighborsResponse, error) {
+		resp, err := db.EvolveMemoryNeighbors(ctx, req)
+		if err != nil || resp == nil {
+			return MemoryEvolveNeighborsResponse{}, err
+		}
+		return *resp, nil
+	})
+	addGraphRAGMCPTool(server, definitions["memory_idle_maintenance"], func(ctx context.Context, req IdleMaintenanceRequest) (IdleMaintenanceResponse, error) {
+		resp, err := db.RunIdleMaintenance(ctx, req)
+		if err != nil || resp == nil {
+			return IdleMaintenanceResponse{}, err
+		}
+		return *resp, nil
+	})
+	addGraphRAGMCPTool(server, definitions["graph_link_subject_domain"], func(ctx context.Context, req SubjectLinkRequest) (SubjectLinkResponse, error) {
+		resp, err := db.LinkSubjectToDomain(ctx, req)
+		if err != nil || resp == nil {
+			return SubjectLinkResponse{}, err
 		}
 		return *resp, nil
 	})
