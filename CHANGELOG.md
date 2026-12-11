@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.182.0] - 2026-12-11
+
+### Added
+
+- Agentic Graph-Based Tool Orchestration (#296):
+  - **Tool I/O DataType dependency graph & automated chain planner (NESTFUL)**: `WorkflowTool` gains `inputs`, `outputs` (plus JSON Schema `x-data-type` extraction), `cluster`, and `data_trust` (`trusted` / `untrusted`). Projected into the vertical graph via `REQUIRES_INPUT`, `PRODUCES_OUTPUT` (`DataType`), and `IN_CLUSTER` (`ToolCluster`) edges, with read-only `capability_plan_chain` (`PlanCapabilityChain`) computing shortest-path, trust-preferred multi-step tool chains and parameter bindings.
+  - **Verification-based trust telemetry & COLT co-use graph**: `EndWorkflowToolCall` updates `usage_count`, `success_count`, `failure_count`, `success_rate`, `avg_latency_ms`, Laplace-smoothed `trust_score`, and cross-instance `CO_USED_WITH` edges. `capability_discover` adds `cluster`, `min_trust`, and `include_collaborators`; `capability_suggest_composites` (`SuggestCompositeCapabilities`) surfaces frequently co-used tool pairs with shared DataType links.
+  - **SkillNet five-dimensional quality-gated skill graph**: new `skill_save` (`SaveSkill`) and `skill_discover` (`DiscoverSkills`) tools storing `(:Skill)-[:USES_TOOL]->(:Capability)` nodes rated on `safety`, `completeness`, `executability`, `maintainability`, and `cost_awareness` (2x weight on safety and executability), enforcing `safety > 0 && executability > 0 && composite >= min_quality`, ranking by `relevance * composite_quality`, with L1/L2 progressive disclosure (`include_instructions`).
+  - Wired `plan_chain`, `composites`, and `skills` into workflow `memory.reads`.
+
 ## [2.181.1] - 2026-12-11
 
 ### Fixed
