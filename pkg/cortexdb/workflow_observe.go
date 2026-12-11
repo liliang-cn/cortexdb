@@ -417,6 +417,12 @@ func (db *DB) mirrorObservation(ctx context.Context, runID, defID, instanceID st
 			if v, ok := o.Data["confidence"].(float64); ok {
 				end.Confidence = &v
 			}
+			if m := stringOf(o.Data["model_id"]); m != "" {
+				end.ModelID = m
+			}
+			if v, ok := o.Data["escalations"].(float64); ok {
+				end.Escalations = int(v)
+			}
 			attrs := map[string]any{}
 			if b := stringOf(o.Data["branch"]); b != "" {
 				attrs["workflow_branch"] = b

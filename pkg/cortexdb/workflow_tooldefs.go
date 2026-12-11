@@ -67,8 +67,8 @@ func toolWorkflowMemoryOpSchema(read bool) map[string]any {
 	what := "A write, applied when the node reports: memory (memory_save), knowledge (knowledge_save), entities (upsert_entities), relations (upsert_relations). Strings may hold {{input.<path>}} and {{output.<path>}}."
 	props := map[string]any{"args": toolMapSchema("The arguments of the CortexDB tool the op maps to.")}
 	if read {
-		ops = []string{"recall", "expand", "cypher", "find", "verify_claims", "check_sources", "shacl", "history", "conflicts", "capabilities", "plan_chain", "composites", "skills"}
-		what = "A read, resolved when the node is claimed: recall (knowledge_memory_recall), expand (expand_graph), cypher (graph_cypher_query), find (find_nodes), verify_claims, check_sources, shacl, history, conflicts, capabilities (capability_discover), plan_chain (capability_plan_chain), composites (capability_suggest_composites), or skills (skill_discover). Strings may hold {{input.<path>}}."
+		ops = []string{"recall", "expand", "cypher", "find", "verify_claims", "check_sources", "shacl", "history", "conflicts", "paths", "capabilities", "plan_chain", "composites", "skills"}
+		what = "A read, resolved when the node is claimed: recall (knowledge_memory_recall), expand (expand_graph), cypher (graph_cypher_query), find (find_nodes), verify_claims, check_sources, shacl, history, conflicts, paths (search_paths), capabilities (capability_discover), plan_chain (capability_plan_chain), composites (capability_suggest_composites), or skills (skill_discover). Strings may hold {{input.<path>}}."
 		props["as"] = toolStringSchema("The input property the result is placed under. Required.")
 	}
 	props["op"] = toolEnumSchema("The operation.", ops...)
@@ -103,8 +103,22 @@ func toolWorkflowNodeSchema() map[string]any {
 				"max_uncited":  toolIntegerSchema("check_sources only: maximum unsupported sentences allowed before failing (default 0)."),
 			}),
 		},
-		"auto_validate": toolBooleanSchema("On a validation with checks: evaluate checks and auto-report the validation verdict during workflow_claim with no LLM call."),
-		"priority":      toolIntegerSchema("Orders ready nodes under the priority order, highest first."),
+		"auto_validate":  toolBooleanSchema("On a validation with checks: evaluate checks and auto-report the validation verdict during workflow_claim with no LLM call."),
+		"priority":       toolIntegerSchema("Orders ready nodes under the priority order, highest first."),
+		"thinking":       toolBooleanSchema("Optional per-node interleaved thinking override (true/false)."),
+		"model":          toolStringSchema("Optional specialist model ID pinned to this node."),
+		"model_tier":     toolStringSchema("Optional logical model tier hint (e.g. fast, mid, strong)."),
+		"max_tool_turns": toolIntegerSchema("Optional bounded interleaved reasoning + tool-calling turns for a reasoning node with declared tools."),
+		"budget_ms":      toolIntegerSchema("Optional per-node latency budget in milliseconds."),
+		"cascade": map[string]any{
+			"type":        "array",
+			"description": "Optional ordered threshold-based model escalation ladder (fast -> mid -> strong).",
+			"items": toolObjectSchema(nil, map[string]any{
+				"model":          toolStringSchema("Model ID for this cascade rung."),
+				"tier":           toolStringSchema("Logical tier name for this rung."),
+				"min_confidence": toolNumberSchema("Minimum confidence in [0,1] required to accept this rung without escalating."),
+			}),
+		},
 	})
 }
 
@@ -125,9 +139,11 @@ func workflowToolDefinitions() []ToolDefinition {
 		"branch":     toolStringSchema("A decision's choice: one of the branches the claim listed."),
 		"passed":     toolBooleanSchema("A validation's verdict."),
 		"reason":     toolStringSchema("Why a validation did not pass; the node the work goes back to is told."),
-		"tokens":     toolIntegerSchema("Tokens the attempt used."),
-		"cost_usd":   toolNumberSchema("What the attempt cost."),
-		"confidence": toolNumberSchema("The attempt's confidence in its output, 0..1."),
+		"tokens":      toolIntegerSchema("Tokens the attempt used."),
+		"cost_usd":    toolNumberSchema("What the attempt cost."),
+		"confidence":  toolNumberSchema("The attempt's confidence in its output, 0..1."),
+		"model_id":    toolStringSchema("Model identifier that produced this attempt."),
+		"escalations": toolIntegerSchema("Number of cascade escalations performed during this attempt."),
 		"patch": toolObjectSchema(nil, map[string]any{
 			"add":     map[string]any{"type": "array", "description": "New nodes.", "items": toolWorkflowNodeSchema()},
 			"replace": map[string]any{"type": "array", "description": "New definitions of nodes that have not started.", "items": toolWorkflowNodeSchema()},
@@ -278,8 +294,10 @@ func workflowToolDefinitions() []ToolDefinition {
 				"backoff_ms":         toolIntegerSchema("Wait before a failed node is ready again, doubled on each attempt."),
 				"lease_ms":           toolIntegerSchema("How long a claim holds a node (default 300000)."),
 				"on_failure":         toolEnumSchema("What a node that fails for good does.", WorkflowFailInstance, WorkflowSkipDownstream),
-				"on_validation_fail": toolEnumSchema("What a failed validation does.", WorkflowFailInstance, WorkflowRework),
-				"max_rework":         toolIntegerSchema("Times a validation may send the work back (default 2 under rework)."),
+				"on_validation_fail":  toolEnumSchema("What a failed validation does.", WorkflowFailInstance, WorkflowRework),
+				"max_rework":          toolIntegerSchema("Times a validation may send the work back (default 2 under rework)."),
+				"on_rework_exhausted": toolEnumSchema("What happens when max_rework is exhausted: fail_instance (default) or continue_partial.", WorkflowFailInstance, WorkflowContinuePartial),
+				"deadline_ms":         toolIntegerSchema("Optional workflow-wide SLA latency deadline in milliseconds."),
 			}),
 		},
 		{
@@ -354,6 +372,19 @@ func workflowToolDefinitions() []ToolDefinition {
 			Description: "Run one of CortexDB's own writes (memory_save, knowledge_save, upsert_entities, upsert_relations, decision_record) for a claimed node that names it as a graph_write tool: " +
 				"checked, run and recorded as one call.",
 			InputSchema: toolObjectSchema([]string{"instance_id", "node_id", "lease", "tool"}, callStart),
+		},
+		{
+			Name:    "workflow_fork",
+			Mutates: true,
+			Description: "Create a new executable workflow instance forked from a checkpointed node boundary of an existing instance. " +
+				"Completed upstream nodes keep their outputs/branches/verdicts; from_node_id and its descendants reset to pending so execution resumes from that node.",
+			InputSchema: toolObjectSchema([]string{"source_instance_id", "from_node_id"}, map[string]any{
+				"source_instance_id": toolStringSchema("Existing workflow instance ID to fork from."),
+				"from_node_id":       toolStringSchema("Node ID boundary where re-execution resumes."),
+				"id":                 toolStringSchema("Optional ID for the forked instance."),
+				"input_overrides":    toolMapSchema("Optional instance input properties to override in the fork."),
+				"reason":             toolStringSchema("Optional replay reason attached as rework feedback on from_node_id."),
+			}),
 		},
 		{
 			Name:        "workflow_cancel",
@@ -456,6 +487,9 @@ func (t *GraphRAGToolbox) callWorkflowTool(ctx context.Context, name string, inp
 			res, err := db.InvokeWorkflowTool(ctx, req)
 			return WorkflowToolInvokeResponse{Result: res}, err
 		})
+	case "workflow_fork":
+		var req WorkflowForkRequest
+		return call(&req, func() (any, error) { return db.ForkWorkflowFromNode(ctx, req) })
 	case "workflow_cancel":
 		var req WorkflowCancelRequest
 		return call(&req, func() (any, error) { return db.CancelWorkflow(ctx, req.InstanceID, req.Reason) })
@@ -531,6 +565,9 @@ func addWorkflowMCPTools(server *mcp.Server, definitions map[string]ToolDefiniti
 	addGraphRAGMCPTool(server, definitions["workflow_tool_invoke"], func(ctx context.Context, req WorkflowToolCallStart) (WorkflowToolInvokeResponse, error) {
 		res, err := db.InvokeWorkflowTool(ctx, req)
 		return WorkflowToolInvokeResponse{Result: res}, err
+	})
+	addGraphRAGMCPTool(server, definitions["workflow_fork"], func(ctx context.Context, req WorkflowForkRequest) (WorkflowInstance, error) {
+		return db.ForkWorkflowFromNode(ctx, req)
 	})
 	addGraphRAGMCPTool(server, definitions["workflow_cancel"], func(ctx context.Context, req WorkflowCancelRequest) (WorkflowInstance, error) {
 		return db.CancelWorkflow(ctx, req.InstanceID, req.Reason)

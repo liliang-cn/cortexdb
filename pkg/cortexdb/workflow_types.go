@@ -171,18 +171,34 @@ type WorkflowPolicy struct {
 	// OnValidationFail is what a failed validation does: fail_instance (the
 	// default), or rework, which sends the work back to the node the
 	// validation names in RedoFrom, at most MaxRework times.
-	OnValidationFail string    `json:"on_validation_fail,omitempty"`
-	MaxRework        int       `json:"max_rework,omitempty"`
-	Builtin          bool      `json:"builtin,omitempty"`
-	CreatedAt        time.Time `json:"created_at,omitzero"`
+	OnValidationFail string `json:"on_validation_fail,omitempty"`
+	MaxRework        int    `json:"max_rework,omitempty"`
+	// OnReworkExhausted controls what happens once MaxRework is spent:
+	// fail_instance (default) ends the instance; continue_partial marks the
+	// validation done (with passed=false) so downstream fallback/synthesis
+	// nodes can still run on partial evidence.
+	OnReworkExhausted string `json:"on_rework_exhausted,omitempty"`
+	// DeadlineMS is an optional workflow-wide SLA latency budget in ms.
+	DeadlineMS int64     `json:"deadline_ms,omitempty"`
+	Builtin    bool      `json:"builtin,omitempty"`
+	CreatedAt  time.Time `json:"created_at,omitzero"`
 }
 
-// The values of OnFailure and OnValidationFail.
+// The values of OnFailure, OnValidationFail and OnReworkExhausted.
 const (
-	WorkflowFailInstance   = "fail_instance"
-	WorkflowSkipDownstream = "skip_downstream"
-	WorkflowRework         = "rework"
+	WorkflowFailInstance    = "fail_instance"
+	WorkflowSkipDownstream  = "skip_downstream"
+	WorkflowRework          = "rework"
+	WorkflowContinuePartial = "continue_partial"
 )
+
+// WorkflowCascadeTier defines one step in a threshold-based model
+// cascade ladder (fast -> mid -> strong) attached to a workflow node.
+type WorkflowCascadeTier struct {
+	Model         string  `json:"model,omitempty"`
+	Tier          string  `json:"tier,omitempty"`
+	MinConfidence float64 `json:"min_confidence,omitempty"`
+}
 
 // WorkflowDefinition is a workflow graph as saved: the plan an instance is
 // started from.
@@ -242,6 +258,19 @@ type WorkflowNode struct {
 	AutoValidate bool                 `json:"auto_validate,omitempty"`
 	// Priority orders ready nodes under the priority order, highest first.
 	Priority int `json:"priority,omitempty"`
+	// Thinking overrides per-node interleaved thinking (nil = runner default).
+	Thinking *bool `json:"thinking,omitempty"`
+	// Model pins this node to a specific specialist model ID.
+	Model string `json:"model,omitempty"`
+	// ModelTier selects a logical model tier (e.g. "fast", "mid", "strong").
+	ModelTier string `json:"model_tier,omitempty"`
+	// Cascade defines an ordered threshold-based model escalation ladder for this node.
+	Cascade []WorkflowCascadeTier `json:"cascade,omitempty"`
+	// MaxToolTurns enables a bounded interleaved reasoning + tool-calling loop
+	// inside a reasoning node when > 0 and Tools are declared.
+	MaxToolTurns int `json:"max_tool_turns,omitempty"`
+	// BudgetMS sets a per-node latency budget in milliseconds.
+	BudgetMS int64 `json:"budget_ms,omitempty"`
 }
 
 // WorkflowGraphCheck is one deterministic vertical-graph check attached to a
@@ -364,6 +393,15 @@ type WorkflowClaim struct {
 	// Rework, when a validation sent the work back here, says which one and
 	// why.
 	Rework map[string]any `json:"rework,omitempty"`
+	// Model routing, thinking, tool-loop, and SLA budget knobs copied
+	// from the node spec and policy so the runtime needs no extra DB fetch.
+	Thinking     *bool                 `json:"thinking,omitempty"`
+	Model        string                `json:"model,omitempty"`
+	ModelTier    string                `json:"model_tier,omitempty"`
+	Cascade      []WorkflowCascadeTier `json:"cascade,omitempty"`
+	MaxToolTurns int                   `json:"max_tool_turns,omitempty"`
+	BudgetMS     int64                 `json:"budget_ms,omitempty"`
+	DeadlineMS   int64                 `json:"deadline_ms,omitempty"`
 }
 
 // WorkflowClaimResponse is what a claim gave out, and why not more.
@@ -393,11 +431,14 @@ type WorkflowReportRequest struct {
 	// Patch, from a reasoning node under the replanning mode, rewrites the
 	// part of the graph that has not started.
 	Patch *WorkflowPatch `json:"patch,omitempty"`
-	// Tokens, CostUSD and Confidence are what the attempt cost and how sure
-	// it was.
-	Tokens     int64    `json:"tokens,omitempty"`
-	CostUSD    float64  `json:"cost_usd,omitempty"`
-	Confidence *float64 `json:"confidence,omitempty"`
+	// Tokens, CostUSD, Confidence, ModelID and Escalations record what the
+	// attempt cost, how sure it was, which model answered, and how many cascade
+	// escalations occurred.
+	Tokens      int64    `json:"tokens,omitempty"`
+	CostUSD     float64  `json:"cost_usd,omitempty"`
+	Confidence  *float64 `json:"confidence,omitempty"`
+	ModelID     string   `json:"model_id,omitempty"`
+	Escalations int      `json:"escalations,omitempty"`
 }
 
 // WorkflowPatch rewrites the nodes of an instance that have not started.

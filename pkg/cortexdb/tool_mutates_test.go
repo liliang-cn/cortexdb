@@ -159,6 +159,7 @@ var toolWrites = map[string]bool{
 	"execution_runs_list":    false,
 	"execution_step_lineage": false,
 	"execution_run_replay":   false,
+	"execution_cost_stats":   false,
 
 	// The workflow graph store. Every call but the reads writes its tables;
 	// a claim leases nodes and a get or a list reads without the lock.
@@ -174,6 +175,7 @@ var toolWrites = map[string]bool{
 	"workflow_tool_call_start": true,
 	"workflow_tool_call_end":   true,
 	"workflow_tool_invoke":     true,
+	"workflow_fork":            true,
 	"workflow_cancel":          true,
 	"workflow_get":             false,
 	"workflow_list":               false,
@@ -232,7 +234,7 @@ var toolWrites = map[string]bool{
 // table so that a tool added without a decision cannot slip through by sharing
 // a name with one already listed, and so that a tool quietly disappearing is
 // noticed too. Change it in the same commit that adds the tool and its row.
-const toolCount = 144
+const toolCount = 146
 
 // TestEveryToolDeclaresWhetherItWrites is the test the Mutates doc comment
 // promises: it makes forgetting impossible rather than merely unlikely.
@@ -367,7 +369,7 @@ var toolEffects = map[string]struct{ idempotent, destructive bool }{
 	"workflow_tool_register": {false, false}, "workflow_policy_save": {false, false}, "workflow_save": {false, false},
 	"workflow_start": {false, false}, "workflow_claim": {false, false}, "workflow_report": {false, false},
 	"workflow_tool_call_start": {false, false}, "workflow_tool_call_end": {false, false},
-	"workflow_tool_invoke": {false, true}, "workflow_cancel": {false, true},
+	"workflow_tool_invoke": {false, true}, "workflow_fork": {false, false}, "workflow_cancel": {false, true},
 	"dual_graph_template_install": {false, false},
 	"skill_save":                  {true, true},
 	"recall_feedback": {false, false},
