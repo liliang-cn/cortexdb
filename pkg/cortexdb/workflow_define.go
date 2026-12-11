@@ -232,7 +232,21 @@ func checkWorkflowNode(ctx context.Context, queryRow rowQuerier, input map[strin
 		if n.RedoFrom != "" && !ancestors[n.RedoFrom] {
 			return fmt.Errorf("it redoes from %s, which does not come before it", n.RedoFrom)
 		}
-	} else if len(n.Validates) > 0 || n.RedoFrom != "" {
+		if n.AutoValidate && len(n.Checks) == 0 {
+			return fmt.Errorf("auto_validate requires at least one vertical-graph check")
+		}
+		for i, c := range n.Checks {
+			if !isWorkflowGraphCheckKind(c.Kind) {
+				return fmt.Errorf("check %d: kind %q: want verify_claims, check_sources or shacl", i, c.Kind)
+			}
+			if c.MaxUncited < 0 {
+				return fmt.Errorf("check %d: max_uncited must be >= 0", i)
+			}
+			if err := checkWorkflowTemplates(c.Args, false); err != nil {
+				return fmt.Errorf("check %d: %w", i, err)
+			}
+		}
+	} else if len(n.Validates) > 0 || n.RedoFrom != "" || len(n.Checks) > 0 || n.AutoValidate {
 		return fmt.Errorf("only a validation validates")
 	}
 
@@ -240,7 +254,7 @@ func checkWorkflowNode(ctx context.Context, queryRow rowQuerier, input map[strin
 	provided := map[string]bool{}
 	for i, op := range n.Memory.Reads {
 		if _, ok := workflowMemoryReads[op.Op]; !ok {
-			return fmt.Errorf("memory read %d: op %q: want recall, expand, cypher or find", i, op.Op)
+			return fmt.Errorf("memory read %d: op %q: want recall, expand, cypher, find, verify_claims, check_sources, shacl, history or conflicts", i, op.Op)
 		}
 		if !workflowNodeIDPattern.MatchString(op.As) {
 			return fmt.Errorf("memory read %d: \"as\" names the input property its result goes under", i)
