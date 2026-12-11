@@ -177,6 +177,22 @@ func workflowToolDefinitions() []ToolDefinition {
 			}),
 		},
 		{
+			Name:        "dual_graph_template_list",
+			Description: "List built-in Dual-Graph starter templates combining event-centric vertical ontologies, projected capability tools, and horizontal workflow DAGs.",
+			InputSchema: toolObjectSchema(nil, map[string]any{}),
+		},
+		{
+			Name:        "dual_graph_template_install",
+			Mutates:     true,
+			Description: "Install a built-in Dual-Graph starter template (incident_triage, verified_research, or change_impact): vertical ontology schema, capability-projected workflow tools, rework policy, and horizontal workflow DAG.",
+			InputSchema: toolObjectSchema([]string{"template"}, map[string]any{
+				"template":          toolEnumSchema("Starter template to install.", "incident_triage", "verified_research", "change_impact"),
+				"prefix":            toolStringSchema("Optional prefix applied to installed ontology, policy, tool, and workflow IDs."),
+				"activate_ontology": toolBooleanSchema("When true, activate the template's vertical ontology schema."),
+				"skip_ontology":     toolBooleanSchema("When true, install only the policy, tools, and workflow without modifying ontology schemas."),
+			}),
+		},
+		{
 			Name:        "workflow_tools_list",
 			Description: "List the registered workflow tools, the latest version of each, with their schemas.",
 			InputSchema: toolObjectSchema(nil, map[string]any{}),
@@ -392,6 +408,11 @@ func (t *GraphRAGToolbox) callWorkflowTool(ctx context.Context, name string, inp
 	case "capability_discover":
 		var req CapabilityDiscoverRequest
 		return call(&req, func() (any, error) { return db.DiscoverCapabilities(ctx, req) })
+	case "dual_graph_template_list":
+		return DualGraphTemplateListResponse{Templates: ListDualGraphTemplates()}, true, nil
+	case "dual_graph_template_install":
+		var req DualGraphTemplateInstallRequest
+		return call(&req, func() (any, error) { return db.InstallDualGraphTemplate(ctx, req) })
 	}
 	return nil, false, nil
 }
@@ -452,6 +473,16 @@ func addWorkflowMCPTools(server *mcp.Server, definitions map[string]ToolDefiniti
 		resp, err := db.DiscoverCapabilities(ctx, req)
 		if err != nil || resp == nil {
 			return CapabilityDiscoverResponse{}, err
+		}
+		return *resp, nil
+	})
+	addGraphRAGMCPTool(server, definitions["dual_graph_template_list"], func(ctx context.Context, _ struct{}) (DualGraphTemplateListResponse, error) {
+		return DualGraphTemplateListResponse{Templates: ListDualGraphTemplates()}, nil
+	})
+	addGraphRAGMCPTool(server, definitions["dual_graph_template_install"], func(ctx context.Context, req DualGraphTemplateInstallRequest) (DualGraphTemplateInstallResponse, error) {
+		resp, err := db.InstallDualGraphTemplate(ctx, req)
+		if err != nil || resp == nil {
+			return DualGraphTemplateInstallResponse{}, err
 		}
 		return *resp, nil
 	})

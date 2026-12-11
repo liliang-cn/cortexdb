@@ -98,6 +98,7 @@ var readToolsAndTheExpiry = map[string]string{
 	"workflow_policies_list":   "no document: workflows",
 	"workflow_tools_list":      "no document: workflows",
 	"capability_discover":      "no document: workflows",
+	"dual_graph_template_list": "no document: workflows",
 	"object_set_resolve":       "no document: ontologies",
 	"ontology_action_list":     "no document: ontologies",
 	"ontology_diff":            "no document: ontologies",
