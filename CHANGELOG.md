@@ -2,6 +2,32 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.180.0] - 2026-12-11
+
+### Added
+
+- Memory conflict detection and review queue integration (#230, #293):
+  - `saveMemoryGraph` now attaches `memory:<id>` to each saved relation's
+    `chunk_ids` (matching entities), so graph edges point back to the memory
+    that asserted them.
+  - Closing an edge via a single-valued ontology rule (`UpsertRelations`) or an
+    explicit temporal supersede (`graphflow.SupersedeFactWith` /
+    `SaveTemporalFact`) raises a held `ConflictReview` node in
+    `contract_needs_attention` for every live memory or knowledge document that
+    supported the closed edge, with the closing write recorded in `_why`.
+  - Pluggable `MemoryConflictJudge` interface in `pkg/cortexdb` (zero LLM SDK
+    dependency) with `DB.SetMemoryConflictJudge`, `memory_conflicts_scan`
+    (three-tier candidate order: `single_valued_unenforced`, IDF-weighted
+    `shared_entities`, and capped `similarity` fallback for entity-less
+    memories only), and `memory_conflict_resolve` (`accept` writes the #229
+    `supersedes` chain for `keep_new` / `keep_old` / `merge`; `reject` records
+    the decision so the pair is not raised again). Enforced for confined keys
+    in `pkg/authz` and `CallerScope`.
+  - Paraphrased conflict evaluation suite (`pkg/eval/conflicts_eval_test.go`),
+    optional HTTP `MemoryConflictJudge` from `CORTEXDB_LLM_BASE_URL` /
+    `CORTEXDB_LLM_MODEL`, and incremental scheduled conflict scans in
+    `cortexdb-grpc` via `CORTEXDB_CONFLICT_SCAN_SECONDS`.
+
 ## [2.179.5] - 2026-12-11
 
 ### Added
