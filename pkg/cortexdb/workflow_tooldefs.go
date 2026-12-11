@@ -67,8 +67,8 @@ func toolWorkflowMemoryOpSchema(read bool) map[string]any {
 	what := "A write, applied when the node reports: memory (memory_save), knowledge (knowledge_save), entities (upsert_entities), relations (upsert_relations). Strings may hold {{input.<path>}} and {{output.<path>}}."
 	props := map[string]any{"args": toolMapSchema("The arguments of the CortexDB tool the op maps to.")}
 	if read {
-		ops = []string{"recall", "expand", "cypher", "find", "verify_claims", "check_sources", "shacl", "history", "conflicts", "capabilities"}
-		what = "A read, resolved when the node is claimed: recall (knowledge_memory_recall), expand (expand_graph), cypher (graph_cypher_query), find (find_nodes), verify_claims, check_sources, shacl, history, conflicts, or capabilities (capability_discover). Strings may hold {{input.<path>}}."
+		ops = []string{"recall", "expand", "cypher", "find", "verify_claims", "check_sources", "shacl", "history", "conflicts", "capabilities", "plan_chain", "composites", "skills"}
+		what = "A read, resolved when the node is claimed: recall (knowledge_memory_recall), expand (expand_graph), cypher (graph_cypher_query), find (find_nodes), verify_claims, check_sources, shacl, history, conflicts, capabilities (capability_discover), plan_chain (capability_plan_chain), composites (capability_suggest_composites), or skills (skill_discover). Strings may hold {{input.<path>}}."
 		props["as"] = toolStringSchema("The input property the result is placed under. Required.")
 	}
 	props["op"] = toolEnumSchema("The operation.", ops...)
@@ -162,18 +162,81 @@ func workflowToolDefinitions() []ToolDefinition {
 				"output_schema":     toolJSONSchemaSchema("JSON Schema of the result."),
 				"effect":            toolEnumSchema("Default: external for api, write for graph_write, read for model.", WorkflowEffectRead, WorkflowEffectWrite, WorkflowEffectExternal),
 				"operates_on":       toolStringArraySchema("Entity or ontology object types this tool can operate on (e.g. [\"Service\", \"Deployment\"]). Projected into the vertical graph as Capability -[:OPERATES_ON]-> ObjectType."),
+				"cluster":           toolStringSchema("Functional equivalence cluster for trust-ranked failover (e.g. \"web_search\", \"metrics_query\"). Projected as Capability -[:IN_CLUSTER]-> ToolCluster."),
+				"data_trust":        toolEnumSchema("Information flow control (IFC) trust label of outputs produced by this tool.", WorkflowDataTrusted, WorkflowDataUntrusted),
+				"inputs":            toolMapSchema("Optional parameter_name -> semantic DataType map (e.g. {\"location\": \"ISO_3166_1_alpha_2\"}). Merged with x-data-type annotations in input_schema."),
+				"outputs":           toolMapSchema("Optional output_field -> semantic DataType map (e.g. {\"short_name\": \"ISO_3166_1_alpha_2\"}). Merged with x-data-type annotations in output_schema."),
 				"requires_approval": toolBooleanSchema("Whether invoking this tool requires human or gate approval."),
 			}),
 		},
 		{
 			Name:        "capability_discover",
-			Description: "Discover agent capabilities projected into the vertical knowledge graph for an entity, object type, effect class, or approval policy.",
+			Description: "Discover agent capabilities projected into the vertical knowledge graph by entity, object type, functional cluster, trust score floor, effect class, or COLT collaborative partners.",
 			InputSchema: toolObjectSchema(nil, map[string]any{
 				"entity":                    toolStringSchema("Optional entity node ID or name (e.g. checkout-service). Resolves its vertical graph node type and ontology interfaces."),
 				"object_type":               toolStringSchema("Optional entity/object type (e.g. Service)."),
+				"cluster":                   toolStringSchema("Optional functional cluster filter (e.g. web_search). Results are ordered by verification-based trust_score DESC."),
 				"effect":                    toolEnumSchema("Optional side-effect filter.", WorkflowEffectRead, WorkflowEffectWrite, WorkflowEffectExternal),
+				"min_trust":                 toolNumberSchema("Optional minimum Laplace-smoothed trust_score floor in [0, 1]."),
 				"exclude_approval_required": toolBooleanSchema("When true, omit capabilities that require approval."),
+				"include_collaborators":     toolBooleanSchema("When true, also return COLT partner tools frequently co-used with the matched capabilities."),
 				"include_schemas":           toolBooleanSchema("When true, include input_schema and output_schema for each capability."),
+			}),
+		},
+		{
+			Name:        "capability_plan_chain",
+			Description: "Plan a deterministic multi-step tool dependency chain over the vertical capability I/O DataType graph (REQUIRES_INPUT / PRODUCES_OUTPUT) from available DataTypes to a target tool or target DataType.",
+			InputSchema: toolObjectSchema(nil, map[string]any{
+				"target_tool":               toolStringSchema("Target capability/tool name to invoke. Provide exactly one of target_tool or target_type."),
+				"target_type":               toolStringSchema("Target semantic output DataType to produce. Provide exactly one of target_tool or target_type."),
+				"available_types":           toolStringArraySchema("Semantic DataTypes already available as inputs (e.g. [\"CountryName\"])."),
+				"max_depth":                 toolIntegerSchema("Maximum chain length (default 5, max 10)."),
+				"min_trust":                 toolNumberSchema("Optional minimum trust_score floor in [0, 1] for candidate tools."),
+				"exclude_approval_required": toolBooleanSchema("When true, omit tools requiring approval from the planned chain."),
+			}),
+		},
+		{
+			Name:        "capability_suggest_composites",
+			Description: "Analyze the COLT CO_USED_WITH graph to suggest composite tool candidates from tool pairs frequently invoked together across workflow instances.",
+			InputSchema: toolObjectSchema(nil, map[string]any{
+				"min_count": toolIntegerSchema("Minimum co-occurrence count across workflow instances (default 2)."),
+				"limit":     toolIntegerSchema("Maximum number of suggestions to return (default 10)."),
+			}),
+		},
+		{
+			Name:        "skill_save",
+			Mutates:     true,
+			Idempotent:  true,
+			Destructive: true,
+			Description: "Save or update a reusable agent Skill node in the vertical knowledge graph with SkillNet five-dimensional quality ratings (safety, completeness, executability, maintainability, cost_awareness) and USES_TOOL edges to capabilities.",
+			InputSchema: toolObjectSchema([]string{"name", "description", "quality"}, map[string]any{
+				"name":           toolStringSchema("Unique skill identifier: letters, digits, _ . : -"),
+				"description":    toolStringSchema("Concise L1 description used for semantic/lexical discovery."),
+				"instructions":   toolStringSchema("Full L2 procedural instructions loaded on demand when include_instructions is true."),
+				"tags":           toolStringArraySchema("Optional discovery tags."),
+				"required_tools": toolStringArraySchema("Registered capability/tool names this skill orchestrates (projected as USES_TOOL edges)."),
+				"source":         toolStringSchema("Origin label such as curated, vendor, or self_generated."),
+				"version":        toolStringSchema("Optional skill version string."),
+				"quality": toolObjectSchema([]string{"safety", "completeness", "executability", "maintainability", "cost_awareness"}, map[string]any{
+					"safety":          toolNumberSchema("Safety rating in [0, 1] (weighted 2x)."),
+					"completeness":    toolNumberSchema("Completeness rating in [0, 1]."),
+					"executability":   toolNumberSchema("Executability rating in [0, 1] (weighted 2x)."),
+					"maintainability": toolNumberSchema("Maintainability rating in [0, 1]."),
+					"cost_awareness":  toolNumberSchema("Cost awareness rating in [0, 1]."),
+				}),
+			}),
+		},
+		{
+			Name:        "skill_discover",
+			Description: "Discover quality-gated reusable skills from the vertical knowledge graph, filtering by safety > 0, executability > 0, and composite_quality >= min_quality, ranked by relevance * composite_quality with L1/L2 progressive disclosure.",
+			InputSchema: toolObjectSchema(nil, map[string]any{
+				"query":                toolStringSchema("Natural language task query matched against skill embeddings and metadata."),
+				"tags":                 toolStringArraySchema("Optional tags that matched skills must contain."),
+				"source":               toolStringSchema("Optional origin filter (e.g. curated, vendor)."),
+				"tool":                 toolStringSchema("Optional tool name filter (skills that use this tool)."),
+				"min_quality":          toolNumberSchema("Minimum weighted composite quality gate in [0, 1] (default 0.6)."),
+				"top_k":                toolIntegerSchema("Maximum skills to return (default 3, max 50)."),
+				"include_instructions": toolBooleanSchema("When false (default, L1), omit instructions to prevent prompt bloat; when true (L2), include full instructions."),
 			}),
 		},
 		{
@@ -334,7 +397,7 @@ func workflowToolDefinitions() []ToolDefinition {
 }
 
 func (t *GraphRAGToolbox) callWorkflowTool(ctx context.Context, name string, input json.RawMessage) (any, bool, error) {
-	if !strings.HasPrefix(name, "workflow_") && name != "capability_discover" && !strings.HasPrefix(name, "dual_graph_") {
+	if !strings.HasPrefix(name, "workflow_") && !strings.HasPrefix(name, "capability_") && !strings.HasPrefix(name, "skill_") && !strings.HasPrefix(name, "dual_graph_") {
 		return nil, false, nil
 	}
 	decode := func(v any) error {
@@ -408,6 +471,18 @@ func (t *GraphRAGToolbox) callWorkflowTool(ctx context.Context, name string, inp
 	case "capability_discover":
 		var req CapabilityDiscoverRequest
 		return call(&req, func() (any, error) { return db.DiscoverCapabilities(ctx, req) })
+	case "capability_plan_chain":
+		var req CapabilityPlanChainRequest
+		return call(&req, func() (any, error) { return db.PlanCapabilityChain(ctx, req) })
+	case "capability_suggest_composites":
+		var req CapabilitySuggestCompositesRequest
+		return call(&req, func() (any, error) { return db.SuggestCompositeCapabilities(ctx, req) })
+	case "skill_save":
+		var req SkillSaveRequest
+		return call(&req, func() (any, error) { return db.SaveSkill(ctx, req) })
+	case "skill_discover":
+		var req SkillDiscoverRequest
+		return call(&req, func() (any, error) { return db.DiscoverSkills(ctx, req) })
 	case "dual_graph_template_list":
 		return DualGraphTemplateListResponse{Templates: ListDualGraphTemplates()}, true, nil
 	case "dual_graph_template_install":
@@ -473,6 +548,34 @@ func addWorkflowMCPTools(server *mcp.Server, definitions map[string]ToolDefiniti
 		resp, err := db.DiscoverCapabilities(ctx, req)
 		if err != nil || resp == nil {
 			return CapabilityDiscoverResponse{}, err
+		}
+		return *resp, nil
+	})
+	addGraphRAGMCPTool(server, definitions["capability_plan_chain"], func(ctx context.Context, req CapabilityPlanChainRequest) (CapabilityPlanChainResponse, error) {
+		resp, err := db.PlanCapabilityChain(ctx, req)
+		if err != nil || resp == nil {
+			return CapabilityPlanChainResponse{}, err
+		}
+		return *resp, nil
+	})
+	addGraphRAGMCPTool(server, definitions["capability_suggest_composites"], func(ctx context.Context, req CapabilitySuggestCompositesRequest) (CapabilitySuggestCompositesResponse, error) {
+		resp, err := db.SuggestCompositeCapabilities(ctx, req)
+		if err != nil || resp == nil {
+			return CapabilitySuggestCompositesResponse{}, err
+		}
+		return *resp, nil
+	})
+	addGraphRAGMCPTool(server, definitions["skill_save"], func(ctx context.Context, req SkillSaveRequest) (SkillRecord, error) {
+		resp, err := db.SaveSkill(ctx, req)
+		if err != nil || resp == nil {
+			return SkillRecord{}, err
+		}
+		return *resp, nil
+	})
+	addGraphRAGMCPTool(server, definitions["skill_discover"], func(ctx context.Context, req SkillDiscoverRequest) (SkillDiscoverResponse, error) {
+		resp, err := db.DiscoverSkills(ctx, req)
+		if err != nil || resp == nil {
+			return SkillDiscoverResponse{}, err
 		}
 		return *resp, nil
 	})
