@@ -208,7 +208,7 @@ func (s *wfState) gate(n *wfNode) string {
 		if v.spec.Kind != WorkflowValidation || v == n || s.anc[v.spec.ID][n.spec.ID] {
 			continue
 		}
-		if v.state == WorkflowSkipped || v.state == WorkflowCancelled || (v.state == WorkflowDone && v.passed == 1) {
+		if v.state == WorkflowSkipped || v.state == WorkflowCancelled || (v.state == WorkflowDone && (v.passed == 1 || s.inst.policy.OnReworkExhausted == WorkflowContinuePartial)) {
 			continue
 		}
 		for _, checked := range v.spec.Validates {
@@ -493,6 +493,15 @@ func (s *wfState) validationFailed(v *wfNode, reason string, now int64) {
 		}
 		if p.OnValidationFail == WorkflowRework {
 			why += fmt.Sprintf(" (after %d reworks)", v.reworks)
+		}
+		if p.OnReworkExhausted == WorkflowContinuePartial {
+			v.passed = 0
+			v.errText = why
+			v.lease, v.worker, v.leaseUntil = "", "", 0
+			v.ended = now
+			s.emit(WorkflowObsTransition, v.spec.ID, v.attempts, map[string]any{"rework_exhausted": WorkflowContinuePartial, "reason": why})
+			s.set(v, WorkflowDone, why, now)
+			return
 		}
 		v.errText = why
 		s.set(v, WorkflowFailed, why, now)

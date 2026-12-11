@@ -75,8 +75,24 @@ const (
 	defaultPathMaxDepth      = 3
 	maxPathMaxDepth          = 6
 	defaultPathDecay         = 0.5
+	defaultPathFlowAlpha     = 0.8
+	defaultPathFlowThreshold = 0.01
 	defaultPathMaxPaths      = 10
 	defaultPathMaxExpansions = 5000
+)
+
+const (
+	// PathScoringDecay scores paths as decay^(hops-1) * product(weights).
+	PathScoringDecay = "decay"
+	// PathScoringFlow applies degree-normalized resource flow propagation
+	// (S(v) += alpha * weight * S(u) / deg(u)) with FlowThreshold pruning.
+	PathScoringFlow = "flow"
+
+	// PathOrderScoreDesc returns highest-scored paths first (default).
+	PathOrderScoreDesc = "score_desc"
+	// PathOrderReliabilityAsc selects the top MaxPaths by score, then orders them
+	// ascending so the highest-reliability paths sit at the end of an LLM prompt.
+	PathOrderReliabilityAsc = "reliability_asc"
 )
 
 // PathSearchOptions bounds and scores SearchPaths.
@@ -94,6 +110,19 @@ type PathSearchOptions struct {
 	// Decay is the per-hop score factor: a path of n edges scores
 	// Decay^(n-1) times the product of its relation weights. Default 0.5.
 	Decay float64 `json:"decay,omitempty"`
+	// ScoringMode selects "decay" (default) or "flow" (degree-normalized
+	// resource propagation with hub pruning).
+	ScoringMode string `json:"scoring_mode,omitempty"`
+	// Alpha is the resource retention factor in (0, 1] when
+	// ScoringMode is "flow". Default 0.8.
+	Alpha float64 `json:"alpha,omitempty"`
+	// FlowThreshold prunes intermediate nodes whose propagated flow resource
+	// falls below this floor when ScoringMode is "flow". Default 0.01.
+	FlowThreshold float64 `json:"flow_threshold,omitempty"`
+	// Order controls result ordering: "score_desc" (default) or
+	// "reliability_asc" (top-K selected by score, then ordered ascending so the
+	// strongest evidence lands at the prompt tail).
+	Order string `json:"order,omitempty"`
 	// UseEdgeWeights also multiplies in each edge's own stored weight.
 	UseEdgeWeights bool `json:"use_edge_weights,omitempty"`
 	// MaxPaths caps the returned paths, best first. Default 10.
@@ -172,6 +201,30 @@ func (g *GraphStore) SearchPaths(ctx context.Context, seeds []string, opts PathS
 	default:
 		return nil, fmt.Errorf("path search: direction must be both, out or in, got %q", opts.Direction)
 	}
+	scoringMode := strings.ToLower(strings.TrimSpace(opts.ScoringMode))
+	switch scoringMode {
+	case "", PathScoringDecay:
+		scoringMode = PathScoringDecay
+	case PathScoringFlow:
+	default:
+		return nil, fmt.Errorf("path search: scoring_mode must be decay or flow, got %q", opts.ScoringMode)
+	}
+	flowAlpha := opts.Alpha
+	if flowAlpha <= 0 || flowAlpha > 1 {
+		flowAlpha = defaultPathFlowAlpha
+	}
+	flowThreshold := opts.FlowThreshold
+	if flowThreshold <= 0 {
+		flowThreshold = defaultPathFlowThreshold
+	}
+	order := strings.ToLower(strings.TrimSpace(opts.Order))
+	switch order {
+	case "", PathOrderScoreDesc:
+		order = PathOrderScoreDesc
+	case PathOrderReliabilityAsc:
+	default:
+		return nil, fmt.Errorf("path search: order must be score_desc or reliability_asc, got %q", opts.Order)
+	}
 
 	seedIndex := make(map[string]int, len(seeds))
 	for i, s := range seeds {
@@ -191,16 +244,29 @@ func (g *GraphStore) SearchPaths(ctx context.Context, seeds []string, opts PathS
 		}
 	}
 
+	var (
+		flowResource map[string]float64
+		flowEdge     map[string]float64
+	)
+	if scoringMode == PathScoringFlow {
+		var err error
+		flowResource, flowEdge, err = computePathFlowResources(ctx, seeds, opts, adj, flowAlpha, flowThreshold)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	type partial struct {
-		nodes []string
-		edges []*GraphEdge
-		score float64
+		nodes      []string
+		edges      []*GraphEdge
+		score      float64
+		weightProd float64
 	}
 	var found []partial
 	result := &PathSearchResult{}
 
 	for _, start := range seeds {
-		queue := []partial{{nodes: []string{start}, score: 1}}
+		queue := []partial{{nodes: []string{start}, score: 1, weightProd: 1}}
 		for len(queue) > 0 {
 			cur := queue[0]
 			queue = queue[1:]
@@ -209,6 +275,9 @@ func (g *GraphStore) SearchPaths(ctx context.Context, seeds []string, opts PathS
 				continue
 			}
 			tail := cur.nodes[len(cur.nodes)-1]
+			if scoringMode == PathScoringFlow && len(cur.edges) > 0 && flowResource[tail] < flowThreshold {
+				continue
+			}
 			edges, err := adj.edges(ctx, tail)
 			if err != nil {
 				return nil, err
@@ -236,16 +305,26 @@ func (g *GraphStore) SearchPaths(ctx context.Context, seeds []string, opts PathS
 				if next == tail || containsString(cur.nodes, next) {
 					continue
 				}
-				score := cur.score * weight
-				if len(cur.edges) > 0 {
-					score *= opts.Decay
+				if scoringMode == PathScoringFlow {
+					if _, isSeed := seedIndex[next]; !isSeed && flowResource[next] < flowThreshold {
+						continue
+					}
 				}
+				edgeFactor := weight
 				if opts.UseEdgeWeights && edge.Weight > 0 {
-					score *= edge.Weight
+					edgeFactor *= edge.Weight
+				}
+				weightProd := cur.weightProd * edgeFactor
+				score := cur.score * edgeFactor
+				if len(cur.edges) > 0 && scoringMode != PathScoringFlow {
+					score *= opts.Decay
 				}
 				nodes := append(append(make([]string, 0, len(cur.nodes)+1), cur.nodes...), next)
 				pathEdges := append(append(make([]*GraphEdge, 0, len(cur.edges)+1), cur.edges...), edge)
-				p := partial{nodes: nodes, edges: pathEdges, score: score}
+				p := partial{nodes: nodes, edges: pathEdges, score: score, weightProd: weightProd}
+				if scoringMode == PathScoringFlow {
+					p.score = scoreFlowPath(nodes, flowResource, flowEdge, weightProd)
+				}
 
 				if idx, isSeed := seedIndex[next]; isSeed {
 					// Another seed: record once per unordered pair when the
@@ -326,8 +405,129 @@ func (g *GraphStore) SearchPaths(ctx context.Context, seeds []string, opts PathS
 	if len(paths) > opts.MaxPaths {
 		paths = paths[:opts.MaxPaths]
 	}
+	if order == PathOrderReliabilityAsc && len(paths) > 1 {
+		for i, j := 0, len(paths)-1; i < j; i, j = i+1, j-1 {
+			paths[i], paths[j] = paths[j], paths[i]
+		}
+	}
 	result.Paths = paths
 	return result, nil
+}
+
+// computePathFlowResources runs degree-normalized resource flow propagation
+// from the seed set up to MaxDepth hops, recording both node resources and
+// directed per-edge flow shares while preventing backtracking bounce loops.
+func computePathFlowResources(ctx context.Context, seeds []string, opts PathSearchOptions, adj *adjacencyCache, alpha, threshold float64) (map[string]float64, map[string]float64, error) {
+	resources := make(map[string]float64, len(seeds)*4)
+	edgeFlow := make(map[string]float64, len(seeds)*8)
+	frontier := make(map[string]float64, len(seeds))
+	visited := make(map[string]bool, len(seeds)*4)
+	for _, s := range seeds {
+		resources[s] = 1.0
+		frontier[s] = 1.0
+		visited[s] = true
+	}
+	expansions := 0
+	for hop := 1; hop <= opts.MaxDepth && len(frontier) > 0; hop++ {
+		nextFrontier := make(map[string]float64)
+		for u, flow := range frontier {
+			if flow < threshold {
+				continue
+			}
+			edges, err := adj.edges(ctx, u)
+			if err != nil {
+				return nil, nil, err
+			}
+			type nbr struct {
+				id     string
+				weight float64
+			}
+			admissible := make([]nbr, 0, len(edges))
+			var totalWeight float64
+			for _, edge := range edges {
+				if expansions >= opts.MaxExpansions {
+					break
+				}
+				expansions++
+				if !opts.IncludeBookkeeping && isBookkeepingEdge(edge.EdgeType) {
+					continue
+				}
+				if len(opts.EdgeTypes) > 0 && !contains(opts.EdgeTypes, edge.EdgeType) {
+					continue
+				}
+				w, ok := opts.Relations.Allow(edge.EdgeType, hop)
+				if !ok {
+					continue
+				}
+				v := edge.ToNodeID
+				if v == u {
+					v = edge.FromNodeID
+				}
+				if v == u {
+					continue
+				}
+				if opts.UseEdgeWeights && edge.Weight > 0 {
+					w *= edge.Weight
+				}
+				if w <= 0 {
+					w = 1.0
+				}
+				admissible = append(admissible, nbr{id: v, weight: w})
+				totalWeight += w
+			}
+			if len(admissible) == 0 || totalWeight <= 0 {
+				continue
+			}
+			for _, nb := range admissible {
+				share := alpha * flow * (nb.weight / totalWeight)
+				if share <= 0 {
+					continue
+				}
+				key := u + "->" + nb.id
+				if share > edgeFlow[key] {
+					edgeFlow[key] = share
+				}
+				if !visited[nb.id] {
+					nextFrontier[nb.id] += share
+				}
+			}
+		}
+		frontier = make(map[string]float64, len(nextFrontier))
+		for v, add := range nextFrontier {
+			visited[v] = true
+			resources[v] += add
+			if add >= threshold {
+				frontier[v] = add
+			}
+		}
+	}
+	return resources, edgeFlow, nil
+}
+
+// scoreFlowPath computes path reliability as the average propagated directed
+// edge flow along the path, so paths passing through high-degree hubs receive
+// proportionally lower scores than specific low-degree paths.
+func scoreFlowPath(nodes []string, resources map[string]float64, edgeFlow map[string]float64, weightProduct float64) float64 {
+	if len(nodes) <= 1 {
+		return 0
+	}
+	var sum float64
+	for i := 0; i < len(nodes)-1; i++ {
+		u, v := nodes[i], nodes[i+1]
+		f := edgeFlow[u+"->"+v]
+		if f == 0 {
+			f = edgeFlow[v+"->"+u]
+		}
+		if f == 0 {
+			f = resources[v]
+		}
+		sum += f
+	}
+	meanFlow := sum / float64(len(nodes)-1)
+	if weightProduct <= 0 {
+		weightProduct = 1
+	}
+	return meanFlow * weightProduct
 }
 
 // ScoredNeighbor is a node reached by WeightedNeighbors.

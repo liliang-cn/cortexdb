@@ -162,9 +162,17 @@ type PPRRetrievalOptions struct {
 // sibling passage of the same document is genuinely a little relevant.
 func DefaultPPREdgeTypeWeights() map[string]float64 {
 	return map[string]float64{
-		"has_chunk": 0.25,
-		"next":      0.25,
-		"co_occurs": 0.5,
+		"has_chunk":   0.25,
+		"next":        0.25,
+		"co_occurs":   0.5,
+		"caused_by":   1.5,
+		"preceded_by": 1.5,
+		"supersedes":  1.5,
+		"based_on":    1.5,
+		"depends_on":  1.5,
+		"triggers":    1.5,
+		"fixes":       1.5,
+		"mitigates":   1.5,
 	}
 }
 

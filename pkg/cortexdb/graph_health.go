@@ -103,6 +103,38 @@ type GraphHealthReport struct {
 	// memories still lack a vector. Raises the "embedder" alert while it is
 	// failing or owes vectors: semantic recall cannot see those memories.
 	Embedder EmbedderStatus `json:"embedder"`
+	// OntologyCoverage measures how many declared object and link types in the
+	// active ontology are actually populated in the live graph.
+	OntologyCoverage *OntologyCoverageHealth `json:"ontology_coverage,omitempty"`
+	// Freshness summarizes live node age distribution (median and max age in hours).
+	Freshness *FreshnessHealth `json:"freshness,omitempty"`
+	// RecallLatency summarizes recall_log latency percentiles (p50, p95, p99 ms).
+	RecallLatency *RecallLatencyHealth `json:"recall_latency,omitempty"`
+}
+
+// OntologyCoverageHealth reports active ontology population metrics.
+type OntologyCoverageHealth struct {
+	SchemaID             string  `json:"schema_id"`
+	DeclaredObjectTypes  int     `json:"declared_object_types"`
+	PopulatedObjectTypes int     `json:"populated_object_types"`
+	DeclaredLinkTypes    int     `json:"declared_link_types"`
+	PopulatedLinkTypes   int     `json:"populated_link_types"`
+	CoverageRatio        float64 `json:"coverage_ratio"`
+}
+
+// FreshnessHealth reports node age distribution across the live graph.
+type FreshnessHealth struct {
+	LiveNodes      int     `json:"live_nodes"`
+	MedianAgeHours float64 `json:"median_age_hours"`
+	MaxAgeHours    float64 `json:"max_age_hours"`
+}
+
+// RecallLatencyHealth reports recall latency percentiles from recall_log.
+type RecallLatencyHealth struct {
+	SampleCount int   `json:"sample_count"`
+	P50MS       int64 `json:"p50_ms"`
+	P95MS       int64 `json:"p95_ms"`
+	P99MS       int64 `json:"p99_ms"`
 }
 
 // DayCount is one day's count, day as YYYY-MM-DD in UTC.
@@ -252,6 +284,9 @@ func (db *DB) GraphHealth(ctx context.Context, opts GraphHealthOptions) (*GraphH
 	if report.Embedder, err = db.EmbedderStatus(ctx); err != nil {
 		return nil, fmt.Errorf("cortexdb: graph health: embedder: %w", err)
 	}
+	report.OntologyCoverage = db.healthOntologyCoverage(ctx)
+	report.Freshness = db.healthFreshness(ctx, opts.Now)
+	report.RecallLatency = db.healthRecallLatency(ctx)
 	embedderAlert := report.Embedder.Configured && (!report.Embedder.Healthy || report.Embedder.MemoriesWithoutVector > 0)
 	for name, fired := range map[string]bool{
 		"growth": report.Growth.Alert, "degree": report.Degree.Alert,
@@ -268,6 +303,121 @@ func (db *DB) GraphHealth(ctx context.Context, opts GraphHealthOptions) (*GraphH
 }
 
 func dayKey(t time.Time) string { return t.UTC().Format("2006-01-02") }
+
+func (db *DB) healthOntologyCoverage(ctx context.Context) *OntologyCoverageHealth {
+	schemas, err := db.ListOntologySchemas(ctx, OntologyListRequest{ActiveOnly: true})
+	if err != nil || schemas == nil || len(schemas.Schemas) == 0 {
+		return nil
+	}
+	active := schemas.Schemas[0]
+	nodeCounts, err1 := db.Graph().NodeTypeCounts(ctx)
+	edgeCounts, err2 := db.Graph().EdgeTypeCounts(ctx)
+	if err1 != nil || err2 != nil {
+		return nil
+	}
+	nodePop := map[string]bool{}
+	for typ, count := range nodeCounts {
+		if count > 0 {
+			nodePop[strings.ToLower(typ)] = true
+		}
+	}
+	edgePop := map[string]bool{}
+	for typ, count := range edgeCounts {
+		if count > 0 {
+			edgePop[strings.ToLower(typ)] = true
+		}
+	}
+	popObj, popLink := 0, 0
+	for _, ot := range active.ObjectTypes {
+		if nodePop[strings.ToLower(ot.APIName)] {
+			popObj++
+		}
+	}
+	for _, lt := range active.LinkTypes {
+		if edgePop[strings.ToLower(lt.APIName)] {
+			popLink++
+		}
+	}
+	totalDecl := len(active.ObjectTypes) + len(active.LinkTypes)
+	ratio := 1.0
+	if totalDecl > 0 {
+		ratio = roundMetric4(float64(popObj+popLink) / float64(totalDecl))
+	}
+	return &OntologyCoverageHealth{
+		SchemaID:             active.SchemaID,
+		DeclaredObjectTypes:  len(active.ObjectTypes),
+		PopulatedObjectTypes: popObj,
+		DeclaredLinkTypes:    len(active.LinkTypes),
+		PopulatedLinkTypes:   popLink,
+		CoverageRatio:        ratio,
+	}
+}
+
+func (db *DB) healthFreshness(ctx context.Context, now time.Time) *FreshnessHealth {
+	rows, err := db.query(ctx, `SELECT `+db.healthTime("created_at")+` FROM graph_nodes`)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = rows.Close() }()
+	var ages []float64
+	for rows.Next() {
+		var ts string
+		if err := rows.Scan(&ts); err != nil || strings.TrimSpace(ts) == "" {
+			continue
+		}
+		if t, ok := parseHealthTimestamp(ts); ok {
+			h := now.Sub(t).Hours()
+			if h < 0 {
+				h = 0
+			}
+			ages = append(ages, h)
+		}
+	}
+	if len(ages) == 0 {
+		return &FreshnessHealth{}
+	}
+	sort.Float64s(ages)
+	return &FreshnessHealth{
+		LiveNodes:      len(ages),
+		MedianAgeHours: roundMetric4(ages[len(ages)/2]),
+		MaxAgeHours:    roundMetric4(ages[len(ages)-1]),
+	}
+}
+
+func parseHealthTimestamp(s string) (time.Time, bool) {
+	s = strings.TrimSpace(s)
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02 15:04:05.999999999-07:00", "2006-01-02 15:04:05"} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.UTC(), true
+		}
+	}
+	return time.Time{}, false
+}
+
+func (db *DB) healthRecallLatency(ctx context.Context) *RecallLatencyHealth {
+	rows, err := db.query(ctx, `SELECT latency_ms FROM recall_log WHERE latency_ms > 0 ORDER BY id DESC LIMIT 1000`)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = rows.Close() }()
+	var lats []int64
+	for rows.Next() {
+		var l int64
+		if err := rows.Scan(&l); err == nil && l > 0 {
+			lats = append(lats, l)
+		}
+	}
+	if len(lats) == 0 {
+		return nil
+	}
+	sort.Slice(lats, func(i, j int) bool { return lats[i] < lats[j] })
+	return &RecallLatencyHealth{
+		SampleCount: len(lats),
+		P50MS:       percentileInt64(lats, 0.50),
+		P95MS:       percentileInt64(lats, 0.95),
+		P99MS:       percentileInt64(lats, 0.99),
+	}
+}
 
 // spikeOf finds the peak day and whether it is a spike against the median of
 // the other active days.

@@ -139,6 +139,12 @@ type OntologyLinkType struct {
 	Status      OntologyStatus   `json:"status,omitempty"`
 	A           OntologyLinkSide `json:"a"`
 	B           OntologyLinkSide `json:"b"`
+	// TraversalRole guides generic graph traversal tools: "contextualizing"
+	// (default semantic context), "navigational" (auxiliary jump), or
+	// "structural" (bookkeeping/hierarchy).
+	TraversalRole string `json:"traversal_role,omitempty"`
+	// TraversalWeight optionally scales this link type in ontology-guided walks.
+	TraversalWeight float64 `json:"traversal_weight,omitempty"`
 }
 
 // OntologyInterfaceType is an abstract shape that object types implement,

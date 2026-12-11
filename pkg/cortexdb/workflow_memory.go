@@ -32,10 +32,12 @@ var workflowMemoryReads = map[string]string{
 	"shacl":         "knowledge_graph_shacl_validate",
 	"history":       "graph_history",
 	"conflicts":     "memory_conflicts_scan",
+	"paths":         "search_paths",
 	"capabilities":  "capability_discover",
 	"plan_chain":    "capability_plan_chain",
 	"composites":    "capability_suggest_composites",
 	"skills":        "skill_discover",
+	"experiences":   "experience_recall",
 }
 
 // workflowMemoryWrites maps a write op to the tool it runs.

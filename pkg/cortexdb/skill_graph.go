@@ -90,18 +90,26 @@ type SkillRecord struct {
 	CompositeQuality float64      `json:"composite_quality"`
 	Source           string       `json:"source,omitempty"`
 	Version          string       `json:"version,omitempty"`
+	Revision         int          `json:"revision,omitempty"`
+	ContentHash      string       `json:"content_hash,omitempty"`
+	ExecutionCount   int          `json:"execution_count,omitempty"`
+	SuccessRate      float64      `json:"success_rate,omitempty"`
+	RecentFailures   []string     `json:"recent_failures,omitempty"`
 	Relevance        float64      `json:"relevance,omitempty"`
 	Score            float64      `json:"score,omitempty"`
 	UpdatedAt        string       `json:"updated_at,omitempty"`
 }
 
 // SkillDiscoverRequest retrieves skills gated by quality and ranked by
-// relevance * composite_quality with L1/L2 progressive disclosure.
+// relevance * composite_quality (or empirical success rate when rank_by="performance")
+// with L1/L2 progressive disclosure.
 type SkillDiscoverRequest struct {
 	Query               string   `json:"query,omitempty"`
 	Tags                []string `json:"tags,omitempty"`
 	Source              string   `json:"source,omitempty"`
 	Tool                string   `json:"tool,omitempty"`
+	TaskPattern         string   `json:"task_pattern,omitempty"`
+	RankBy              string   `json:"rank_by,omitempty"` // "quality" (default) | "performance"
 	MinQuality          *float64 `json:"min_quality,omitempty"`
 	TopK                int      `json:"top_k,omitempty"`
 	IncludeInstructions bool     `json:"include_instructions,omitempty"`
@@ -307,7 +315,11 @@ func (db *DB) DiscoverSkills(ctx context.Context, req SkillDiscoverRequest) (*Sk
 			continue
 		}
 		rec.Relevance = math.Round(rel*10000) / 10000
-		rec.Score = math.Round((rel*rec.CompositeQuality)*10000) / 10000
+		weight := rec.CompositeQuality
+		if strings.EqualFold(strings.TrimSpace(req.RankBy), SkillRankByPerformance) {
+			weight = skillEmpiricalScore(n.Properties, req.TaskPattern, rec.CompositeQuality)
+		}
+		rec.Score = math.Round((rel*weight)*10000) / 10000
 		candidates = append(candidates, rec)
 	}
 
@@ -371,6 +383,17 @@ func skillRecordFromNode(n *graph.GraphNode, includeInstructions bool) SkillReco
 	if v, ok := props["updated_at"].(string); ok {
 		rec.UpdatedAt = v
 	}
+	rec.Revision = propInt(props, "revision")
+	if rec.Revision == 0 {
+		rec.Revision = 1
+	}
+	rec.ContentHash = propString(props, "content_hash")
+	if rec.ContentHash == "" {
+		rec.ContentHash = skillContentHash(rec.Description, propString(props, "instructions"))
+	}
+	rec.ExecutionCount = propInt(props, "execution_count")
+	rec.SuccessRate = propFloat(props, "success_rate")
+	rec.RecentFailures = propStringSlice(props, "recent_failures")
 	rec.CompositeQuality = rec.Quality.Composite()
 	return rec
 }

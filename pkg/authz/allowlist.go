@@ -296,7 +296,7 @@ var confinedTools = map[string]toolRule{
 	"search_chunks_by_entities": {stores: storeKnowledge | storeMemory, facade: true,
 		args: []string{"entity_names", "top_k", "max_hops"}},
 	"search_paths": {stores: storeKnowledge | storeMemory, facade: true,
-		args: []string{"entity_names", "node_ids", "max_depth", "direction", "edge_types", "relation_policies.*", "decay", "use_edge_weights", "max_paths", "max_expansions", "include_bookkeeping", "with_text"}},
+		args: []string{"entity_names", "node_ids", "max_depth", "direction", "edge_types", "relation_policies.*", "decay", "scoring_mode", "alpha", "flow_threshold", "order", "use_edge_weights", "max_paths", "max_expansions", "include_bookkeeping", "with_text"}},
 	"knowledge_memory_expand_entity_context": {stores: storeKnowledge | storeMemory, facade: true,
 		args: []string{"entity_ids", "entity_names", "max_hops", "edge_types", "node_types", "limit", "top_k_chunks", "max_context_chunks", "max_context_chars", "max_profile_chars", "per_document_limit", "chunk_window", "retrieval_mode", "disable_graph", "graph_light", "max_entities_per_chunk"}},
 	"expand_graph": {stores: storeKnowledge | storeMemory, facade: true,

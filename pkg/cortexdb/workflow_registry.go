@@ -244,8 +244,11 @@ func normalizeWorkflowPolicy(p WorkflowPolicy) (WorkflowPolicy, error) {
 	if p.Order != "topological" && p.Order != "priority" {
 		return p, fmt.Errorf("order %q: want topological or priority", p.Order)
 	}
-	if p.MaxConcurrency < 0 || p.MaxAttempts < 0 || p.BackoffMS < 0 || p.LeaseMS < 0 || p.MaxRework < 0 {
+	if p.MaxConcurrency < 0 || p.MaxAttempts < 0 || p.BackoffMS < 0 || p.LeaseMS < 0 || p.MaxRework < 0 || p.DeadlineMS < 0 {
 		return p, fmt.Errorf("a count or a duration is negative")
+	}
+	if p.OnReworkExhausted != "" && p.OnReworkExhausted != WorkflowFailInstance && p.OnReworkExhausted != WorkflowContinuePartial {
+		return p, fmt.Errorf("on_rework_exhausted %q: want fail_instance or continue_partial", p.OnReworkExhausted)
 	}
 	for kind, n := range p.KindConcurrency {
 		if !isWorkflowKind(kind) || n < 0 {

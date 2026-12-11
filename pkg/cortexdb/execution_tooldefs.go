@@ -27,9 +27,11 @@ type ExecutionStepRecordRequest struct {
 	Output     string   `json:"output,omitempty"`
 	Error      string   `json:"error,omitempty"`
 	Confidence *float64 `json:"confidence,omitempty"`
-	LatencyMS  int64    `json:"latency_ms,omitempty"`
-	Tokens     int64    `json:"tokens,omitempty"`
-	CostUSD    float64  `json:"cost_usd,omitempty"`
+	LatencyMS   int64   `json:"latency_ms,omitempty"`
+	Tokens      int64   `json:"tokens,omitempty"`
+	CostUSD     float64 `json:"cost_usd,omitempty"`
+	ModelID     string  `json:"model_id,omitempty"`
+	Escalations int     `json:"escalations,omitempty"`
 }
 
 // ExecutionStepEndRequest is execution_step_end.
@@ -106,9 +108,11 @@ func toolStepEndProperties() map[string]any {
 		"error":      toolStringSchema("Why a failed step failed."),
 		"confidence": toolNumberSchema("The step's own confidence in its output, 0..1."),
 		"latency_ms": toolIntegerSchema("How long it took. Omit to measure from the begin call."),
-		"tokens":     toolIntegerSchema("Tokens the step used."),
-		"cost_usd":   toolNumberSchema("What the step cost."),
-		"attributes": toolAttributesSchema(),
+		"tokens":      toolIntegerSchema("Tokens the step used."),
+		"cost_usd":    toolNumberSchema("What the step cost."),
+		"model_id":    toolStringSchema("Model identifier that produced the step."),
+		"escalations": toolIntegerSchema("Number of cascade escalations performed during the step."),
+		"attributes":  toolAttributesSchema(),
 	}
 }
 
@@ -206,6 +210,18 @@ func executionToolDefinitions() []ToolDefinition {
 				"as_of":  toolStringSchema("The instant, RFC 3339 (fractional seconds allowed)."),
 			}),
 		},
+		{
+			Name:        "execution_cost_stats",
+			Description: "Compute model-routing cost-performance analytics across execution graph steps: total cost, cost per successful completion, success rate, cascade escalation rate, and p50/p95 latency grouped by (name, kind, model_id).",
+			InputSchema: toolObjectSchema(nil, map[string]any{
+				"agent":    toolStringSchema("Optional agent name filter."),
+				"kind":     toolStringSchema("Optional step kind filter (e.g. LLMCall, ToolCall)."),
+				"model_id": toolStringSchema("Optional model_id filter."),
+				"since":    toolStringSchema("Optional RFC 3339 lower bound on step start time."),
+				"until":    toolStringSchema("Optional RFC 3339 upper bound on step start time."),
+				"limit":    toolIntegerSchema("Maximum runs to inspect (default 200, max 2000)."),
+			}),
+		},
 	}
 }
 
@@ -214,6 +230,7 @@ func (db *DB) RecordStepTool(ctx context.Context, req ExecutionStepRecordRequest
 	return db.RecordStep(ctx, req.StepStart, StepEnd{
 		Status: req.Status, Output: req.Output, Error: req.Error, Confidence: req.Confidence,
 		LatencyMS: req.LatencyMS, Tokens: req.Tokens, CostUSD: req.CostUSD,
+		ModelID: req.ModelID, Escalations: req.Escalations,
 	})
 }
 
@@ -293,6 +310,13 @@ func addExecutionMCPTools(server *mcp.Server, definitions map[string]ToolDefinit
 	addGraphRAGMCPTool(server, definitions["execution_run_replay"], func(ctx context.Context, req ExecutionReplayRequest) (RunReplay, error) {
 		return db.ReplayRunTool(ctx, req)
 	})
+	addGraphRAGMCPTool(server, definitions["execution_cost_stats"], func(ctx context.Context, req ExecutionCostStatsRequest) (ExecutionCostStatsResponse, error) {
+		resp, err := db.ExecutionCostStats(ctx, req)
+		if err != nil || resp == nil {
+			return ExecutionCostStatsResponse{}, err
+		}
+		return *resp, nil
+	})
 }
 
 // callExecutionTool dispatches the nine from JSON.
@@ -369,6 +393,13 @@ func (t *GraphRAGToolbox) callExecutionTool(ctx context.Context, name string, in
 			return nil, true, err
 		}
 		resp, err := t.db.ReplayRunTool(ctx, req)
+		return resp, true, err
+	case "execution_cost_stats":
+		var req ExecutionCostStatsRequest
+		if err := decode(&req); err != nil {
+			return nil, true, err
+		}
+		resp, err := t.db.ExecutionCostStats(ctx, req)
 		return resp, true, err
 	}
 	return nil, false, nil

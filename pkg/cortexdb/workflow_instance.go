@@ -138,7 +138,14 @@ func (db *DB) ClaimWorkflowNodes(ctx context.Context, req WorkflowClaimRequest) 
 			c := WorkflowClaim{InstanceID: s.inst.id, NodeID: n.spec.ID, Kind: n.spec.Kind, Name: n.spec.Name,
 				Attempt: n.attempts, Lease: token, LeaseUntil: msTime(n.leaseUntil), Input: n.input, OutputSchema: n.spec.OutputSchema,
 				Validates: n.spec.Validates, Rework: n.rework,
-				Replan: n.spec.Kind == WorkflowReasoning && s.inst.policy.Mode == WorkflowReplanning}
+				Replan:       n.spec.Kind == WorkflowReasoning && s.inst.policy.Mode == WorkflowReplanning,
+				Thinking:     n.spec.Thinking,
+				Model:        n.spec.Model,
+				ModelTier:    n.spec.ModelTier,
+				Cascade:      n.spec.Cascade,
+				MaxToolTurns: n.spec.MaxToolTurns,
+				BudgetMS:     n.spec.BudgetMS,
+				DeadlineMS:   s.inst.policy.DeadlineMS}
 			for b := range n.spec.Branches {
 				c.Branches = append(c.Branches, b)
 			}
@@ -387,6 +394,15 @@ func addReportData(data map[string]any, req WorkflowReportRequest) {
 	}
 	if req.Confidence != nil {
 		data["confidence"] = *req.Confidence
+	}
+	if req.ModelID != "" {
+		data["model_id"] = req.ModelID
+	}
+	if req.Escalations > 0 {
+		data["escalations"] = req.Escalations
+	}
+	if req.Governance != nil {
+		data["governance"] = req.Governance
 	}
 }
 

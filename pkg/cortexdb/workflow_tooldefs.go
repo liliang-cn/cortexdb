@@ -67,8 +67,8 @@ func toolWorkflowMemoryOpSchema(read bool) map[string]any {
 	what := "A write, applied when the node reports: memory (memory_save), knowledge (knowledge_save), entities (upsert_entities), relations (upsert_relations). Strings may hold {{input.<path>}} and {{output.<path>}}."
 	props := map[string]any{"args": toolMapSchema("The arguments of the CortexDB tool the op maps to.")}
 	if read {
-		ops = []string{"recall", "expand", "cypher", "find", "verify_claims", "check_sources", "shacl", "history", "conflicts", "capabilities", "plan_chain", "composites", "skills"}
-		what = "A read, resolved when the node is claimed: recall (knowledge_memory_recall), expand (expand_graph), cypher (graph_cypher_query), find (find_nodes), verify_claims, check_sources, shacl, history, conflicts, capabilities (capability_discover), plan_chain (capability_plan_chain), composites (capability_suggest_composites), or skills (skill_discover). Strings may hold {{input.<path>}}."
+		ops = []string{"recall", "expand", "cypher", "find", "verify_claims", "check_sources", "shacl", "history", "conflicts", "paths", "capabilities", "plan_chain", "composites", "skills", "experiences"}
+		what = "A read, resolved when the node is claimed: recall (knowledge_memory_recall), expand (expand_graph), cypher (graph_cypher_query), find (find_nodes), verify_claims, check_sources, shacl, history, conflicts, paths (search_paths), capabilities (capability_discover), plan_chain (capability_plan_chain), composites (capability_suggest_composites), skills (skill_discover), or experiences (experience_recall). Strings may hold {{input.<path>}}."
 		props["as"] = toolStringSchema("The input property the result is placed under. Required.")
 	}
 	props["op"] = toolEnumSchema("The operation.", ops...)
@@ -103,8 +103,22 @@ func toolWorkflowNodeSchema() map[string]any {
 				"max_uncited":  toolIntegerSchema("check_sources only: maximum unsupported sentences allowed before failing (default 0)."),
 			}),
 		},
-		"auto_validate": toolBooleanSchema("On a validation with checks: evaluate checks and auto-report the validation verdict during workflow_claim with no LLM call."),
-		"priority":      toolIntegerSchema("Orders ready nodes under the priority order, highest first."),
+		"auto_validate":  toolBooleanSchema("On a validation with checks: evaluate checks and auto-report the validation verdict during workflow_claim with no LLM call."),
+		"priority":       toolIntegerSchema("Orders ready nodes under the priority order, highest first."),
+		"thinking":       toolBooleanSchema("Optional per-node interleaved thinking override (true/false)."),
+		"model":          toolStringSchema("Optional specialist model ID pinned to this node."),
+		"model_tier":     toolStringSchema("Optional logical model tier hint (e.g. fast, mid, strong)."),
+		"max_tool_turns": toolIntegerSchema("Optional bounded interleaved reasoning + tool-calling turns for a reasoning node with declared tools."),
+		"budget_ms":      toolIntegerSchema("Optional per-node latency budget in milliseconds."),
+		"cascade": map[string]any{
+			"type":        "array",
+			"description": "Optional ordered threshold-based model escalation ladder (fast -> mid -> strong).",
+			"items": toolObjectSchema(nil, map[string]any{
+				"model":          toolStringSchema("Model ID for this cascade rung."),
+				"tier":           toolStringSchema("Logical tier name for this rung."),
+				"min_confidence": toolNumberSchema("Minimum confidence in [0,1] required to accept this rung without escalating."),
+			}),
+		},
 	})
 }
 
@@ -125,9 +139,11 @@ func workflowToolDefinitions() []ToolDefinition {
 		"branch":     toolStringSchema("A decision's choice: one of the branches the claim listed."),
 		"passed":     toolBooleanSchema("A validation's verdict."),
 		"reason":     toolStringSchema("Why a validation did not pass; the node the work goes back to is told."),
-		"tokens":     toolIntegerSchema("Tokens the attempt used."),
-		"cost_usd":   toolNumberSchema("What the attempt cost."),
-		"confidence": toolNumberSchema("The attempt's confidence in its output, 0..1."),
+		"tokens":      toolIntegerSchema("Tokens the attempt used."),
+		"cost_usd":    toolNumberSchema("What the attempt cost."),
+		"confidence":  toolNumberSchema("The attempt's confidence in its output, 0..1."),
+		"model_id":    toolStringSchema("Model identifier that produced this attempt."),
+		"escalations": toolIntegerSchema("Number of cascade escalations performed during this attempt."),
 		"patch": toolObjectSchema(nil, map[string]any{
 			"add":     map[string]any{"type": "array", "description": "New nodes.", "items": toolWorkflowNodeSchema()},
 			"replace": map[string]any{"type": "array", "description": "New definitions of nodes that have not started.", "items": toolWorkflowNodeSchema()},
@@ -166,6 +182,8 @@ func workflowToolDefinitions() []ToolDefinition {
 				"data_trust":        toolEnumSchema("Information flow control (IFC) trust label of outputs produced by this tool.", WorkflowDataTrusted, WorkflowDataUntrusted),
 				"inputs":            toolMapSchema("Optional parameter_name -> semantic DataType map (e.g. {\"location\": \"ISO_3166_1_alpha_2\"}). Merged with x-data-type annotations in input_schema."),
 				"outputs":           toolMapSchema("Optional output_field -> semantic DataType map (e.g. {\"short_name\": \"ISO_3166_1_alpha_2\"}). Merged with x-data-type annotations in output_schema."),
+				"pre_action_shapes": map[string]any{"type": "array", "description": "Optional SHACL triples validated against the knowledge graph before permitting this tool call."},
+				"post_write_shapes": map[string]any{"type": "array", "description": "Optional SHACL triples validated after a write tool executes."},
 				"requires_approval": toolBooleanSchema("Whether invoking this tool requires human or gate approval."),
 			}),
 		},
@@ -234,9 +252,303 @@ func workflowToolDefinitions() []ToolDefinition {
 				"tags":                 toolStringArraySchema("Optional tags that matched skills must contain."),
 				"source":               toolStringSchema("Optional origin filter (e.g. curated, vendor)."),
 				"tool":                 toolStringSchema("Optional tool name filter (skills that use this tool)."),
+				"task_pattern":         toolStringSchema("Optional task pattern key for performance-based skill routing."),
+				"rank_by":              toolEnumSchema("Ranking signal: quality (default, composite quality) or performance (empirical success rate on task_pattern).", SkillRankByQuality, SkillRankByPerformance),
 				"min_quality":          toolNumberSchema("Minimum weighted composite quality gate in [0, 1] (default 0.6)."),
 				"top_k":                toolIntegerSchema("Maximum skills to return (default 3, max 50)."),
 				"include_instructions": toolBooleanSchema("When false (default, L1), omit instructions to prevent prompt bloat; when true (L2), include full instructions."),
+			}),
+		},
+		{
+			Name:        "skill_observe",
+			Mutates:     true,
+			Description: "Record an execution outcome (success/failure) against a Skill node to update empirical overall and per-task-pattern success rates.",
+			InputSchema: toolObjectSchema([]string{"skill_name", "outcome"}, map[string]any{
+				"skill_name":   toolStringSchema("Name of the skill executed."),
+				"task_pattern": toolStringSchema("Optional task pattern category for empirical routing."),
+				"outcome":      toolEnumSchema("Execution outcome.", "success", "failure"),
+				"error":        toolStringSchema("Optional error message when outcome is failure."),
+				"execution_id": toolStringSchema("Optional execution run or workflow instance ID."),
+			}),
+		},
+		{
+			Name:        "skill_amend",
+			Mutates:     true,
+			Destructive: true,
+			Description: "Create a versioned, evidence-grounded amendment of an existing Skill node, archiving the prior revision with an AMENDED_FROM lineage edge for instant rollback.",
+			InputSchema: toolObjectSchema([]string{"skill_name"}, map[string]any{
+				"skill_name":     toolStringSchema("Name of the skill to amend."),
+				"description":    toolStringSchema("Updated L1 description (omit to keep current)."),
+				"instructions":   toolStringSchema("Updated L2 instructions (omit to keep current)."),
+				"tags":           toolStringArraySchema("Optional replacement tags."),
+				"required_tools": toolStringArraySchema("Optional replacement required tools."),
+				"reason":         toolStringSchema("Why the amendment is being applied."),
+				"evidence_ids":   toolStringArraySchema("Execution or diagnostic IDs justifying the amendment."),
+			}),
+		},
+		{
+			Name:        "skill_rollback",
+			Mutates:     true,
+			Idempotent:  true,
+			Destructive: true,
+			Description: "Roll back a Skill node to its prior archived SkillRevision snapshot (or a specified revision number).",
+			InputSchema: toolObjectSchema([]string{"skill_name"}, map[string]any{
+				"skill_name":      toolStringSchema("Name of the skill to roll back."),
+				"target_revision": toolIntegerSchema("Optional revision number to restore (defaults to previous revision)."),
+				"reason":          toolStringSchema("Optional reason for rolling back."),
+			}),
+		},
+		{
+			Name:        "eval_record",
+			Mutates:     true,
+			Description: "Persist a multi-layer DiagnosticReport node linked to an execution run or fault node and compute its deterministic recommended intervention.",
+			InputSchema: toolObjectSchema([]string{"overall_verdict"}, map[string]any{
+				"id":                       toolStringSchema("Optional report ID."),
+				"execution_id":             toolStringSchema("Execution run ID evaluated."),
+				"instance_id":              toolStringSchema("Workflow instance ID evaluated."),
+				"task_category":            toolStringSchema("Task category used for longitudinal forgetting metrics."),
+				"overall_verdict":          toolEnumSchema("PASS or FAILURE.", EvalVerdictPass, EvalVerdictFailure),
+				"layer0_passed":            toolBooleanSchema("Fast grounding gate verdict."),
+				"layer0_confidence":        toolNumberSchema("Fast grounding gate confidence in [0,1]."),
+				"context_sufficient":       toolBooleanSchema("Context evaluator sufficiency verdict."),
+				"context_confidence":       toolNumberSchema("Context evaluator confidence in [0,1]."),
+				"missing_information":      toolStringArraySchema("Missing facts identified by the context evaluator."),
+				"conflicting_statements":   toolStringArraySchema("Contradictions identified in context."),
+				"failure_type":             toolEnumSchema("Failure classification.", EvalFailureNone, EvalFailureContextual, EvalFailureKnowledge, EvalFailureReasoning, EvalFailureFormatViolation),
+				"fault_node_id":            toolStringSchema("Node or step ID localized as the fault origin."),
+				"knowledge_index":          toolNumberSchema("Factual accuracy index in [0,1]."),
+				"infogain_trace":           map[string]any{"type": "array", "items": map[string]any{"type": "number"}},
+				"low_infogain_steps":       map[string]any{"type": "array", "items": map[string]any{"type": "integer"}},
+				"tir_correctness":          toolNumberSchema("Code/graph verification correctness score in [0,1]."),
+				"tir_format_compliance":    toolNumberSchema("Format compliance score in [0,1]."),
+				"tir_tool_accuracy":        toolNumberSchema("Tool usage accuracy score in [0,1]."),
+				"diagnosis":                toolStringSchema("Concise diagnostic summary."),
+				"target_nodes":             toolStringArraySchema("Nodes targeted by the recommended intervention."),
+				"recommended_intervention": toolStringSchema("Optional explicit intervention override."),
+			}),
+		},
+		{
+			Name:        "eval_list",
+			Description: "List persisted DiagnosticReport nodes filtered by execution_id, instance_id, task_category, failure_type, or verdict.",
+			InputSchema: toolObjectSchema(nil, map[string]any{
+				"execution_id":  toolStringSchema("Filter by execution run ID."),
+				"instance_id":   toolStringSchema("Filter by workflow instance ID."),
+				"task_category": toolStringSchema("Filter by task category."),
+				"failure_type":  toolStringSchema("Filter by failure type."),
+				"verdict":       toolEnumSchema("Filter by verdict.", EvalVerdictPass, EvalVerdictFailure),
+				"limit":         toolIntegerSchema("Maximum reports to return (default 50)."),
+			}),
+		},
+		{
+			Name:        "experience_save",
+			Mutates:     true,
+			Idempotent:  true,
+			Destructive: true,
+			Description: "Persist an action-level operational experience node (autonomous or curated) for inference-time knowledge augmentation.",
+			InputSchema: toolObjectSchema([]string{"task_type", "lesson"}, map[string]any{
+				"id":              toolStringSchema("Optional experience ID."),
+				"task_type":       toolStringSchema("Category of task (e.g. deployment_diagnosis)."),
+				"action_taken":    toolStringSchema("Action or tool invocation performed."),
+				"context_summary": toolStringSchema("Relevant input/environment conditions."),
+				"outcome":         toolEnumSchema("Observed outcome.", "success", "failure"),
+				"lesson":          toolStringSchema("Actionable operational lesson extracted from the step."),
+				"source_node_id":  toolStringSchema("Source execution step node ID."),
+				"confidence":      toolNumberSchema("Confidence in [0,1] (default 0.75)."),
+				"provenance":      toolEnumSchema("autonomous (default) or curated.", ProvenanceAutonomous, ProvenanceCurated),
+			}),
+		},
+		{
+			Name:        "experience_recall",
+			Description: "Recall relevant action-level operational experiences ranked by similarity, confidence, and recency half-life decay.",
+			InputSchema: toolObjectSchema(nil, map[string]any{
+				"query":          toolStringSchema("Natural language task or error query."),
+				"task_type":      toolStringSchema("Optional task_type filter."),
+				"outcome":        toolEnumSchema("Optional outcome filter.", "success", "failure"),
+				"provenance":     toolEnumSchema("Optional provenance filter.", ProvenanceAutonomous, ProvenanceCurated),
+				"min_confidence": toolNumberSchema("Optional minimum confidence floor."),
+				"top_k":          toolIntegerSchema("Maximum experiences to return (default 5)."),
+				"half_life_days": toolNumberSchema("Recency decay half-life in days (default 90)."),
+			}),
+		},
+		{
+			Name:        "learning_promote",
+			Mutates:     true,
+			Idempotent:  true,
+			Destructive: true,
+			Description: "Promote an autonomous operational Experience node into curated Knowledge and link PROMOTED_TO provenance.",
+			InputSchema: toolObjectSchema([]string{"experience_id"}, map[string]any{
+				"experience_id": toolStringSchema("Experience node ID to promote."),
+				"knowledge_id":  toolStringSchema("Optional target curated knowledge ID."),
+				"title":         toolStringSchema("Optional curated knowledge title."),
+			}),
+		},
+		{
+			Name:        "learning_gc",
+			Mutates:     true,
+			Idempotent:  true,
+			Destructive: true,
+			Description: "Garbage-collect autonomous learning nodes that are promoted, contradicted by newer higher-confidence entries, or unaccessed past max_age_days, reporting the promotion rate.",
+			InputSchema: toolObjectSchema(nil, map[string]any{
+				"max_age_days": toolIntegerSchema("TTL in days for unaccessed autonomous learnings (default 30)."),
+				"dry_run":      toolBooleanSchema("When true, report candidates without deleting them."),
+			}),
+		},
+		{
+			Name:        "evolution_propose",
+			Mutates:     true,
+			Description: "Propose a candidate self-improvement (prompt, skill, schema, or tool) with a graduated risk tier and balanced performance/cost/latency utility score.",
+			InputSchema: toolObjectSchema([]string{"target_type", "target_id", "summary"}, map[string]any{
+				"id":              toolStringSchema("Optional candidate ID."),
+				"target_type":     toolEnumSchema("Adaptation target type.", "prompt", "skill", "schema", "tool"),
+				"target_id":       toolStringSchema("Target workflow node, skill, or tool ID."),
+				"summary":         toolStringSchema("Summary of the proposed change."),
+				"risk_tier":       toolEnumSchema("Graduated validation tier.", RiskTierCanary, RiskTierStaging, RiskTierAirlock),
+				"diagnostic_id":   toolStringSchema("Triggering DiagnosticReport ID."),
+				"performance":     toolNumberSchema("Observed performance score in [0,1]."),
+				"cost_usd":        toolNumberSchema("Observed cost in USD."),
+				"latency_ms":      toolNumberSchema("Observed latency in milliseconds."),
+				"cost_budget_usd": toolNumberSchema("Cost budget ceiling in USD."),
+				"time_budget_ms":  toolNumberSchema("Latency budget ceiling in milliseconds."),
+				"previous_state":  toolMapSchema("Snapshot of state before the change for rollback."),
+				"proposed_state":  toolMapSchema("Proposed new state."),
+			}),
+		},
+		{
+			Name:        "evolution_promote",
+			Mutates:     true,
+			Idempotent:  true,
+			Destructive: true,
+			Description: "Promote a proposed evolution candidate after verifying continual-learning forgetting circuit breakers (WF-k and CFR).",
+			InputSchema: toolObjectSchema([]string{"candidate_id"}, map[string]any{
+				"candidate_id": toolStringSchema("Evolution candidate ID to promote."),
+				"reason":       toolStringSchema("Promotion justification."),
+				"force":        toolBooleanSchema("Bypass forgetting circuit breaker check."),
+			}),
+		},
+		{
+			Name:        "evolution_rollback",
+			Mutates:     true,
+			Idempotent:  true,
+			Destructive: true,
+			Description: "Roll back an evolution candidate and record an immutable decision in the provenance ledger.",
+			InputSchema: toolObjectSchema([]string{"candidate_id"}, map[string]any{
+				"candidate_id": toolStringSchema("Evolution candidate ID to roll back."),
+				"reason":       toolStringSchema("Rollback reason."),
+			}),
+		},
+		{
+			Name:        "evolution_metrics",
+			Description: "Compute continual-learning anti-forgetting metrics (Windowed Forgetting WF-k, Catastrophic Forgetting Resilience CFR, Expanded Backward Transfer EBWT, Incremental Plasticity IP) and circuit-breaker status.",
+			InputSchema: toolObjectSchema(nil, map[string]any{
+				"window_k":       toolIntegerSchema("Number of recent task categories in the forgetting window (default 5)."),
+				"max_forgetting": toolNumberSchema("Windowed forgetting halt threshold (default 0.03)."),
+				"min_resilience": toolNumberSchema("Minimum catastrophic forgetting resilience threshold (default 0.90)."),
+			}),
+		},
+		{
+			Name:        "memory_tiering",
+			Mutates:     true,
+			Idempotent:  true,
+			Destructive: true,
+			Description: "Enforce a bounded core working memory tier by demoting lower-utility memories to archival storage and promoting frequently recalled archival memories back to core.",
+			InputSchema: toolObjectSchema(nil, map[string]any{
+				"core_limit":          toolIntegerSchema("Maximum number of memories kept in the core tier (default 20)."),
+				"promote_min_recalls": toolIntegerSchema("Minimum recall_count to promote an archival memory back to core (default 3)."),
+				"half_life_days":      toolNumberSchema("Recency decay half-life in days (default 30)."),
+				"dry_run":             toolBooleanSchema("Report planned tier transitions without mutating memories."),
+			}),
+		},
+		{
+			Name:        "memory_evolve_neighbors",
+			Mutates:     true,
+			Idempotent:  true,
+			Destructive: true,
+			Description: "Link a memory to related 1-hop neighbor memories via typed evolution edges (refines, contradicts, supports, related_memory) and flag contradicted neighbors for review.",
+			InputSchema: toolObjectSchema([]string{"memory_id"}, map[string]any{
+				"memory_id":     toolStringSchema("Source memory ID."),
+				"relation_type": toolEnumSchema("Evolution link type.", "refines", "contradicts", "supports", "related_memory"),
+				"top_k":         toolIntegerSchema("Maximum neighbor memories to link (default 5)."),
+				"min_score":     toolNumberSchema("Minimum token overlap threshold in [0,1] (default 0.2)."),
+			}),
+		},
+		{
+			Name:        "memory_idle_maintenance",
+			Mutates:     true,
+			Idempotent:  true,
+			Destructive: true,
+			Description: "Run off-hot-path idle maintenance: memory tiering, autonomous learning GC, episode-cluster pattern consolidation with DERIVED_FROM edges, and optional PageRank refresh.",
+			InputSchema: toolObjectSchema(nil, map[string]any{
+				"core_limit":            toolIntegerSchema("Core memory tier cap (default 20)."),
+				"learning_max_age_days": toolIntegerSchema("TTL in days for unaccessed autonomous learnings (default 30)."),
+				"min_cluster_size":      toolIntegerSchema("Minimum autonomous experiences per task_type to consolidate into a curated pattern (default 3)."),
+				"refresh_pagerank":      toolBooleanSchema("When true, proactively refresh cached graph PageRank scores."),
+				"dry_run":               toolBooleanSchema("Preview maintenance actions without mutating state."),
+			}),
+		},
+		{
+			Name:       "graph_link_subject_domain",
+			Mutates:    true,
+			Idempotent: true,
+			Description: "Non-destructively link extracted subject-layer nodes (_layer=subject) to curated domain-layer nodes (_layer=domain) via CORRESPONDS_TO edges scored by name similarity, type agreement, and shared neighbors.",
+			InputSchema: toolObjectSchema(nil, map[string]any{
+				"min_confidence": toolNumberSchema("Minimum match confidence in [0,1] (default 0.85)."),
+				"dry_run":        toolBooleanSchema("Compute candidate links and metrics without writing edges."),
+			}),
+		},
+		{
+			Name:        "execution_audit",
+			Description: "Query execution graph steps as a compliance artifact filtered by access_role, model_id, pii_accessed, human_review_required, retention_policy, and time range.",
+			InputSchema: toolObjectSchema(nil, map[string]any{
+				"access_role":           toolStringSchema("Filter by executing access role."),
+				"model_id":              toolStringSchema("Filter by model_id."),
+				"pii_accessed":          toolBooleanSchema("Filter by PII access flag."),
+				"human_review_required": toolBooleanSchema("Filter by human review requirement flag."),
+				"retention_policy":      toolStringSchema("Filter by retention policy tag."),
+				"since":                 toolStringSchema("RFC 3339 lower bound."),
+				"until":                 toolStringSchema("RFC 3339 upper bound."),
+				"limit":                 toolIntegerSchema("Maximum audit records to return (default 200)."),
+			}),
+		},
+		{
+			Name:        "privacy_pseudonymize",
+			Mutates:     true,
+			Idempotent:  true,
+			Destructive: true,
+			Description: "Store PII attributes in a separated identity_store table and return an opaque UUID safe for storage in the knowledge graph.",
+			InputSchema: toolObjectSchema([]string{"subject_key"}, map[string]any{
+				"subject_key": toolStringSchema("Unique subject key (e.g. email or customer ID)."),
+				"pii":         toolMapSchema("PII attributes stored outside the graph."),
+			}),
+		},
+		{
+			Name:        "privacy_erase_subject",
+			Mutates:     true,
+			Idempotent:  true,
+			Destructive: true,
+			Description: "Execute right-to-erasure for a subject in soft mode (O(1) identity_store mask preserving anonymous graph structure) or hard mode (scrubbing live graph, bitemporal history, messages, and recall_log).",
+			InputSchema: toolObjectSchema(nil, map[string]any{
+				"uuid":        toolStringSchema("Opaque pseudonym UUID returned by privacy_pseudonymize."),
+				"subject_key": toolStringSchema("Subject key to erase."),
+				"mode":        toolEnumSchema("soft (default) or hard.", "soft", "hard"),
+			}),
+		},
+		{
+			Name:        "graph_retention_apply",
+			Mutates:     true,
+			Idempotent:  true,
+			Destructive: true,
+			Description: "Apply differentiated per-node-type retention policies across live graph nodes while protecting high-degree anchor hubs.",
+			InputSchema: toolObjectSchema([]string{"rules"}, map[string]any{
+				"rules": map[string]any{
+					"type": "array",
+					"items": toolObjectSchema([]string{"node_type", "max_age_days"}, map[string]any{
+						"node_type":         toolStringSchema("Node type to govern."),
+						"max_age_days":      toolIntegerSchema("Maximum age in days before retract/purge."),
+						"exempt_min_degree": toolIntegerSchema("Optional minimum degree to protect high-degree anchor hubs."),
+						"action":            toolEnumSchema("retract (default) or purge.", "retract", "purge"),
+					}),
+				},
+				"dry_run": toolBooleanSchema("Preview affected nodes without modifying the graph."),
 			}),
 		},
 		{
@@ -278,8 +590,10 @@ func workflowToolDefinitions() []ToolDefinition {
 				"backoff_ms":         toolIntegerSchema("Wait before a failed node is ready again, doubled on each attempt."),
 				"lease_ms":           toolIntegerSchema("How long a claim holds a node (default 300000)."),
 				"on_failure":         toolEnumSchema("What a node that fails for good does.", WorkflowFailInstance, WorkflowSkipDownstream),
-				"on_validation_fail": toolEnumSchema("What a failed validation does.", WorkflowFailInstance, WorkflowRework),
-				"max_rework":         toolIntegerSchema("Times a validation may send the work back (default 2 under rework)."),
+				"on_validation_fail":  toolEnumSchema("What a failed validation does.", WorkflowFailInstance, WorkflowRework),
+				"max_rework":          toolIntegerSchema("Times a validation may send the work back (default 2 under rework)."),
+				"on_rework_exhausted": toolEnumSchema("What happens when max_rework is exhausted: fail_instance (default) or continue_partial.", WorkflowFailInstance, WorkflowContinuePartial),
+				"deadline_ms":         toolIntegerSchema("Optional workflow-wide SLA latency deadline in milliseconds."),
 			}),
 		},
 		{
@@ -356,6 +670,19 @@ func workflowToolDefinitions() []ToolDefinition {
 			InputSchema: toolObjectSchema([]string{"instance_id", "node_id", "lease", "tool"}, callStart),
 		},
 		{
+			Name:    "workflow_fork",
+			Mutates: true,
+			Description: "Create a new executable workflow instance forked from a checkpointed node boundary of an existing instance. " +
+				"Completed upstream nodes keep their outputs/branches/verdicts; from_node_id and its descendants reset to pending so execution resumes from that node.",
+			InputSchema: toolObjectSchema([]string{"source_instance_id", "from_node_id"}, map[string]any{
+				"source_instance_id": toolStringSchema("Existing workflow instance ID to fork from."),
+				"from_node_id":       toolStringSchema("Node ID boundary where re-execution resumes."),
+				"id":                 toolStringSchema("Optional ID for the forked instance."),
+				"input_overrides":    toolMapSchema("Optional instance input properties to override in the fork."),
+				"reason":             toolStringSchema("Optional replay reason attached as rework feedback on from_node_id."),
+			}),
+		},
+		{
 			Name:        "workflow_cancel",
 			Mutates:     true,
 			Destructive: true,
@@ -397,7 +724,21 @@ func workflowToolDefinitions() []ToolDefinition {
 }
 
 func (t *GraphRAGToolbox) callWorkflowTool(ctx context.Context, name string, input json.RawMessage) (any, bool, error) {
-	if !strings.HasPrefix(name, "workflow_") && !strings.HasPrefix(name, "capability_") && !strings.HasPrefix(name, "skill_") && !strings.HasPrefix(name, "dual_graph_") {
+	if !strings.HasPrefix(name, "workflow_") &&
+		!strings.HasPrefix(name, "capability_") &&
+		!strings.HasPrefix(name, "skill_") &&
+		!strings.HasPrefix(name, "eval_") &&
+		!strings.HasPrefix(name, "experience_") &&
+		!strings.HasPrefix(name, "learning_") &&
+		!strings.HasPrefix(name, "evolution_") &&
+		name != "memory_tiering" &&
+		name != "memory_evolve_neighbors" &&
+		name != "memory_idle_maintenance" &&
+		name != "graph_link_subject_domain" &&
+		name != "execution_audit" &&
+		!strings.HasPrefix(name, "privacy_") &&
+		name != "graph_retention_apply" &&
+		!strings.HasPrefix(name, "dual_graph_") {
 		return nil, false, nil
 	}
 	decode := func(v any) error {
@@ -456,6 +797,9 @@ func (t *GraphRAGToolbox) callWorkflowTool(ctx context.Context, name string, inp
 			res, err := db.InvokeWorkflowTool(ctx, req)
 			return WorkflowToolInvokeResponse{Result: res}, err
 		})
+	case "workflow_fork":
+		var req WorkflowForkRequest
+		return call(&req, func() (any, error) { return db.ForkWorkflowFromNode(ctx, req) })
 	case "workflow_cancel":
 		var req WorkflowCancelRequest
 		return call(&req, func() (any, error) { return db.CancelWorkflow(ctx, req.InstanceID, req.Reason) })
@@ -483,6 +827,69 @@ func (t *GraphRAGToolbox) callWorkflowTool(ctx context.Context, name string, inp
 	case "skill_discover":
 		var req SkillDiscoverRequest
 		return call(&req, func() (any, error) { return db.DiscoverSkills(ctx, req) })
+	case "skill_observe":
+		var req SkillObserveRequest
+		return call(&req, func() (any, error) { return db.ObserveSkill(ctx, req) })
+	case "skill_amend":
+		var req SkillAmendRequest
+		return call(&req, func() (any, error) { return db.AmendSkill(ctx, req) })
+	case "skill_rollback":
+		var req SkillRollbackRequest
+		return call(&req, func() (any, error) { return db.RollbackSkill(ctx, req) })
+	case "eval_record":
+		var req DiagnosticReport
+		return call(&req, func() (any, error) { return db.RecordEvaluation(ctx, req) })
+	case "eval_list":
+		var req EvalListRequest
+		return call(&req, func() (any, error) { return db.ListEvaluations(ctx, req) })
+	case "experience_save":
+		var req AgentExperience
+		return call(&req, func() (any, error) { return db.SaveExperience(ctx, req) })
+	case "experience_recall":
+		var req ExperienceRecallRequest
+		return call(&req, func() (any, error) { return db.RecallExperiences(ctx, req) })
+	case "learning_promote":
+		var req LearningPromoteRequest
+		return call(&req, func() (any, error) { return db.PromoteLearning(ctx, req) })
+	case "learning_gc":
+		var req LearningGCRequest
+		return call(&req, func() (any, error) { return db.RunLearningGC(ctx, req) })
+	case "evolution_propose":
+		var req EvolutionCandidate
+		return call(&req, func() (any, error) { return db.ProposeEvolution(ctx, req) })
+	case "evolution_promote":
+		var req EvolutionPromoteRequest
+		return call(&req, func() (any, error) { return db.PromoteEvolution(ctx, req) })
+	case "evolution_rollback":
+		var req EvolutionRollbackRequest
+		return call(&req, func() (any, error) { return db.RollbackEvolution(ctx, req) })
+	case "evolution_metrics":
+		var req EvolutionMetricsRequest
+		return call(&req, func() (any, error) { return db.ComputeForgettingMetrics(ctx, req) })
+	case "memory_tiering":
+		var req MemoryTieringRequest
+		return call(&req, func() (any, error) { return db.RunMemoryTiering(ctx, req) })
+	case "memory_evolve_neighbors":
+		var req MemoryEvolveNeighborsRequest
+		return call(&req, func() (any, error) { return db.EvolveMemoryNeighbors(ctx, req) })
+	case "memory_idle_maintenance":
+		var req IdleMaintenanceRequest
+		return call(&req, func() (any, error) { return db.RunIdleMaintenance(ctx, req) })
+	case "graph_link_subject_domain":
+		var req SubjectLinkRequest
+		return call(&req, func() (any, error) { return db.LinkSubjectToDomain(ctx, req) })
+	case "execution_audit":
+		var req ExecutionAuditRequest
+		return call(&req, func() (any, error) { return db.AuditExecutionGovernance(ctx, req) })
+	case "privacy_pseudonymize":
+		var req PseudonymizeRequest
+		return call(&req, func() (any, error) { return db.PseudonymizeSubject(ctx, req) })
+	case "privacy_erase_subject":
+		var req EraseSubjectRequest
+		return call(&req, func() (any, error) { return db.EraseSubject(ctx, req) })
+	case "graph_retention_apply":
+		var req GraphRetentionRequest
+		return call(&req, func() (any, error) { return db.ApplyGraphRetention(ctx, req) })
 	case "dual_graph_template_list":
 		return DualGraphTemplateListResponse{Templates: ListDualGraphTemplates()}, true, nil
 	case "dual_graph_template_install":
@@ -532,6 +939,9 @@ func addWorkflowMCPTools(server *mcp.Server, definitions map[string]ToolDefiniti
 		res, err := db.InvokeWorkflowTool(ctx, req)
 		return WorkflowToolInvokeResponse{Result: res}, err
 	})
+	addGraphRAGMCPTool(server, definitions["workflow_fork"], func(ctx context.Context, req WorkflowForkRequest) (WorkflowInstance, error) {
+		return db.ForkWorkflowFromNode(ctx, req)
+	})
 	addGraphRAGMCPTool(server, definitions["workflow_cancel"], func(ctx context.Context, req WorkflowCancelRequest) (WorkflowInstance, error) {
 		return db.CancelWorkflow(ctx, req.InstanceID, req.Reason)
 	})
@@ -576,6 +986,153 @@ func addWorkflowMCPTools(server *mcp.Server, definitions map[string]ToolDefiniti
 		resp, err := db.DiscoverSkills(ctx, req)
 		if err != nil || resp == nil {
 			return SkillDiscoverResponse{}, err
+		}
+		return *resp, nil
+	})
+	addGraphRAGMCPTool(server, definitions["skill_observe"], func(ctx context.Context, req SkillObserveRequest) (SkillObserveResponse, error) {
+		resp, err := db.ObserveSkill(ctx, req)
+		if err != nil || resp == nil {
+			return SkillObserveResponse{}, err
+		}
+		return *resp, nil
+	})
+	addGraphRAGMCPTool(server, definitions["skill_amend"], func(ctx context.Context, req SkillAmendRequest) (SkillRecord, error) {
+		resp, err := db.AmendSkill(ctx, req)
+		if err != nil || resp == nil {
+			return SkillRecord{}, err
+		}
+		return *resp, nil
+	})
+	addGraphRAGMCPTool(server, definitions["skill_rollback"], func(ctx context.Context, req SkillRollbackRequest) (SkillRecord, error) {
+		resp, err := db.RollbackSkill(ctx, req)
+		if err != nil || resp == nil {
+			return SkillRecord{}, err
+		}
+		return *resp, nil
+	})
+	addGraphRAGMCPTool(server, definitions["eval_record"], func(ctx context.Context, req DiagnosticReport) (DiagnosticReport, error) {
+		resp, err := db.RecordEvaluation(ctx, req)
+		if err != nil || resp == nil {
+			return DiagnosticReport{}, err
+		}
+		return *resp, nil
+	})
+	addGraphRAGMCPTool(server, definitions["eval_list"], func(ctx context.Context, req EvalListRequest) (EvalListResponse, error) {
+		resp, err := db.ListEvaluations(ctx, req)
+		if err != nil || resp == nil {
+			return EvalListResponse{}, err
+		}
+		return *resp, nil
+	})
+	addGraphRAGMCPTool(server, definitions["experience_save"], func(ctx context.Context, req AgentExperience) (AgentExperience, error) {
+		resp, err := db.SaveExperience(ctx, req)
+		if err != nil || resp == nil {
+			return AgentExperience{}, err
+		}
+		return *resp, nil
+	})
+	addGraphRAGMCPTool(server, definitions["experience_recall"], func(ctx context.Context, req ExperienceRecallRequest) (ExperienceRecallResponse, error) {
+		resp, err := db.RecallExperiences(ctx, req)
+		if err != nil || resp == nil {
+			return ExperienceRecallResponse{}, err
+		}
+		return *resp, nil
+	})
+	addGraphRAGMCPTool(server, definitions["learning_promote"], func(ctx context.Context, req LearningPromoteRequest) (LearningPromoteResponse, error) {
+		resp, err := db.PromoteLearning(ctx, req)
+		if err != nil || resp == nil {
+			return LearningPromoteResponse{}, err
+		}
+		return *resp, nil
+	})
+	addGraphRAGMCPTool(server, definitions["learning_gc"], func(ctx context.Context, req LearningGCRequest) (LearningGCResponse, error) {
+		resp, err := db.RunLearningGC(ctx, req)
+		if err != nil || resp == nil {
+			return LearningGCResponse{}, err
+		}
+		return *resp, nil
+	})
+	addGraphRAGMCPTool(server, definitions["evolution_propose"], func(ctx context.Context, req EvolutionCandidate) (EvolutionCandidate, error) {
+		resp, err := db.ProposeEvolution(ctx, req)
+		if err != nil || resp == nil {
+			return EvolutionCandidate{}, err
+		}
+		return *resp, nil
+	})
+	addGraphRAGMCPTool(server, definitions["evolution_promote"], func(ctx context.Context, req EvolutionPromoteRequest) (EvolutionCandidate, error) {
+		resp, err := db.PromoteEvolution(ctx, req)
+		if err != nil || resp == nil {
+			return EvolutionCandidate{}, err
+		}
+		return *resp, nil
+	})
+	addGraphRAGMCPTool(server, definitions["evolution_rollback"], func(ctx context.Context, req EvolutionRollbackRequest) (EvolutionCandidate, error) {
+		resp, err := db.RollbackEvolution(ctx, req)
+		if err != nil || resp == nil {
+			return EvolutionCandidate{}, err
+		}
+		return *resp, nil
+	})
+	addGraphRAGMCPTool(server, definitions["evolution_metrics"], func(ctx context.Context, req EvolutionMetricsRequest) (EvolutionMetricsResponse, error) {
+		resp, err := db.ComputeForgettingMetrics(ctx, req)
+		if err != nil || resp == nil {
+			return EvolutionMetricsResponse{}, err
+		}
+		return *resp, nil
+	})
+	addGraphRAGMCPTool(server, definitions["memory_tiering"], func(ctx context.Context, req MemoryTieringRequest) (MemoryTieringResponse, error) {
+		resp, err := db.RunMemoryTiering(ctx, req)
+		if err != nil || resp == nil {
+			return MemoryTieringResponse{}, err
+		}
+		return *resp, nil
+	})
+	addGraphRAGMCPTool(server, definitions["memory_evolve_neighbors"], func(ctx context.Context, req MemoryEvolveNeighborsRequest) (MemoryEvolveNeighborsResponse, error) {
+		resp, err := db.EvolveMemoryNeighbors(ctx, req)
+		if err != nil || resp == nil {
+			return MemoryEvolveNeighborsResponse{}, err
+		}
+		return *resp, nil
+	})
+	addGraphRAGMCPTool(server, definitions["memory_idle_maintenance"], func(ctx context.Context, req IdleMaintenanceRequest) (IdleMaintenanceResponse, error) {
+		resp, err := db.RunIdleMaintenance(ctx, req)
+		if err != nil || resp == nil {
+			return IdleMaintenanceResponse{}, err
+		}
+		return *resp, nil
+	})
+	addGraphRAGMCPTool(server, definitions["graph_link_subject_domain"], func(ctx context.Context, req SubjectLinkRequest) (SubjectLinkResponse, error) {
+		resp, err := db.LinkSubjectToDomain(ctx, req)
+		if err != nil || resp == nil {
+			return SubjectLinkResponse{}, err
+		}
+		return *resp, nil
+	})
+	addGraphRAGMCPTool(server, definitions["execution_audit"], func(ctx context.Context, req ExecutionAuditRequest) (ExecutionAuditResponse, error) {
+		resp, err := db.AuditExecutionGovernance(ctx, req)
+		if err != nil || resp == nil {
+			return ExecutionAuditResponse{}, err
+		}
+		return *resp, nil
+	})
+	addGraphRAGMCPTool(server, definitions["privacy_pseudonymize"], func(ctx context.Context, req PseudonymizeRequest) (PseudonymizeResponse, error) {
+		resp, err := db.PseudonymizeSubject(ctx, req)
+		if err != nil || resp == nil {
+			return PseudonymizeResponse{}, err
+		}
+		return *resp, nil
+	})
+	addGraphRAGMCPTool(server, definitions["privacy_erase_subject"], func(ctx context.Context, req EraseSubjectRequest) (EraseSubjectResponse, error) {
+		resp, err := db.EraseSubject(ctx, req)
+		if err != nil || resp == nil {
+			return EraseSubjectResponse{}, err
+		}
+		return *resp, nil
+	})
+	addGraphRAGMCPTool(server, definitions["graph_retention_apply"], func(ctx context.Context, req GraphRetentionRequest) (GraphRetentionResponse, error) {
+		resp, err := db.ApplyGraphRetention(ctx, req)
+		if err != nil || resp == nil {
+			return GraphRetentionResponse{}, err
 		}
 		return *resp, nil
 	})

@@ -159,6 +159,7 @@ var toolWrites = map[string]bool{
 	"execution_runs_list":    false,
 	"execution_step_lineage": false,
 	"execution_run_replay":   false,
+	"execution_cost_stats":   false,
 
 	// The workflow graph store. Every call but the reads writes its tables;
 	// a claim leases nodes and a get or a list reads without the lock.
@@ -174,6 +175,7 @@ var toolWrites = map[string]bool{
 	"workflow_tool_call_start": true,
 	"workflow_tool_call_end":   true,
 	"workflow_tool_invoke":     true,
+	"workflow_fork":            true,
 	"workflow_cancel":          true,
 	"workflow_get":             false,
 	"workflow_list":               false,
@@ -183,6 +185,27 @@ var toolWrites = map[string]bool{
 	"capability_suggest_composites": false,
 	"skill_save":                    true,
 	"skill_discover":                false,
+	"skill_observe":                 true,
+	"skill_amend":                   true,
+	"skill_rollback":                true,
+	"eval_record":                   true,
+	"eval_list":                     false,
+	"experience_save":               true,
+	"experience_recall":             false,
+	"learning_promote":              true,
+	"learning_gc":                   true,
+	"evolution_propose":             true,
+	"evolution_promote":             true,
+	"evolution_rollback":            true,
+	"evolution_metrics":             false,
+	"memory_tiering":                true,
+	"memory_evolve_neighbors":       true,
+	"memory_idle_maintenance":       true,
+	"graph_link_subject_domain":     true,
+	"execution_audit":               false,
+	"privacy_pseudonymize":          true,
+	"privacy_erase_subject":         true,
+	"graph_retention_apply":         true,
 	"dual_graph_template_list":      false,
 	"dual_graph_template_install":   true,
 
@@ -232,7 +255,7 @@ var toolWrites = map[string]bool{
 // table so that a tool added without a decision cannot slip through by sharing
 // a name with one already listed, and so that a tool quietly disappearing is
 // noticed too. Change it in the same commit that adds the tool and its row.
-const toolCount = 144
+const toolCount = 167
 
 // TestEveryToolDeclaresWhetherItWrites is the test the Mutates doc comment
 // promises: it makes forgetting impossible rather than merely unlikely.
@@ -367,9 +390,26 @@ var toolEffects = map[string]struct{ idempotent, destructive bool }{
 	"workflow_tool_register": {false, false}, "workflow_policy_save": {false, false}, "workflow_save": {false, false},
 	"workflow_start": {false, false}, "workflow_claim": {false, false}, "workflow_report": {false, false},
 	"workflow_tool_call_start": {false, false}, "workflow_tool_call_end": {false, false},
-	"workflow_tool_invoke": {false, true}, "workflow_cancel": {false, true},
+	"workflow_tool_invoke": {false, true}, "workflow_fork": {false, false}, "workflow_cancel": {false, true},
 	"dual_graph_template_install": {false, false},
 	"skill_save":                  {true, true},
+	"skill_observe":               {false, false},
+	"skill_amend":                 {false, true},
+	"skill_rollback":              {true, true},
+	"eval_record":                 {false, false},
+	"experience_save":             {true, true},
+	"learning_promote":            {true, true},
+	"learning_gc":                 {true, true},
+	"evolution_propose":           {false, false},
+	"evolution_promote":           {true, true},
+	"evolution_rollback":          {true, true},
+	"memory_tiering":              {true, true},
+	"memory_evolve_neighbors":     {true, true},
+	"memory_idle_maintenance":     {true, true},
+	"graph_link_subject_domain":   {true, false},
+	"privacy_pseudonymize":        {true, true},
+	"privacy_erase_subject":       {true, true},
+	"graph_retention_apply":       {true, true},
 	"recall_feedback": {false, false},
 	"vacuum_graph":    {true, true}, "sweep_expired": {true, true},
 	"knowledge_memory_remember": {false, true}, "knowledge_memory_promote_to_knowledge": {false, true},

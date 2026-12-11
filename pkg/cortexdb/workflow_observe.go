@@ -30,6 +30,16 @@ import (
 
 // StartWorkflowToolCall checks a node's tool call and records it.
 func (db *DB) StartWorkflowToolCall(ctx context.Context, req WorkflowToolCallStart) (WorkflowToolCall, error) {
+	// Evaluate optional pre-action SHACL gate outside workflowTx to avoid nested SQLite locks.
+	var preActionErr string
+	if toolSpec, err := db.GetWorkflowTool(ctx, req.Tool); err == nil && len(toolSpec.PreActionShapes) > 0 {
+		resp, serr := db.ValidateKnowledgeGraphSHACL(ctx, KnowledgeGraphSHACLValidateRequest{Shapes: toolSpec.PreActionShapes})
+		if serr != nil {
+			preActionErr = "pre-action SHACL check failed: " + serr.Error()
+		} else if resp != nil && !resp.Report.Conforms {
+			preActionErr = fmt.Sprintf("pre-action SHACL gate violated (%d violations)", len(resp.Report.Results))
+		}
+	}
 	var out WorkflowToolCall
 	var refused error
 	err := db.workflowTx(ctx, func(t *wfTx) error {
@@ -46,6 +56,9 @@ func (db *DB) StartWorkflowToolCall(ctx context.Context, req WorkflowToolCallSta
 			if err := validateWorkflowValue(tool.InputSchema, req.Args); err != nil {
 				why = "the arguments do not meet the input schema: " + err.Error()
 			}
+		}
+		if why == "" && preActionErr != "" {
+			why = preActionErr
 		}
 		attempt := 0
 		if n != nil {
@@ -416,6 +429,22 @@ func (db *DB) mirrorObservation(ctx context.Context, runID, defID, instanceID st
 			}
 			if v, ok := o.Data["confidence"].(float64); ok {
 				end.Confidence = &v
+			}
+			if m := stringOf(o.Data["model_id"]); m != "" {
+				end.ModelID = m
+			}
+			if v, ok := o.Data["escalations"].(float64); ok {
+				end.Escalations = int(v)
+			}
+			if rawGov, ok := o.Data["governance"].(map[string]any); ok {
+				gov := &StepGovernance{
+					AccessRole:      stringOf(rawGov["access_role"]),
+					DataSources:     propStringSlice(rawGov, "data_sources"),
+					RetentionPolicy: stringOf(rawGov["retention_policy"]),
+				}
+				gov.PIIAccessed, _ = rawGov["pii_accessed"].(bool)
+				gov.HumanReviewRequired, _ = rawGov["human_review_required"].(bool)
+				end.Governance = gov
 			}
 			attrs := map[string]any{}
 			if b := stringOf(o.Data["branch"]); b != "" {

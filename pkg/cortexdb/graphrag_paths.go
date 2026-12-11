@@ -41,6 +41,15 @@ type ToolSearchPathsRequest struct {
 	RelationPolicies graph.RelationPolicies `json:"relation_policies,omitempty"`
 	// Decay is the per-hop score factor. Default 0.5.
 	Decay float64 `json:"decay,omitempty"`
+	// ScoringMode selects "decay" (default) or "flow" (degree-normalized
+	// flow propagation with hub pruning).
+	ScoringMode string `json:"scoring_mode,omitempty"`
+	// Alpha is the flow retention factor in (0, 1] when ScoringMode is "flow" (default 0.8).
+	Alpha float64 `json:"alpha,omitempty"`
+	// FlowThreshold prunes intermediate nodes below this propagated flow resource (default 0.01).
+	FlowThreshold float64 `json:"flow_threshold,omitempty"`
+	// Order is "score_desc" (default) or "reliability_asc" (strongest paths at the end for prompt-tail placement).
+	Order string `json:"order,omitempty"`
 	// UseEdgeWeights multiplies in each edge's stored weight.
 	UseEdgeWeights bool `json:"use_edge_weights,omitempty"`
 	// MaxPaths caps the paths returned. Default 10.
@@ -130,6 +139,10 @@ func (t *GraphRAGToolbox) SearchPaths(ctx context.Context, req ToolSearchPathsRe
 		EdgeTypes:          req.EdgeTypes,
 		Relations:          req.RelationPolicies,
 		Decay:              req.Decay,
+		ScoringMode:        req.ScoringMode,
+		Alpha:              req.Alpha,
+		FlowThreshold:      req.FlowThreshold,
+		Order:              req.Order,
 		UseEdgeWeights:     req.UseEdgeWeights,
 		MaxPaths:           req.MaxPaths,
 		MaxExpansions:      req.MaxExpansions,
