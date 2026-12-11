@@ -108,8 +108,15 @@ type WorkflowTool struct {
 	InputSchema  map[string]any `json:"input_schema"`
 	OutputSchema map[string]any `json:"output_schema,omitempty"`
 	// Effect is read, write or external.
-	Effect    string    `json:"effect,omitempty"`
-	CreatedAt time.Time `json:"created_at,omitzero"`
+	Effect string `json:"effect,omitempty"`
+	// OperatesOn lists entity/object types in the vertical knowledge graph that
+	// this tool can inspect or mutate (e.g. ["Service", "Deployment"]).
+	// Projected as Capability -[:OPERATES_ON]-> ObjectType in the vertical graph.
+	OperatesOn []string `json:"operates_on,omitempty"`
+	// RequiresApproval marks tools that require human or gate approval before
+	// execution.
+	RequiresApproval bool      `json:"requires_approval,omitempty"`
+	CreatedAt        time.Time `json:"created_at,omitzero"`
 }
 
 // WorkflowPolicy is a named, versioned rule set the graph advances under.

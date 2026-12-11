@@ -254,7 +254,7 @@ func checkWorkflowNode(ctx context.Context, queryRow rowQuerier, input map[strin
 	provided := map[string]bool{}
 	for i, op := range n.Memory.Reads {
 		if _, ok := workflowMemoryReads[op.Op]; !ok {
-			return fmt.Errorf("memory read %d: op %q: want recall, expand, cypher, find, verify_claims, check_sources, shacl, history or conflicts", i, op.Op)
+			return fmt.Errorf("memory read %d: op %q: want recall, expand, cypher, find, verify_claims, check_sources, shacl, history, conflicts or capabilities", i, op.Op)
 		}
 		if !workflowNodeIDPattern.MatchString(op.As) {
 			return fmt.Errorf("memory read %d: \"as\" names the input property its result goes under", i)

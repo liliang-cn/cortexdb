@@ -178,6 +178,7 @@ var toolWrites = map[string]bool{
 	"workflow_get":             false,
 	"workflow_list":            false,
 	"workflow_observations":    false,
+	"capability_discover":      false,
 
 	// Point-in-time reads. The two that read the past read only what is
 	// stored; vacuum_graph is the one operation in the whole temporal
@@ -225,7 +226,7 @@ var toolWrites = map[string]bool{
 // table so that a tool added without a decision cannot slip through by sharing
 // a name with one already listed, and so that a tool quietly disappearing is
 // noticed too. Change it in the same commit that adds the tool and its row.
-const toolCount = 137
+const toolCount = 138
 
 // TestEveryToolDeclaresWhetherItWrites is the test the Mutates doc comment
 // promises: it makes forgetting impossible rather than merely unlikely.
