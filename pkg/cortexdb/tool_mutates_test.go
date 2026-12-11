@@ -352,6 +352,8 @@ var toolEffects = map[string]struct{ idempotent, destructive bool }{
 	"knowledge_graph_query":         {false, true}, // a SPARQL update may delete
 	"knowledge_graph_shacl_rules":   {true, true},
 	"memory_save":                   {true, true}, "memory_update": {true, true}, "memory_delete": {true, true},
+	"memory_conflicts_scan":         {true, false}, // raises idempotent held review nodes; never supersedes or deletes
+	"memory_conflict_resolve":       {false, true}, // accept supersedes memories and mutates review state
 	"decision_record": {false, false}, "execution_run_start": {false, false},
 	"execution_step_begin": {false, false}, "execution_step_end": {false, false},
 	"execution_step_record": {false, false}, "execution_run_finish": {false, false},
