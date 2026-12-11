@@ -2,6 +2,33 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.181.0] - 2026-12-11
+
+### Added
+
+- Dual-Graph Architecture enhancements (#294):
+  - Deterministic vertical-graph verification checks on horizontal workflow
+    validation nodes (`WorkflowGraphCheck` with `verify_claims`,
+    `check_sources`, `shacl` and `AutoValidate` zero-LLM claim-time reporting
+    and rework loops), plus expanded workflow memory reads (`verify_claims`,
+    `check_sources`, `shacl`, `history`, `conflicts`, `capabilities`).
+  - Contextual traversal boundaries (`GraphBoundary`) on `expand_graph`
+    (`stop_node_types`, `exclude_node_types`, `exclude_edge_types`,
+    `property_equals`, `require_properties`, `since`, `until`), composed with
+    `walkAdmit`, ontology interface expansion, and `pkg/authz` allowlist
+    classification.
+  - Capability model projection into the vertical knowledge graph:
+    `WorkflowTool` now declares `operates_on` and `requires_approval`,
+    automatically projecting `(:Capability)-[:OPERATES_ON]->(:ObjectType)` on
+    registration, with the read-only `capability_discover` MCP tool.
+  - Event-centric Dual-Graph starter templates (`incident_triage`,
+    `verified_research`, `change_impact`) installable via
+    `dual_graph_template_list` and `dual_graph_template_install`.
+  - LiveView `/workflows` Dual-Graph UI (`/api/workflows`,
+    `/api/workflows/get`, `PageWorkflows`) with interactive layered SVG
+    horizontal DAG, vertical-graph node links, projected capabilities view,
+    and starter templates view.
+
 ## [2.180.0] - 2026-12-11
 
 ### Added
