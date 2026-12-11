@@ -82,6 +82,12 @@ const (
 	WorkflowEffectExternal = "external" // changes the world outside
 )
 
+// Data trust labels for Information Flow Control (IFC / taint tracking).
+const (
+	WorkflowDataTrusted   = "trusted"
+	WorkflowDataUntrusted = "untrusted"
+)
+
 // The policy modes.
 const (
 	// WorkflowSequential fires one ready node at a time.
@@ -115,8 +121,22 @@ type WorkflowTool struct {
 	OperatesOn []string `json:"operates_on,omitempty"`
 	// RequiresApproval marks tools that require human or gate approval before
 	// execution.
-	RequiresApproval bool      `json:"requires_approval,omitempty"`
-	CreatedAt        time.Time `json:"created_at,omitzero"`
+	RequiresApproval bool `json:"requires_approval,omitempty"`
+	// Cluster groups functionally equivalent tools (e.g. "web_search",
+	// "metrics_query") for trust-ranked failover and discovery.
+	Cluster string `json:"cluster,omitempty"`
+	// DataTrust declares the default trust label ("trusted" or "untrusted")
+	// of data produced by this tool for Information Flow Control.
+	DataTrust string `json:"data_trust,omitempty"`
+	// Inputs maps input parameter names to semantic DataType names (e.g.
+	// {"location": "ISO_3166_1_alpha_2"}). Properties declaring "x-data-type"
+	// in InputSchema are also extracted automatically.
+	Inputs map[string]string `json:"inputs,omitempty"`
+	// Outputs maps output field names to semantic DataType names (e.g.
+	// {"short_name": "ISO_3166_1_alpha_2"}). Properties declaring "x-data-type"
+	// in OutputSchema are also extracted automatically.
+	Outputs   map[string]string `json:"outputs,omitempty"`
+	CreatedAt time.Time         `json:"created_at,omitzero"`
 }
 
 // WorkflowPolicy is a named, versioned rule set the graph advances under.

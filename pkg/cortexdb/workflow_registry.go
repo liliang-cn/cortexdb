@@ -122,7 +122,16 @@ func (db *DB) RegisterWorkflowTool(ctx context.Context, tool WorkflowTool) (Work
 			return WorkflowTool{}, fmt.Errorf("cortexdb: register tool %s: output schema: %w", tool.Name, err)
 		}
 	}
+	tool.Cluster = strings.TrimSpace(tool.Cluster)
+	tool.DataTrust = strings.ToLower(strings.TrimSpace(tool.DataTrust))
+	switch tool.DataTrust {
+	case "", WorkflowDataTrusted, WorkflowDataUntrusted:
+	default:
+		return WorkflowTool{}, fmt.Errorf("cortexdb: register tool %s: data_trust %q: want trusted or untrusted", tool.Name, tool.DataTrust)
+	}
 	tool.OperatesOn = normalizeCapabilityTargets(tool.OperatesOn)
+	tool.Inputs = mergeCapabilityDataTypes(tool.Inputs, tool.InputSchema)
+	tool.Outputs = mergeCapabilityDataTypes(tool.Outputs, tool.OutputSchema)
 	err := db.workflowTx(ctx, func(t *wfTx) error {
 		var latest sql.NullInt64
 		if err := t.queryRow(ctx, `SELECT MAX(version) FROM workflow_tools WHERE name = ?`, tool.Name).Scan(&latest); err != nil {

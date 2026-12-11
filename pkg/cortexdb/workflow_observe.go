@@ -79,7 +79,12 @@ func (db *DB) StartWorkflowToolCall(ctx context.Context, req WorkflowToolCallSta
 // EndWorkflowToolCall records a call's result, checked against the tool's
 // output schema unless the call failed.
 func (db *DB) EndWorkflowToolCall(ctx context.Context, req WorkflowToolCallEnd) error {
-	var refused error
+	var (
+		refused          error
+		recordedToolName string
+		recordedSuccess  bool
+		recordedDuration int64
+	)
 	err := db.workflowTx(ctx, func(t *wfTx) error {
 		s, err := loadWFState(ctx, t, req.InstanceID)
 		if err != nil {
@@ -129,12 +134,18 @@ func (db *DB) EndWorkflowToolCall(ctx context.Context, req WorkflowToolCallEnd) 
 			}
 		}
 		s.emit(WorkflowObsToolEnded, n.spec.ID, n.attempts, data)
+		recordedToolName = tool.Name
+		recordedSuccess = data["error"] == nil
+		recordedDuration = duration
 		return saveWFState(ctx, t, s)
 	})
 	if err != nil {
 		return fmt.Errorf("cortexdb: tool call: %w", err)
 	}
 	db.mirrorWorkflowQuietly(ctx, req.InstanceID)
+	if recordedToolName != "" {
+		db.recordCapabilityExecutionQuietly(ctx, req.InstanceID, recordedToolName, recordedSuccess, recordedDuration)
+	}
 	if refused != nil {
 		return fmt.Errorf("cortexdb: tool call: %w", refused)
 	}
