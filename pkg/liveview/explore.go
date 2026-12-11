@@ -102,7 +102,7 @@ const (
 var errNotExplorable = errors.New("this source cannot be explored")
 
 func exploreAllowed(tool string) bool {
-	return slices.Contains(ExploreTools, tool) || slices.Contains(RecallTools, tool) || slices.Contains(AnalysisTools, tool) || slices.Contains(StatsTools, tool)
+	return slices.Contains(ExploreTools, tool) || slices.Contains(RecallTools, tool) || slices.Contains(AnalysisTools, tool) || slices.Contains(StatsTools, tool) || slices.Contains(WorkflowTools, tool)
 }
 
 // guardCaller refuses any tool not on ExploreTools, RecallTools,

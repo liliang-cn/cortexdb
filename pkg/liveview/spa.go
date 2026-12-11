@@ -82,8 +82,9 @@ func rebase(index []byte, prefix string, hidden []Page) []byte {
 var spaRoutes = map[string]bool{
 	"/": true, "/changes": true, "/entity": true, "/activity": true,
 	"/recalls": true, "/library": true, "/ontology": true, "/ontology-history": true,
-	"/analysis": true,
-	"/stats":    true,
+	"/analysis":  true,
+	"/stats":     true,
+	"/workflows": true,
 }
 
 // mountPrefix is what a parent mux stripped from the request's path before the
