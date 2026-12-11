@@ -15,7 +15,7 @@ var graphWalkCalls = map[string]string{
 	"knowledge_memory_expand_entity_context": `{"entity_ids":["entity:kestrel_vale"],"entity_names":["Kestrel Vale"],"max_hops":2,"edge_types":["runs"],"node_types":["entity"],
 		"limit":10,"top_k_chunks":4,"max_context_chunks":4,"max_context_chars":2000,"per_document_limit":2,"chunk_window":1,"retrieval_mode":"graph",
 		"disable_graph":false,"graph_light":true,"max_entities_per_chunk":4}`,
-	"expand_graph":                   `{"node_ids":["entity:kestrel_vale"],"max_hops":2,"edge_types":["runs"],"node_types":["chunk"],"limit":10,"relation_policies":{"runs":{"weight":1}}}`,
+	"expand_graph":                   `{"node_ids":["entity:kestrel_vale"],"max_hops":2,"edge_types":["runs"],"node_types":["chunk"],"limit":10,"relation_policies":{"runs":{"weight":1}},"boundary":{"stop_node_types":["Environment"],"exclude_node_types":["Tenant"],"exclude_edge_types":["co_occurs"],"property_equals":{"env":"prod"},"require_properties":false,"since":"2025-01-01","until":"2025-12-31"}}`,
 	"get_nodes":                      `{"node_ids":["entity:kestrel_vale","chunk:b1:000"]}`,
 	"find_nodes":                     `{"names":["Kestrel Vale"],"node_types":["entity"],"limit":5,"skip_chunks":true}`,
 	"knowledge_memory_neighbors":     `{"node_id":"entity:kestrel_vale","entity_name":"Kestrel Vale","max_depth":2,"edge_types":["runs"],"node_types":["chunk"],"direction":"both","limit":10}`,
