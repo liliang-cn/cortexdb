@@ -1647,7 +1647,7 @@ func (db *DB) resolveEntityNameToNode(ctx context.Context, name string) string {
 	// Nodes carrying aliases are the merged few, so scanning them is cheap.
 	rows, err := db.query(ctx, `
 		SELECT id, properties FROM graph_nodes
-		WHERE id LIKE 'entity:%' AND properties LIKE '%"aliases"%'`)
+		WHERE `+sqldialect.PrefixRangeClause(db.Dialect(), "id", EntityNodeIDPrefix)+` AND properties LIKE '%"aliases"%'`)
 	if err != nil {
 		return id
 	}

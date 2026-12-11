@@ -319,6 +319,7 @@ func (g *GraphStore) InitGraphSchema(ctx context.Context) error {
 // createGraphSchema issues the DDL. Callers must hold schemaMu.
 func (g *GraphStore) createGraphSchema(ctx context.Context) error {
 	blob := g.dialect.BlobType()
+	entityRange := sqldialect.PrefixRangeClause(g.dialect, "id", "entity:")
 	schema := fmt.Sprintf(`
 	-- Graph nodes table (extends embeddings concept)
 	CREATE TABLE IF NOT EXISTS graph_nodes (
@@ -352,6 +353,11 @@ func (g *GraphStore) createGraphSchema(ctx context.Context) error {
 	-- upsert_entities, upsert_relations and find_nodes read them on each call
 	-- (entity_alias_follow.go).
 	CREATE INDEX IF NOT EXISTS idx_graph_nodes_aliased ON graph_nodes(id) WHERE properties LIKE '%%"aliases"%%';
+	-- Exact entity name lookup for ontology endpoint resolution (ontology_identity.go),
+	-- restricted to entity:* rows so chunk text is never indexed here.
+	CREATE INDEX IF NOT EXISTS idx_graph_nodes_entity_content ON graph_nodes(content, id) WHERE %[2]s;
+	-- Claim edges carrying _contradicts metadata, read by verify_claims (verify_claims.go).
+	CREATE INDEX IF NOT EXISTS idx_graph_edges_contradicts ON graph_edges(id) WHERE properties LIKE '%%contradicts%%';
 	CREATE INDEX IF NOT EXISTS idx_edges_composite ON graph_edges(from_node_id, edge_type);
 	-- Topology-covering indexes for walks (PersonalizedPageRank). A walk reads
 	-- every edge around a few thousand nodes and needs only these five
@@ -408,7 +414,7 @@ func (g *GraphStore) createGraphSchema(ctx context.Context) error {
 	CREATE INDEX IF NOT EXISTS idx_kg_triples_object ON kg_triples(object_kind, object_value);
 	CREATE INDEX IF NOT EXISTS idx_kg_triples_graph ON kg_triples(graph_kind, graph_value);
 	CREATE INDEX IF NOT EXISTS idx_kg_triples_inferred ON kg_triples(inferred);
-	`, blob)
+	`, blob, entityRange)
 
 	if _, err := g.db.ExecContext(ctx, schema); err != nil {
 		return err

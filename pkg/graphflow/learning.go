@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/liliang-cn/cortexdb/v2/pkg/cortexdb"
+	"github.com/liliang-cn/cortexdb/v2/pkg/sqldialect"
 )
 
 // Learning knowledge graphs — study material (physics, chemistry, math, a
@@ -556,7 +557,7 @@ func loadLearningGraph(ctx context.Context, db *cortexdb.DB) (*learningGraph, er
 
 	rows, err := db.SQL().QueryContext(ctx,
 		`SELECT id, COALESCE(content,''), COALESCE(node_type,''), COALESCE(properties,'')
-		 FROM graph_nodes WHERE id LIKE 'entity:%'`)
+		 FROM graph_nodes WHERE `+sqldialect.PrefixRangeClause(db.Dialect(), "id", "entity:"))
 	if err != nil {
 		return nil, fmt.Errorf("graphflow: learning: load concepts: %w", err)
 	}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/liliang-cn/cortexdb/v2/pkg/cortexdb"
 	"github.com/liliang-cn/cortexdb/v2/pkg/graph"
+	"github.com/liliang-cn/cortexdb/v2/pkg/sqldialect"
 )
 
 // Entity resolution — find duplicate/alias entity nodes, merge the ones the
@@ -339,7 +340,7 @@ func loadEntityInfos(ctx context.Context, db *cortexdb.DB, nodeTypes []string) [
 		}
 		_ = rows.Close()
 	}
-	query := `SELECT id, COALESCE(content,''), COALESCE(node_type,'') FROM graph_nodes WHERE id LIKE 'entity:%'`
+	query := `SELECT id, COALESCE(content,''), COALESCE(node_type,'') FROM graph_nodes WHERE ` + sqldialect.PrefixRangeClause(db.Dialect(), "id", "entity:")
 	args := make([]any, 0, len(nodeTypes))
 	if len(nodeTypes) > 0 {
 		query += ` AND node_type IN (` + strings.TrimSuffix(strings.Repeat("?,", len(nodeTypes)), ",") + `)`
@@ -484,7 +485,8 @@ func dedupeEntityEdges(ctx context.Context, db *cortexdb.DB) error {
 	rows, err := db.SQL().QueryContext(ctx, `
 		SELECT id, from_node_id, to_node_id, COALESCE(edge_type, '')
 		FROM graph_edges
-		WHERE from_node_id LIKE 'entity:%' AND to_node_id LIKE 'entity:%'
+		WHERE `+sqldialect.PrefixRangeClause(db.Dialect(), "from_node_id", "entity:")+`
+		  AND `+sqldialect.PrefixRangeClause(db.Dialect(), "to_node_id", "entity:")+`
 		ORDER BY from_node_id, to_node_id, edge_type, id`)
 	if err != nil {
 		return fmt.Errorf("graphflow: resolve: dedupe: %w", err)

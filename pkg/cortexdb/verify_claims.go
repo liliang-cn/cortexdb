@@ -508,15 +508,21 @@ type contradictionIndex struct {
 	byNamed map[string][]claimEdge
 }
 
+// contradictionEdgesSQL reads the few edges carrying _contradicts metadata.
+// Its predicate matches the partial index idx_graph_edges_contradicts so
+// SQLite and PostgreSQL read only conflict-marked edges instead of scanning
+// graph_edges.
+const contradictionEdgesSQL = `
+	SELECT id, from_node_id, to_node_id, COALESCE(edge_type, ''), COALESCE(properties, '')
+	FROM graph_edges WHERE properties LIKE '%contradicts%' ORDER BY id`
+
 func (idx *contradictionIndex) load(ctx context.Context, db *DB) (map[string][]claimEdge, error) {
 	if idx.loaded {
 		return idx.byNamed, nil
 	}
-	// A LIKE narrows the scan; the parse confirms, so the key appearing
-	// inside some other string does not count.
-	rows, err := db.query(ctx, `
-		SELECT id, from_node_id, to_node_id, COALESCE(edge_type, ''), COALESCE(properties, '')
-		FROM graph_edges WHERE properties LIKE '%contradicts%' ORDER BY id`)
+	// A LIKE narrows the scan via idx_graph_edges_contradicts; the parse
+	// confirms, so the key appearing inside some other string does not count.
+	rows, err := db.query(ctx, contradictionEdgesSQL)
 	if err != nil {
 		return nil, err
 	}

@@ -8,6 +8,7 @@ import (
 	"unicode"
 
 	"github.com/liliang-cn/cortexdb/v2/pkg/cortexdb"
+	"github.com/liliang-cn/cortexdb/v2/pkg/sqldialect"
 )
 
 // OrganizeOptions configures OrganizeFromBrain.
@@ -138,7 +139,7 @@ func OrganizeFromBrain(ctx context.Context, db *cortexdb.DB, opts OrganizeOption
 	report.CandidatesSeen = len(freq)
 
 	// Existing entity names (lowercased) — keep for relations, but never re-upsert.
-	existing := loadExistingEntityNames(ctx, sqlDB)
+	existing := loadExistingEntityNames(ctx, sqlDB, db.Dialect())
 
 	// Decide which candidates are meaningful entities.
 	kept := make(map[string]struct{})
@@ -196,9 +197,9 @@ func OrganizeFromBrain(ctx context.Context, db *cortexdb.DB, opts OrganizeOption
 	return report, nil
 }
 
-func loadExistingEntityNames(ctx context.Context, sqlDB *sql.DB) map[string]struct{} {
+func loadExistingEntityNames(ctx context.Context, sqlDB *sql.DB, dialect sqldialect.Dialect) map[string]struct{} {
 	out := make(map[string]struct{})
-	rows, err := sqlDB.QueryContext(ctx, `SELECT content FROM graph_nodes WHERE id LIKE 'entity:%' AND TRIM(COALESCE(content,'')) != ''`)
+	rows, err := sqlDB.QueryContext(ctx, `SELECT content FROM graph_nodes WHERE `+sqldialect.PrefixRangeClause(dialect, "id", "entity:")+` AND TRIM(COALESCE(content,'')) != ''`)
 	if err != nil {
 		return out
 	}

@@ -129,11 +129,6 @@ func (s *SQLiteStore) reconcileLoadedIndex(ctx context.Context, idx loadedIndex)
 	start := time.Now()
 	defer func() { res.elapsed = time.Since(start) }()
 
-	tableDims, tableRows, err := s.tableVectorDims(ctx)
-	if err != nil {
-		return res, fmt.Errorf("count stored vectors: %w", err)
-	}
-
 	// The dimension the index holds. Nodes of two dimensions, or of one the
 	// table has none of, cannot be patched into anything a query can use.
 	indexDim := 0
@@ -148,16 +143,76 @@ func (s *SQLiteStore) reconcileLoadedIndex(ctx context.Context, idx loadedIndex)
 			return res, nil
 		}
 	}
+	if idx.tombstones > len(idx.live) {
+		res.unusable = fmt.Sprintf("%d of its %d nodes are deleted", idx.tombstones, idx.tombstones+len(idx.live))
+		return res, nil
+	}
+
+	// One streaming pass over embeddings counts vector dimensions and diffs
+	// stored ids against the snapshot without reading vector payloads.
+	cutoff := s.snapshotRefreshCutoff(ctx, idx.kind)
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, (length(vector) - 4) / 4, coalesce(datetime(created_at) >= ?, 0) FROM embeddings`, cutoff)
+	if err != nil {
+		return res, fmt.Errorf("list stored ids: %w", err)
+	}
+	unseen := make(map[string]struct{}, len(idx.live))
+	for id := range idx.live {
+		unseen[id] = struct{}{}
+	}
+	tableDims := map[int]int{}
+	tableRows := 0
+	var missing, refresh []string
+	var missingByDim map[int][]string
+	if indexDim == 0 {
+		missingByDim = map[int][]string{}
+	}
+	for rows.Next() {
+		var id string
+		var dim int
+		var recent bool
+		if err := rows.Scan(&id, &dim, &recent); err != nil {
+			_ = rows.Close()
+			return res, fmt.Errorf("list stored ids: %w", err)
+		}
+		tableDims[dim]++
+		tableRows++
+		if _, ok := unseen[id]; ok {
+			delete(unseen, id)
+			if recent && cutoff != "" {
+				refresh = append(refresh, id)
+			}
+			continue
+		}
+		if indexDim > 0 {
+			if dim != indexDim {
+				continue // a vector this index cannot hold; a rebuild would skip it too
+			}
+			missing = append(missing, id)
+		} else {
+			missingByDim[dim] = append(missingByDim[dim], id)
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return res, fmt.Errorf("list stored ids: %w", err)
+	}
+	if err := rows.Err(); err != nil {
+		return res, fmt.Errorf("list stored ids: %w", err)
+	}
+
 	if indexDim > 0 && tableDims[indexDim] == 0 && tableRows > 0 {
 		res.unusable = fmt.Sprintf("it holds %d-d vectors and the table has none", indexDim)
 		return res, nil
 	}
 	if indexDim == 0 {
 		indexDim = majorityDim(tableDims)
-	}
-	if idx.tombstones > len(idx.live) {
-		res.unusable = fmt.Sprintf("%d of its %d nodes are deleted", idx.tombstones, idx.tombstones+len(idx.live))
-		return res, nil
+		if indexDim > 0 {
+			missing = missingByDim[indexDim]
+		} else {
+			for _, ids := range missingByDim {
+				missing = append(missing, ids...)
+			}
+		}
 	}
 
 	// Counts first: the rows the index could hold against the ids it holds.
@@ -169,45 +224,6 @@ func (s *SQLiteStore) reconcileLoadedIndex(ctx context.Context, idx loadedIndex)
 	if diff := indexable - len(idx.live); diff > limit || -diff > limit {
 		res.unusable = fmt.Sprintf("it holds %d vectors and the table %d", len(idx.live), indexable)
 		return res, nil
-	}
-
-	// Then the ids, streamed: one pass, no vectors read.
-	cutoff := s.snapshotRefreshCutoff(ctx, idx.kind)
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, (length(vector) - 4) / 4, coalesce(datetime(created_at) >= ?, 0) FROM embeddings`, cutoff)
-	if err != nil {
-		return res, fmt.Errorf("list stored ids: %w", err)
-	}
-	unseen := make(map[string]struct{}, len(idx.live))
-	for id := range idx.live {
-		unseen[id] = struct{}{}
-	}
-	var missing, refresh []string
-	for rows.Next() {
-		var id string
-		var dim int
-		var recent bool
-		if err := rows.Scan(&id, &dim, &recent); err != nil {
-			_ = rows.Close()
-			return res, fmt.Errorf("list stored ids: %w", err)
-		}
-		if _, ok := unseen[id]; ok {
-			delete(unseen, id)
-			if recent && cutoff != "" {
-				refresh = append(refresh, id)
-			}
-			continue
-		}
-		if indexDim > 0 && dim != indexDim {
-			continue // a vector this index cannot hold; a rebuild would skip it too
-		}
-		missing = append(missing, id)
-	}
-	if err := rows.Close(); err != nil {
-		return res, fmt.Errorf("list stored ids: %w", err)
-	}
-	if err := rows.Err(); err != nil {
-		return res, fmt.Errorf("list stored ids: %w", err)
 	}
 
 	if touched := len(missing) + len(unseen); touched > limit {

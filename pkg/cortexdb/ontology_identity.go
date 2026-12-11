@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
+
+	"github.com/liliang-cn/cortexdb/v2/pkg/sqldialect"
 )
 
 // ontologyNodeID derives a graph node ID from an object type and a primary
@@ -181,7 +183,7 @@ func (db *DB) findOntologyNodeByName(ctx context.Context, compiled *compiledOnto
 	// store without an ontology behaves exactly as before.
 	rows, err := db.query(ctx,
 		`SELECT id, COALESCE(node_type,'') FROM graph_nodes
-		 WHERE content = ? AND id LIKE 'entity:%' ORDER BY id`, name)
+		 WHERE content = ? AND `+sqldialect.PrefixRangeClause(db.Dialect(), "id", EntityNodeIDPrefix)+` ORDER BY id`, name)
 	if err != nil {
 		return "", false, fmt.Errorf("resolve endpoint by name: %w", err)
 	}

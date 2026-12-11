@@ -147,7 +147,7 @@ func TestFindNodesAnswersAnAliasWithTheCanonicalEntity(t *testing.T) {
 // 0.6 s, once per call of a tool that follows aliases.
 func TestTheAliasReadUsesThePartialIndex(t *testing.T) {
 	db, _, ctx := aliasBrain(t)
-	rows, err := db.query(ctx, "EXPLAIN QUERY PLAN "+entityAliasScan)
+	rows, err := db.query(ctx, "EXPLAIN QUERY PLAN "+entityAliasScanQuery(db.Dialect()))
 	if err != nil {
 		t.Fatal(err)
 	}
