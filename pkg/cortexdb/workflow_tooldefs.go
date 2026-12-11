@@ -67,8 +67,8 @@ func toolWorkflowMemoryOpSchema(read bool) map[string]any {
 	what := "A write, applied when the node reports: memory (memory_save), knowledge (knowledge_save), entities (upsert_entities), relations (upsert_relations). Strings may hold {{input.<path>}} and {{output.<path>}}."
 	props := map[string]any{"args": toolMapSchema("The arguments of the CortexDB tool the op maps to.")}
 	if read {
-		ops = []string{"recall", "expand", "cypher", "find"}
-		what = "A read, resolved when the node is claimed: recall (knowledge_memory_recall), expand (expand_graph), cypher (graph_cypher_query), find (find_nodes). Strings may hold {{input.<path>}}."
+		ops = []string{"recall", "expand", "cypher", "find", "verify_claims", "check_sources", "shacl", "history", "conflicts", "capabilities"}
+		what = "A read, resolved when the node is claimed: recall (knowledge_memory_recall), expand (expand_graph), cypher (graph_cypher_query), find (find_nodes), verify_claims, check_sources, shacl, history, conflicts, or capabilities (capability_discover). Strings may hold {{input.<path>}}."
 		props["as"] = toolStringSchema("The input property the result is placed under. Required.")
 	}
 	props["op"] = toolEnumSchema("The operation.", ops...)
@@ -93,7 +93,18 @@ func toolWorkflowNodeSchema() map[string]any {
 		"branches":  map[string]any{"type": "object", "description": "On a decision: branch -> the nodes it starts, each of which lists the decision in after. At least two.", "additionalProperties": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}},
 		"validates": toolStringArraySchema("On a validation: the nodes it checks. Nothing that depends on them runs until it passes."),
 		"redo_from": toolStringSchema("On a validation: the node the work goes back to under the rework policy. Default: the first it validates."),
-		"priority":  toolIntegerSchema("Orders ready nodes under the priority order, highest first."),
+		"checks": map[string]any{
+			"type":        "array",
+			"description": "On a validation: deterministic vertical-graph verification checks (verify_claims, check_sources, shacl) evaluated on claim.",
+			"items": toolObjectSchema([]string{"kind"}, map[string]any{
+				"kind":         toolEnumSchema("Verification check kind.", WorkflowCheckVerifyClaims, WorkflowCheckSources, WorkflowCheckSHACL),
+				"args":         toolMapSchema("Arguments rendered with {{input.<path>}} templates and passed to the underlying verification tool."),
+				"allow_absent": toolBooleanSchema("verify_claims only: when true, absent claims do not fail the check; only contradicted claims fail."),
+				"max_uncited":  toolIntegerSchema("check_sources only: maximum unsupported sentences allowed before failing (default 0)."),
+			}),
+		},
+		"auto_validate": toolBooleanSchema("On a validation with checks: evaluate checks and auto-report the validation verdict during workflow_claim with no LLM call."),
+		"priority":      toolIntegerSchema("Orders ready nodes under the priority order, highest first."),
 	})
 }
 
@@ -147,9 +158,38 @@ func workflowToolDefinitions() []ToolDefinition {
 				"name":          toolStringSchema("The tool's name: letters, digits, _ . : -"),
 				"kind":          toolEnumSchema("What kind of side effect.", WorkflowToolAPI, WorkflowToolGraphWrite, WorkflowToolModel),
 				"description":   toolStringSchema("What it does."),
-				"input_schema":  toolJSONSchemaSchema("JSON Schema of the arguments."),
-				"output_schema": toolJSONSchemaSchema("JSON Schema of the result."),
-				"effect":        toolEnumSchema("Default: external for api, write for graph_write, read for model.", WorkflowEffectRead, WorkflowEffectWrite, WorkflowEffectExternal),
+				"input_schema":      toolJSONSchemaSchema("JSON Schema of the arguments."),
+				"output_schema":     toolJSONSchemaSchema("JSON Schema of the result."),
+				"effect":            toolEnumSchema("Default: external for api, write for graph_write, read for model.", WorkflowEffectRead, WorkflowEffectWrite, WorkflowEffectExternal),
+				"operates_on":       toolStringArraySchema("Entity or ontology object types this tool can operate on (e.g. [\"Service\", \"Deployment\"]). Projected into the vertical graph as Capability -[:OPERATES_ON]-> ObjectType."),
+				"requires_approval": toolBooleanSchema("Whether invoking this tool requires human or gate approval."),
+			}),
+		},
+		{
+			Name:        "capability_discover",
+			Description: "Discover agent capabilities projected into the vertical knowledge graph for an entity, object type, effect class, or approval policy.",
+			InputSchema: toolObjectSchema(nil, map[string]any{
+				"entity":                    toolStringSchema("Optional entity node ID or name (e.g. checkout-service). Resolves its vertical graph node type and ontology interfaces."),
+				"object_type":               toolStringSchema("Optional entity/object type (e.g. Service)."),
+				"effect":                    toolEnumSchema("Optional side-effect filter.", WorkflowEffectRead, WorkflowEffectWrite, WorkflowEffectExternal),
+				"exclude_approval_required": toolBooleanSchema("When true, omit capabilities that require approval."),
+				"include_schemas":           toolBooleanSchema("When true, include input_schema and output_schema for each capability."),
+			}),
+		},
+		{
+			Name:        "dual_graph_template_list",
+			Description: "List built-in Dual-Graph starter templates combining event-centric vertical ontologies, projected capability tools, and horizontal workflow DAGs.",
+			InputSchema: toolObjectSchema(nil, map[string]any{}),
+		},
+		{
+			Name:        "dual_graph_template_install",
+			Mutates:     true,
+			Description: "Install a built-in Dual-Graph starter template (incident_triage, verified_research, or change_impact): vertical ontology schema, capability-projected workflow tools, rework policy, and horizontal workflow DAG.",
+			InputSchema: toolObjectSchema([]string{"template"}, map[string]any{
+				"template":          toolEnumSchema("Starter template to install.", "incident_triage", "verified_research", "change_impact"),
+				"prefix":            toolStringSchema("Optional prefix applied to installed ontology, policy, tool, and workflow IDs."),
+				"activate_ontology": toolBooleanSchema("When true, activate the template's vertical ontology schema."),
+				"skip_ontology":     toolBooleanSchema("When true, install only the policy, tools, and workflow without modifying ontology schemas."),
 			}),
 		},
 		{
@@ -294,7 +334,7 @@ func workflowToolDefinitions() []ToolDefinition {
 }
 
 func (t *GraphRAGToolbox) callWorkflowTool(ctx context.Context, name string, input json.RawMessage) (any, bool, error) {
-	if !strings.HasPrefix(name, "workflow_") {
+	if !strings.HasPrefix(name, "workflow_") && name != "capability_discover" && !strings.HasPrefix(name, "dual_graph_") {
 		return nil, false, nil
 	}
 	decode := func(v any) error {
@@ -365,6 +405,14 @@ func (t *GraphRAGToolbox) callWorkflowTool(ctx context.Context, name string, inp
 	case "workflow_observations":
 		var req WorkflowObservationsRequest
 		return call(&req, func() (any, error) { return db.ListWorkflowObservations(ctx, req) })
+	case "capability_discover":
+		var req CapabilityDiscoverRequest
+		return call(&req, func() (any, error) { return db.DiscoverCapabilities(ctx, req) })
+	case "dual_graph_template_list":
+		return DualGraphTemplateListResponse{Templates: ListDualGraphTemplates()}, true, nil
+	case "dual_graph_template_install":
+		var req DualGraphTemplateInstallRequest
+		return call(&req, func() (any, error) { return db.InstallDualGraphTemplate(ctx, req) })
 	}
 	return nil, false, nil
 }
@@ -420,5 +468,22 @@ func addWorkflowMCPTools(server *mcp.Server, definitions map[string]ToolDefiniti
 	})
 	addGraphRAGMCPTool(server, definitions["workflow_observations"], func(ctx context.Context, req WorkflowObservationsRequest) (WorkflowObservationsResponse, error) {
 		return db.ListWorkflowObservations(ctx, req)
+	})
+	addGraphRAGMCPTool(server, definitions["capability_discover"], func(ctx context.Context, req CapabilityDiscoverRequest) (CapabilityDiscoverResponse, error) {
+		resp, err := db.DiscoverCapabilities(ctx, req)
+		if err != nil || resp == nil {
+			return CapabilityDiscoverResponse{}, err
+		}
+		return *resp, nil
+	})
+	addGraphRAGMCPTool(server, definitions["dual_graph_template_list"], func(ctx context.Context, _ struct{}) (DualGraphTemplateListResponse, error) {
+		return DualGraphTemplateListResponse{Templates: ListDualGraphTemplates()}, nil
+	})
+	addGraphRAGMCPTool(server, definitions["dual_graph_template_install"], func(ctx context.Context, req DualGraphTemplateInstallRequest) (DualGraphTemplateInstallResponse, error) {
+		resp, err := db.InstallDualGraphTemplate(ctx, req)
+		if err != nil || resp == nil {
+			return DualGraphTemplateInstallResponse{}, err
+		}
+		return *resp, nil
 	})
 }

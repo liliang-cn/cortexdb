@@ -23,10 +23,16 @@ import (
 
 // workflowMemoryReads maps a read op to the tool it runs.
 var workflowMemoryReads = map[string]string{
-	"recall": "knowledge_memory_recall",
-	"expand": "expand_graph",
-	"cypher": "graph_cypher_query",
-	"find":   "find_nodes",
+	"recall":        "knowledge_memory_recall",
+	"expand":        "expand_graph",
+	"cypher":        "graph_cypher_query",
+	"find":          "find_nodes",
+	"verify_claims": "verify_claims",
+	"check_sources": "check_against_sources",
+	"shacl":         "knowledge_graph_shacl_validate",
+	"history":       "graph_history",
+	"conflicts":     "memory_conflicts_scan",
+	"capabilities":  "capability_discover",
 }
 
 // workflowMemoryWrites maps a write op to the tool it runs.
@@ -182,6 +188,10 @@ func (db *DB) runWorkflowRead(ctx context.Context, op WorkflowMemoryOp, input ma
 	args, err := renderWorkflowArgs(op.Args, map[string]any{"input": input})
 	if err != nil {
 		return nil, err
+	}
+	// A read op must never mutate the store.
+	if op.Op == "conflicts" {
+		args["dry_run"] = true
 	}
 	return db.callWorkflowMemoryTool(ctx, workflowMemoryReads[op.Op], args)
 }

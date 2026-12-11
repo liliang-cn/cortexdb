@@ -353,6 +353,7 @@ func (t *GraphRAGToolbox) Definitions() []ToolDefinition {
 					"limit":             toolIntegerSchema("Optional node result limit."),
 					"relation_policies": toolRelationPoliciesSchema(),
 					"as_of":             toolStringSchema("Expand the graph as it stood at this RFC 3339 instant: edges retracted since are still followed."),
+					"boundary":          toolGraphBoundarySchema(),
 					"include_vectors":   toolBooleanSchema("Keep each node's embedding vector in the answer. Default false: vectors are left out."),
 				},
 			),

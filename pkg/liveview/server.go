@@ -330,6 +330,8 @@ func New(ctx context.Context, src *Source, interval time.Duration, activity bool
 	mux.HandleFunc("/api/analysis/query", s.serves(s.handleAnalysisQuery, PageAnalysis))
 	mux.HandleFunc("/api/stats", s.serves(s.handleStats, PageStats))
 	mux.HandleFunc("/api/stats/stream", s.serves(s.handleStatsStream, PageStats))
+	mux.HandleFunc("/api/workflows", s.serves(s.handleWorkflows, PageWorkflows))
+	mux.HandleFunc("/api/workflows/get", s.serves(s.handleWorkflowGet, PageWorkflows))
 	s.mux = mux
 
 	go s.poll(ctx)

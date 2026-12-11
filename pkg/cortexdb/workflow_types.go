@@ -108,8 +108,15 @@ type WorkflowTool struct {
 	InputSchema  map[string]any `json:"input_schema"`
 	OutputSchema map[string]any `json:"output_schema,omitempty"`
 	// Effect is read, write or external.
-	Effect    string    `json:"effect,omitempty"`
-	CreatedAt time.Time `json:"created_at,omitzero"`
+	Effect string `json:"effect,omitempty"`
+	// OperatesOn lists entity/object types in the vertical knowledge graph that
+	// this tool can inspect or mutate (e.g. ["Service", "Deployment"]).
+	// Projected as Capability -[:OPERATES_ON]-> ObjectType in the vertical graph.
+	OperatesOn []string `json:"operates_on,omitempty"`
+	// RequiresApproval marks tools that require human or gate approval before
+	// execution.
+	RequiresApproval bool      `json:"requires_approval,omitempty"`
+	CreatedAt        time.Time `json:"created_at,omitzero"`
 }
 
 // WorkflowPolicy is a named, versioned rule set the graph advances under.
@@ -205,8 +212,32 @@ type WorkflowNode struct {
 	// first node it validates).
 	Validates []string `json:"validates,omitempty"`
 	RedoFrom  string   `json:"redo_from,omitempty"`
+	// Checks, on a validation node, are deterministic vertical-graph
+	// verification rules (verify_claims, check_sources, shacl) evaluated
+	// against the node's resolved input. When AutoValidate is true, Claim
+	// evaluates Checks and reports the validation verdict automatically with
+	// no LLM call, triggering rework on failure or unblocking downstream on
+	// success.
+	Checks       []WorkflowGraphCheck `json:"checks,omitempty"`
+	AutoValidate bool                 `json:"auto_validate,omitempty"`
 	// Priority orders ready nodes under the priority order, highest first.
 	Priority int `json:"priority,omitempty"`
+}
+
+// WorkflowGraphCheck is one deterministic vertical-graph check attached to a
+// validation node.
+type WorkflowGraphCheck struct {
+	// Kind is "verify_claims", "check_sources", or "shacl".
+	Kind string `json:"kind"`
+	// Args are passed to the underlying CortexDB verification tool after
+	// rendering {{input.<path>}} templates.
+	Args map[string]any `json:"args,omitempty"`
+	// AllowAbsent (verify_claims only): when true, absent claims do not fail
+	// the check and only contradicted claims fail it.
+	AllowAbsent bool `json:"allow_absent,omitempty"`
+	// MaxUncited (check_sources only): maximum unsupported sentences allowed
+	// before failing (default 0).
+	MaxUncited int `json:"max_uncited,omitempty"`
 }
 
 // WorkflowMemory is a node's declared reads and writes.

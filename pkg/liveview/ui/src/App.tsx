@@ -19,6 +19,7 @@ import { SHELL_TEXT } from "@/lib/shellStrings";
 // than with every page. (The graph page lazy-loads its two views' scenes, the
 // graph and the library, and three with them.)
 const RecallsPage = lazy(() => import("@/pages/RecallsPage").then((m) => ({ default: m.RecallsPage })));
+const WorkflowsPage = lazy(() => import("@/pages/WorkflowsPage").then((m) => ({ default: m.WorkflowsPage })));
 const OntologyPage = lazy(() => import("@/pages/OntologyPage").then((m) => ({ default: m.OntologyPage })));
 
 const AnalysisPage = lazy(() => import("@/pages/AnalysisPage").then((m) => ({ default: m.AnalysisPage })));
@@ -66,6 +67,7 @@ export function App() {
           <Route path="entity" element={<EntityPage />} />
           {shown("/activity") && <Route path="activity" element={<ActivityPage />} />}
           {shown("/recalls") && <Route path="recalls" element={<Loading><RecallsPage /></Loading>} />}
+          {shown("/workflows") && <Route path="workflows" element={<Loading><WorkflowsPage /></Loading>} />}
           {shown("/library") && <Route path="library" element={<ToLibraryView />} />}
           {shown("/ontology") && <Route path="ontology" element={<Loading><OntologyPage /></Loading>} />}
           {shown("/ontology-history") && <Route path="ontology-history" element={<ToVersionsTab />} />}

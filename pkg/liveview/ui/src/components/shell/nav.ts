@@ -1,4 +1,4 @@
-import { Activity, ChartColumn, Gauge, GitCommitHorizontal, Network, ScanSearch, Shapes, type LucideIcon } from "lucide-react";
+import { Activity, ChartColumn, Gauge, GitCommitHorizontal, Network, ScanSearch, Shapes, Workflow, type LucideIcon } from "lucide-react";
 import { hiddenPages, routeShown } from "@/lib/pages";
 import type { NavKey } from "@/lib/shellStrings";
 
@@ -23,6 +23,7 @@ export const NAV_GROUPS: NavItem[][] = [
   ],
   [
     { to: "/recalls", icon: ScanSearch },
+    { to: "/workflows", icon: Workflow },
     { to: "/ontology", icon: Shapes },
     { to: "/analysis", icon: ChartColumn },
     { to: "/stats", icon: Gauge },

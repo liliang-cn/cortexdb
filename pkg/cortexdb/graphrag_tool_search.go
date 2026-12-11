@@ -321,6 +321,13 @@ func (t *GraphRAGToolbox) ExpandGraph(ctx context.Context, req ToolExpandGraphRe
 	// caller is served (walkAdmit): what it reaches, and the score of the
 	// best path to it, are those of the caller's part of the graph.
 	admit := t.db.walkAdmit(ctx)
+	boundary, err := compileGraphBoundary(ctx, t.db, req.Boundary, seeds)
+	if err != nil {
+		return nil, err
+	}
+	if boundary != nil {
+		admit = boundary.wrap(t.db, admit)
+	}
 	for _, nodeID := range seeds {
 		if nodeID == "" {
 			continue
@@ -367,6 +374,7 @@ func (t *GraphRAGToolbox) ExpandGraph(ctx context.Context, req ToolExpandGraphRe
 	}
 	nodes, edges := t.db.withoutExpiredDocuments(ctx, subgraph.Nodes, subgraph.Edges, scores)
 	nodes, edges = ofTypes(nodes, edges, scores, nodeTypes, seeds)
+	edges = boundary.filterSubgraphEdges(edges)
 	return &ToolExpandGraphResponse{Nodes: toolNodes(nodes, req.IncludeVectors), Edges: edges, Scores: scores}, nil
 }
 

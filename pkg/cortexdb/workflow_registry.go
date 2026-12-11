@@ -122,6 +122,7 @@ func (db *DB) RegisterWorkflowTool(ctx context.Context, tool WorkflowTool) (Work
 			return WorkflowTool{}, fmt.Errorf("cortexdb: register tool %s: output schema: %w", tool.Name, err)
 		}
 	}
+	tool.OperatesOn = normalizeCapabilityTargets(tool.OperatesOn)
 	err := db.workflowTx(ctx, func(t *wfTx) error {
 		var latest sql.NullInt64
 		if err := t.queryRow(ctx, `SELECT MAX(version) FROM workflow_tools WHERE name = ?`, tool.Name).Scan(&latest); err != nil {
@@ -138,6 +139,9 @@ func (db *DB) RegisterWorkflowTool(ctx context.Context, tool WorkflowTool) (Work
 		return err
 	})
 	if err != nil {
+		return WorkflowTool{}, fmt.Errorf("cortexdb: register tool %s: %w", tool.Name, err)
+	}
+	if err := db.ProjectWorkflowToolCapability(ctx, tool); err != nil {
 		return WorkflowTool{}, fmt.Errorf("cortexdb: register tool %s: %w", tool.Name, err)
 	}
 	return tool, nil

@@ -231,6 +231,9 @@ type ToolExpandGraphRequest struct {
 	RelationPolicies graph.RelationPolicies `json:"relation_policies,omitempty"`
 	// AsOf expands the graph as it stood at this RFC 3339 instant.
 	AsOf string `json:"as_of,omitempty"`
+	// Boundary constrains the traversal to a contextual domain or time window
+	// (hub stop types, excluded node/edge types, property equality, time range).
+	Boundary *GraphBoundary `json:"boundary,omitempty"`
 	// IncludeVectors keeps each node's embedding in the answer; left out by
 	// default, as an agent has no use for hundreds of floats per node.
 	IncludeVectors bool `json:"include_vectors,omitempty"`

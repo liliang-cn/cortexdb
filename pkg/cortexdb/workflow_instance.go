@@ -193,6 +193,15 @@ func (db *DB) ClaimWorkflowNodes(ctx context.Context, req WorkflowClaimRequest) 
 				results[i].err = fmt.Errorf("input does not meet the contract: %w", err)
 			}
 		}
+		if results[i].err == nil && p.spec.Kind == WorkflowValidation && len(p.spec.Checks) > 0 {
+			passed, summary, cerr := db.evaluateWorkflowGraphChecks(ctx, p.spec.Checks, in)
+			if cerr != nil {
+				results[i].err = fmt.Errorf("validation checks: %w", cerr)
+			} else {
+				in["_checks"] = summary
+				in["_checks_passed"] = passed
+			}
+		}
 		results[i].input, results[i].reads = in, reads
 	}
 
@@ -225,12 +234,40 @@ func (db *DB) ClaimWorkflowNodes(ctx context.Context, req WorkflowClaimRequest) 
 	if err != nil {
 		return WorkflowClaimResponse{}, fmt.Errorf("cortexdb: claim: %w", err)
 	}
+	autoReported := false
 	for i, p := range picked {
 		if results[i].err != nil {
 			continue
 		}
 		p.claim.Input = results[i].input
+		if p.spec.Kind == WorkflowValidation && p.spec.AutoValidate && len(p.spec.Checks) > 0 {
+			passed, _ := results[i].input["_checks_passed"].(bool)
+			summary, _ := results[i].input["_checks"].(map[string]any)
+			reason := ""
+			if !passed {
+				reason = strings.Join(stringsFromAny(summary["failures"]), "; ")
+			}
+			if _, rerr := db.ReportWorkflowNode(ctx, WorkflowReportRequest{
+				InstanceID: p.claim.InstanceID,
+				NodeID:     p.claim.NodeID,
+				Lease:      p.claim.Lease,
+				Status:     WorkflowDone,
+				Passed:     &passed,
+				Reason:     reason,
+				Output:     summary,
+			}); rerr != nil {
+				return WorkflowClaimResponse{}, fmt.Errorf("cortexdb: claim: auto-validate %s: %w", p.claim.NodeID, rerr)
+			}
+			autoReported = true
+			continue
+		}
 		resp.Claims = append(resp.Claims, p.claim)
+	}
+	// If auto-validation nodes just resolved themselves and left no manual
+	// claims in this batch, immediately claim whatever they unblocked (the
+	// downstream node on pass, or the upstream rework node on fail).
+	if autoReported && len(resp.Claims) == 0 {
+		return db.ClaimWorkflowNodes(ctx, req)
 	}
 	if len(resp.Claims) == 0 && resp.Waiting == "" {
 		resp.Waiting = "the nodes picked failed to resolve their input"

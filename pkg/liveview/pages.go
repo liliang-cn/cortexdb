@@ -60,13 +60,16 @@ const (
 	// rows per store, size on disk, the vector index, and the memory of the
 	// process holding the store.
 	PageStats Page = "stats"
+	// PageWorkflows is the horizontal workflow graph and capability projection
+	// linked to the vertical knowledge graph.
+	PageWorkflows Page = "workflows"
 )
 
 // optionalPages is every page WithoutPages accepts.
 var optionalPages = map[Page]bool{
 	PageChanges: true, PageActivity: true, PageRecalls: true,
 	PageLibrary: true, PageOntology: true, PageVersions: true,
-	PageAnalysis: true, PageStats: true,
+	PageAnalysis: true, PageStats: true, PageWorkflows: true,
 }
 
 // Option configures a view built by New or Start.
