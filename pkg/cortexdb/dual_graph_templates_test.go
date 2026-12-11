@@ -115,4 +115,29 @@ func TestDualGraphTemplatesInstallAndRun(t *testing.T) {
 	if prefixed.WorkflowID != "team_a_change-impact" || prefixed.OntologySchemaID != "" {
 		t.Fatalf("unexpected prefixed install: %+v", prefixed)
 	}
+
+	// Verify claim/sentence array item schemas are strictly typed for structured LLM outputs.
+	wf, err := db.GetWorkflowDefinition(ctx, "incident-triage")
+	if err != nil {
+		t.Fatalf("get incident-triage: %v", err)
+	}
+	var diagNode *WorkflowNode
+	for i := range wf.Nodes {
+		if wf.Nodes[i].ID == "diagnose" {
+			diagNode = &wf.Nodes[i]
+			break
+		}
+	}
+	if diagNode == nil {
+		t.Fatalf("missing diagnose node")
+	}
+	props, _ := diagNode.OutputSchema["properties"].(map[string]any)
+	claimsProp, _ := props["claims"].(map[string]any)
+	items, _ := claimsProp["items"].(map[string]any)
+	itemProps, _ := items["properties"].(map[string]any)
+	for _, field := range []string{"subject", "relation", "object"} {
+		if _, ok := itemProps[field]; !ok {
+			t.Fatalf("expected claims.items.properties.%s in incident-triage diagnose schema, got %+v", field, claimsProp)
+		}
+	}
 }
