@@ -179,6 +179,37 @@ func dualGraphReworkPolicy() WorkflowPolicy {
 	}
 }
 
+func dualGraphClaimsSchema() map[string]any {
+	return map[string]any{
+		"type":        "array",
+		"description": "Structured (subject, relation, object) claims verified against the vertical knowledge graph.",
+		"items": map[string]any{
+			"type":     "object",
+			"required": []any{"subject", "relation", "object"},
+			"properties": map[string]any{
+				"subject":  map[string]any{"type": "string", "description": "Subject entity name or node ID (e.g. checkout-service or svc:checkout)."},
+				"relation": map[string]any{"type": "string", "description": "Graph edge/relation type (e.g. DEPENDS_ON, USES_DATABASE, DEPLOYED_TO)."},
+				"object":   map[string]any{"type": "string", "description": "Object entity name or node ID (e.g. payments-db or prod)."},
+			},
+		},
+	}
+}
+
+func dualGraphCitedSentencesSchema() map[string]any {
+	return map[string]any{
+		"type":        "array",
+		"description": "Sentences verified deterministically against their cited document or chunk IDs.",
+		"items": map[string]any{
+			"type":     "object",
+			"required": []any{"text", "sources"},
+			"properties": map[string]any{
+				"text":    map[string]any{"type": "string", "description": "Single factual sentence."},
+				"sources": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Cited document or chunk IDs."},
+			},
+		},
+	}
+}
+
 func builtinDualGraphTemplates() []dualGraphTemplateSpec {
 	return []dualGraphTemplateSpec{
 		incidentTriageTemplate(),
@@ -424,7 +455,7 @@ func incidentTriageTemplate() dualGraphTemplateSpec {
 			{
 				ID:    "diagnose",
 				Kind:  WorkflowReasoning,
-				Name:  "Synthesize root-cause diagnosis and structured claims",
+				Name:  "Synthesize root-cause diagnosis and structured (subject, relation, object) claims using exact entity names and edge types (DEPENDS_ON, USES_DATABASE, DEPLOYED_TO)",
 				After: []string{"gather_context", "collect_signals"},
 				Bind: map[string]string{
 					"context_summary": "gather_context.output.context_summary",
@@ -435,7 +466,7 @@ func incidentTriageTemplate() dualGraphTemplateSpec {
 					"required": []any{"root_cause", "claims"},
 					"properties": map[string]any{
 						"root_cause": map[string]any{"type": "string"},
-						"claims":     map[string]any{"type": "array"},
+						"claims":     dualGraphClaimsSchema(),
 						"runbook_id": map[string]any{"type": "string"},
 					},
 				},
@@ -615,7 +646,7 @@ func verifiedResearchTemplate() dualGraphTemplateSpec {
 					"required": []any{"summary", "sentences"},
 					"properties": map[string]any{
 						"summary":   map[string]any{"type": "string"},
-						"sentences": map[string]any{"type": "array"},
+						"sentences": dualGraphCitedSentencesSchema(),
 					},
 				},
 			},
@@ -815,7 +846,7 @@ func changeImpactTemplate() dualGraphTemplateSpec {
 					"required": []any{"risk_level", "claims"},
 					"properties": map[string]any{
 						"risk_level": map[string]any{"type": "string"},
-						"claims":     map[string]any{"type": "array"},
+						"claims":     dualGraphClaimsSchema(),
 					},
 				},
 			},
