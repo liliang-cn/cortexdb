@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.181.1] - 2026-12-11
+
+### Fixed
+
+- Tightened `claims` (`{subject, relation, object}`) and `sentences` (`{text, sources}`) item schemas and diagnosis prompt wording in built-in Dual-Graph starter templates (`incident_triage`, `verified_research`, `change_impact`) so structured LLM outputs map directly onto `verify_claims` and `check_against_sources` (#295).
+
 ## [2.181.0] - 2026-12-11
 
 ### Added
