@@ -882,6 +882,11 @@ func (t *GraphRAGToolbox) UpsertRelations(ctx context.Context, req ToolUpsertRel
 					len(response.Rejected), response.Rejected)
 			}
 		}
+		if len(result.ClosedEdges) > 0 {
+			if _, err := t.db.RaiseClosedEdgeReviews(ctx, result.ClosedEdges); err != nil {
+				return nil, fmt.Errorf("raise closed-edge reviews: %w", err)
+			}
+		}
 	}
 
 	return response, nil

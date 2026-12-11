@@ -33,6 +33,9 @@ type BatchResult struct {
 	SuccessCount int
 	FailedCount  int
 	Errors       []error
+	// ClosedEdges lists prior edges closed by write-time single-valued
+	// supersession during this batch, in closure order.
+	ClosedEdges []ClosedEdge
 }
 
 // Err returns the per-row failures of a batch joined into a single error, or nil
@@ -285,9 +288,11 @@ func (g *GraphStore) UpsertEdgesBatch(ctx context.Context, edges []*GraphEdge) (
 
 		at, recorded := g.versionStamps(edge.ValidFrom)
 		if rule, ok := supersessionFrom(ctx); ok {
-			if err = g.supersedePriorEdges(ctx, tx, rule, edge, at, recorded); err != nil {
+			closed, err := g.supersedePriorEdges(ctx, tx, rule, edge, at, recorded)
+			if err != nil {
 				return nil, err
 			}
+			result.ClosedEdges = append(result.ClosedEdges, closed...)
 		}
 		if _, err = archive.ExecContext(ctx, archiveEdgeVersionArgs(ctx, at, recorded, edge.ID, edge.FromNodeID, edge.ToNodeID,
 			edge.EdgeType, edge.Weight, string(propertiesJSON))...); err != nil {
@@ -760,9 +765,11 @@ func (g *GraphStore) upsertEdgesBatchTx(ctx context.Context, tx *sql.Tx, edges [
 
 		at, recorded := g.versionStamps(edge.ValidFrom)
 		if rule, ok := supersessionFrom(ctx); ok {
-			if err = g.supersedePriorEdges(ctx, tx, rule, edge, at, recorded); err != nil {
+			closed, err := g.supersedePriorEdges(ctx, tx, rule, edge, at, recorded)
+			if err != nil {
 				return nil, err
 			}
+			result.ClosedEdges = append(result.ClosedEdges, closed...)
 		}
 		if _, err = archive.ExecContext(ctx, archiveEdgeVersionArgs(ctx, at, recorded, edge.ID, edge.FromNodeID, edge.ToNodeID,
 			edge.EdgeType, edge.Weight, string(propertiesJSON))...); err != nil {

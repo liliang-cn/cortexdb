@@ -14,6 +14,7 @@
 //	CORTEXDB_HTTP_ADDR   also serve REST + /metrics + /healthz + /debug/vars here
 //	                     (/metrics includes brain_stats: process memory, store size, rows)
 //	CORTEXDB_EMBED_PROBE_SECONDS  probe the embedder this often (default 60, 0 off)
+//	CORTEXDB_CONFLICT_SCAN_SECONDS run incremental memory conflict scans this often (default 0, off)
 //	CORTEXDB_RECALL_LOG  1 keeps a log of recalls (queries included; off by default)
 //	CORTEXDB_LOG_FORMAT  text (logfmt, default) or json
 //	CORTEXDB_LOG_LEVEL   debug, info (default), warn or error
@@ -167,6 +168,10 @@ func main() {
 		}
 	}()
 	registerBrainMetrics(metrics, db)
+	if judge, desc := newEnvConflictJudge(); judge != nil {
+		db.SetMemoryConflictJudge(judge)
+		log.Printf("conflict judge: %s", desc)
+	}
 
 	lis, err := net.Listen("tcp", *addr)
 	if err != nil {
@@ -204,6 +209,10 @@ func main() {
 		if every := envSeconds("CORTEXDB_EMBED_PROBE_SECONDS", 60); every > 0 {
 			go probeEmbedderEvery(ctx, db, metrics, every, 10*time.Second)
 		}
+	}
+	if every := envSeconds("CORTEXDB_CONFLICT_SCAN_SECONDS", 0); every > 0 {
+		log.Printf("conflict scan schedule: every %s", every)
+		go scanConflictsEvery(ctx, db, every, 2*time.Minute, log.Printf)
 	}
 	go func() {
 		<-ctx.Done()

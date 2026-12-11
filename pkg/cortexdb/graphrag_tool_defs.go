@@ -580,6 +580,7 @@ func (t *GraphRAGToolbox) Definitions() []ToolDefinition {
 	definitions = append(definitions, ontologyToolDefinitions()...)
 	definitions = append(definitions, KnowledgeMemoryToolDefinitions()...)
 	definitions = append(definitions, contractToolDefinitions()...)
+	definitions = append(definitions, memoryConflictToolDefinitions()...)
 	// --- decision ledger (pkg/cortexdb/decision_tooldefs.go) ---
 	definitions = append(definitions, decisionToolDefinitions()...)
 	// --- end decision ledger ---
@@ -958,6 +959,18 @@ func (t *GraphRAGToolbox) Call(ctx context.Context, name string, input json.RawM
 			return nil, fmt.Errorf("decode %s: %w", name, err)
 		}
 		return t.db.NeedsAttentionTool(ctx, req)
+	case "memory_conflicts_scan":
+		var req MemoryConflictsScanRequest
+		if err := json.Unmarshal(input, &req); err != nil {
+			return nil, fmt.Errorf("decode %s: %w", name, err)
+		}
+		return t.db.ScanMemoryConflictsTool(ctx, req)
+	case "memory_conflict_resolve":
+		var req MemoryConflictResolveRequest
+		if err := json.Unmarshal(input, &req); err != nil {
+			return nil, fmt.Errorf("decode %s: %w", name, err)
+		}
+		return t.db.ResolveMemoryConflictTool(ctx, req)
 	case "fact_provenance":
 		var req ToolFactProvenanceRequest
 		if err := json.Unmarshal(input, &req); err != nil {

@@ -1142,25 +1142,23 @@ func memoryExpired(record MemoryRecord) bool {
 }
 
 // saveMemoryGraph writes the entities and relations a caller attached to a
-// memory. Best-effort ordering: entities first so relation endpoints exist,
-// though UpsertRelations backfills either way.
+// saveMemoryGraph attaches the memory's graph entities and relations to its
+// memory:<id> node. Best-effort ordering: entities first so relation endpoints
+// exist, though UpsertRelations validates endpoints either way.
 func (db *DB) saveMemoryGraph(ctx context.Context, req MemorySaveRequest) error {
 	if len(req.Entities) == 0 && len(req.Relations) == 0 {
 		return nil
 	}
 	tools := db.GraphRAGTools()
+	// Give the memory a graph node of its own so both its entities (via mention
+	// edges) and its relations (via chunk_ids) point back to the memory that
+	// asserted them, putting memories on the same footing as knowledge chunks.
+	nodeID := memoryGraphNodeID(req.MemoryID)
+	grade, _ := gradeOfSave(req)
+	if err := db.upsertMemoryNode(ctx, tools, nodeID, req.Content, grade); err != nil {
+		return err
+	}
 	if len(req.Entities) > 0 {
-		// The entities used to be written with nothing joining them to the memory
-		// that asserted them: mention edges hang off ChunkIDs, and this passed
-		// none. The graph grew entity nodes that no memory pointed at, so entity
-		// hints could never lead back to a memory and memory search had no graph
-		// to search. Giving the memory a node of its own and mentioning it from
-		// each entity puts memories on the same footing as knowledge chunks.
-		nodeID := memoryGraphNodeID(req.MemoryID)
-		grade, _ := gradeOfSave(req)
-		if err := db.upsertMemoryNode(ctx, tools, nodeID, req.Content, grade); err != nil {
-			return err
-		}
 		entities := make([]ToolEntityInput, 0, len(req.Entities))
 		for _, entity := range req.Entities {
 			entity.ChunkIDs = appendUniqueString(entity.ChunkIDs, nodeID)
@@ -1171,7 +1169,12 @@ func (db *DB) saveMemoryGraph(ctx context.Context, req MemorySaveRequest) error 
 		}
 	}
 	if len(req.Relations) > 0 {
-		if _, err := tools.UpsertRelations(ctx, ToolUpsertRelationsRequest{Relations: req.Relations}); err != nil {
+		relations := make([]ToolRelationInput, 0, len(req.Relations))
+		for _, rel := range req.Relations {
+			rel.ChunkIDs = appendUniqueString(rel.ChunkIDs, nodeID)
+			relations = append(relations, rel)
+		}
+		if _, err := tools.UpsertRelations(ctx, ToolUpsertRelationsRequest{Relations: relations}); err != nil {
 			return fmt.Errorf("save memory relations: %w", err)
 		}
 	}

@@ -26,10 +26,32 @@ package graph
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
 )
+
+// ClosedEdge describes an edge closed by write-time single-valued supersession
+// or an explicit supersede. It carries the closed edge's properties (including
+// provenance like chunk_ids and document_id) alongside what closed it, so
+// higher layers can raise the records that supported it for review.
+type ClosedEdge struct {
+	ID            string
+	FromNodeID    string
+	ToNodeID      string
+	EdgeType      string
+	Properties    map[string]interface{}
+	SupersededBy  string
+	NewFromNodeID string
+	NewToNodeID   string
+	NewEdgeType   string
+	NewProperties map[string]interface{}
+	Producer      string
+	SchemaID      string
+	SchemaVersion int
+	ClosedAt      time.Time
+}
 
 // Supersession is the rule a write applies to the facts it contradicts.
 type Supersession struct {
@@ -70,45 +92,50 @@ func supersessionFrom(ctx context.Context) (Supersession, bool) {
 }
 
 // supersedePriorEdges moves every live edge from the same subject with the same
-// type and a different object into history, superseded by edge.
-func (g *GraphStore) supersedePriorEdges(ctx context.Context, tx *sql.Tx, rule Supersession, edge *GraphEdge, at, recorded time.Time) error {
+// type and a different object into history, superseded by edge, and returns the
+// closed edges so callers can raise their supporting records for review.
+func (g *GraphStore) supersedePriorEdges(ctx context.Context, tx *sql.Tx, rule Supersession, edge *GraphEdge, at, recorded time.Time) ([]ClosedEdge, error) {
 	if rule.SingleValued == nil || (rule.Candidate != nil && !rule.Candidate(edge.EdgeType)) {
-		return nil
+		return nil, nil
 	}
 	var subjectType sql.NullString
 	if err := tx.QueryRowContext(ctx, g.dialect.Rebind(`SELECT node_type FROM graph_nodes WHERE id = ?`), edge.FromNodeID).Scan(&subjectType); err != nil && err != sql.ErrNoRows {
-		return fmt.Errorf("cortexdb/graph: supersede prior edges: %w", err)
+		return nil, fmt.Errorf("cortexdb/graph: supersede prior edges: %w", err)
 	}
 	if !rule.SingleValued(edge.EdgeType, subjectType.String) {
-		return nil
+		return nil, nil
 	}
 	closedMarker := g.dialect.JSONTextGuarded("properties", "valid_to")
 	rows, err := tx.QueryContext(ctx, g.dialect.Rebind(`
-		SELECT id, valid_from FROM graph_edges
+		SELECT id, from_node_id, to_node_id, edge_type, COALESCE(properties, ''), valid_from FROM graph_edges
 		WHERE from_node_id = ? AND edge_type = ? AND id <> ? AND to_node_id <> ?
 		  AND `+closedMarker+` IS NULL`),
 		edge.FromNodeID, edge.EdgeType, edge.ID, edge.ToNodeID)
 	if err != nil {
-		return fmt.Errorf("cortexdb/graph: supersede prior edges: %w", err)
+		return nil, fmt.Errorf("cortexdb/graph: supersede prior edges: %w", err)
 	}
 	type prior struct {
-		id        string
-		validFrom time.Time
+		id         string
+		fromNodeID string
+		toNodeID   string
+		edgeType   string
+		propsRaw   string
+		validFrom  time.Time
 	}
 	var priors []prior
 	for rows.Next() {
 		var p prior
 		var vf sql.NullTime
-		if err := rows.Scan(&p.id, &vf); err != nil {
+		if err := rows.Scan(&p.id, &p.fromNodeID, &p.toNodeID, &p.edgeType, &p.propsRaw, &vf); err != nil {
 			_ = rows.Close()
-			return fmt.Errorf("cortexdb/graph: supersede prior edges: %w", err)
+			return nil, fmt.Errorf("cortexdb/graph: supersede prior edges: %w", err)
 		}
 		p.validFrom = nullTime(vf)
 		priors = append(priors, p)
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
-		return err
+		return nil, err
 	}
 	_ = rows.Close()
 
@@ -120,6 +147,7 @@ func (g *GraphStore) supersedePriorEdges(ctx context.Context, tx *sql.Tx, rule S
 		Reason: ReasonSuperseded, SupersededBy: edge.ID, Producer: producer,
 		SchemaID: rule.SchemaID, SchemaVersion: rule.SchemaVersion,
 	}
+	closed := make([]ClosedEdge, 0, len(priors))
 	for _, p := range priors {
 		// The old value ends where the new one begins. A new value stated as
 		// true from before the old one began cannot end it earlier than it
@@ -135,11 +163,31 @@ func (g *GraphStore) supersedePriorEdges(ctx context.Context, tx *sql.Tx, rule S
 			SELECT id, from_node_id, to_node_id, edge_type, weight, properties, vector, created_at,
 			       valid_from, COALESCE(valid_to, ?), recorded_at, retracted_at, `+invalidationPlaceholders+`
 			FROM graph_edges WHERE id = ?`), args...); err != nil {
-			return fmt.Errorf("cortexdb/graph: archive superseded edge %s: %w", p.id, err)
+			return nil, fmt.Errorf("cortexdb/graph: archive superseded edge %s: %w", p.id, err)
 		}
 		if _, err := tx.ExecContext(ctx, g.dialect.Rebind(`DELETE FROM graph_edges WHERE id = ?`), p.id); err != nil {
-			return fmt.Errorf("cortexdb/graph: close superseded edge %s: %w", p.id, err)
+			return nil, fmt.Errorf("cortexdb/graph: close superseded edge %s: %w", p.id, err)
 		}
+		var props map[string]interface{}
+		if p.propsRaw != "" {
+			_ = json.Unmarshal([]byte(p.propsRaw), &props)
+		}
+		closed = append(closed, ClosedEdge{
+			ID:            p.id,
+			FromNodeID:    p.fromNodeID,
+			ToNodeID:      p.toNodeID,
+			EdgeType:      p.edgeType,
+			Properties:    props,
+			SupersededBy:  edge.ID,
+			NewFromNodeID: edge.FromNodeID,
+			NewToNodeID:   edge.ToNodeID,
+			NewEdgeType:   edge.EdgeType,
+			NewProperties: edge.Properties,
+			Producer:      producer,
+			SchemaID:      rule.SchemaID,
+			SchemaVersion: rule.SchemaVersion,
+			ClosedAt:      closeAt,
+		})
 	}
-	return nil
+	return closed, nil
 }

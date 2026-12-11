@@ -135,6 +135,8 @@ var toolWrites = map[string]bool{
 	// able to mark something verified without anything having checked it.
 	"contract_tally":           false,
 	"contract_needs_attention": false,
+	"memory_conflicts_scan":    true, // writes held ConflictReview nodes unless dry_run
+	"memory_conflict_resolve":  true, // writes supersede chain and resolution decision
 
 	// The decision ledger. Recording writes a node and its edges; the other
 	// two walk what is already there. decision_chain is the one worth saying
@@ -223,7 +225,7 @@ var toolWrites = map[string]bool{
 // table so that a tool added without a decision cannot slip through by sharing
 // a name with one already listed, and so that a tool quietly disappearing is
 // noticed too. Change it in the same commit that adds the tool and its row.
-const toolCount = 135
+const toolCount = 137
 
 // TestEveryToolDeclaresWhetherItWrites is the test the Mutates doc comment
 // promises: it makes forgetting impossible rather than merely unlikely.
@@ -350,6 +352,8 @@ var toolEffects = map[string]struct{ idempotent, destructive bool }{
 	"knowledge_graph_query":         {false, true}, // a SPARQL update may delete
 	"knowledge_graph_shacl_rules":   {true, true},
 	"memory_save":                   {true, true}, "memory_update": {true, true}, "memory_delete": {true, true},
+	"memory_conflicts_scan":         {true, false}, // raises idempotent held review nodes; never supersedes or deletes
+	"memory_conflict_resolve":       {false, true}, // accept supersedes memories and mutates review state
 	"decision_record": {false, false}, "execution_run_start": {false, false},
 	"execution_step_begin": {false, false}, "execution_step_end": {false, false},
 	"execution_step_record": {false, false}, "execution_run_finish": {false, false},
