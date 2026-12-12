@@ -182,15 +182,31 @@ func (g *GraphStore) ScoredNeighbors(ctx context.Context, nodeID string, opts Tr
 	return scored, nil
 }
 
-// ShortestPath finds the shortest path between two nodes using BFS
+// DefaultMaxShortestPathDepth bounds ShortestPath / ShortestPathAdmitting so
+// disconnected or distant endpoints on large graphs cannot trigger an unbounded
+// whole-graph BFS.
+const DefaultMaxShortestPathDepth = 16
+
+// ShortestPath finds the shortest path between two nodes using BFS, bounded by
+// DefaultMaxShortestPathDepth hops.
 func (g *GraphStore) ShortestPath(ctx context.Context, fromID, toID string) (*PathResult, error) {
 	return g.ShortestPathAdmitting(ctx, fromID, toID, nil)
 }
 
 // ShortestPathAdmitting is ShortestPath over the part of the graph admit
-// lets the walk take: the shortest path that part holds, or none. With a
-// nil admit it is ShortestPath.
+// lets the walk take: the shortest path that part holds within
+// DefaultMaxShortestPathDepth hops, or none. With a nil admit it is ShortestPath.
 func (g *GraphStore) ShortestPathAdmitting(ctx context.Context, fromID, toID string, admit StepFilter) (*PathResult, error) {
+	return g.ShortestPathAdmittingWithMaxDepth(ctx, fromID, toID, admit, DefaultMaxShortestPathDepth)
+}
+
+// ShortestPathAdmittingWithMaxDepth runs BFS from fromID to toID over edges
+// permitted by admit, expanding at most maxDepth hops (maxDepth <= 0 uses
+// DefaultMaxShortestPathDepth).
+func (g *GraphStore) ShortestPathAdmittingWithMaxDepth(ctx context.Context, fromID, toID string, admit StepFilter, maxDepth int) (*PathResult, error) {
+	if maxDepth <= 0 {
+		maxDepth = DefaultMaxShortestPathDepth
+	}
 	if fromID == toID {
 		node, err := g.GetNode(ctx, fromID)
 		if err != nil {
@@ -212,7 +228,7 @@ func (g *GraphStore) ShortestPathAdmitting(ctx context.Context, fromID, toID str
 		weight   float64
 	}
 
-	visited := make(map[string]bool)
+	seen := map[string]bool{fromID: true}
 	queue := []queueItem{{
 		nodeID:   fromID,
 		path:     []string{fromID},
@@ -259,10 +275,9 @@ func (g *GraphStore) ShortestPathAdmitting(ctx context.Context, fromID, toID str
 			return result, nil
 		}
 
-		if visited[current.nodeID] {
+		if current.distance >= maxDepth {
 			continue
 		}
-		visited[current.nodeID] = true
 
 		// Get edges from current node
 		edges, err := g.GetEdges(ctx, current.nodeID, "out")
@@ -274,7 +289,8 @@ func (g *GraphStore) ShortestPathAdmitting(ctx context.Context, fromID, toID str
 		}
 
 		for _, edge := range edges {
-			if !visited[edge.ToNodeID] {
+			if !seen[edge.ToNodeID] {
+				seen[edge.ToNodeID] = true
 				newPath := append([]string{}, current.path...)
 				newPath = append(newPath, edge.ToNodeID)
 

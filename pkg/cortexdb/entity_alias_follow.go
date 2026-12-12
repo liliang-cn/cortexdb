@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"github.com/liliang-cn/cortexdb/v2/pkg/graph"
+	"github.com/liliang-cn/cortexdb/v2/pkg/sqldialect"
 )
 
 // Entity resolution (--resolve-entities) folds an entity into
@@ -17,10 +18,14 @@ import (
 // told it the name was unknown. The writes and find_nodes now follow the
 // alias, as recall already does (resolveEntityNameToNode).
 
-// entityAliasScan reads the entities that carry aliases. Its condition is the
-// one idx_graph_nodes_aliased is built on, so it reads that index, not every
-// node of the graph.
-const entityAliasScan = `SELECT id, properties FROM graph_nodes WHERE id LIKE 'entity:%' AND properties LIKE '%"aliases"%' ORDER BY id`
+// entityAliasScanQuery reads the entities that carry aliases. Its condition is
+// the one idx_graph_nodes_aliased is built on, so it reads that index, not
+// every node of the graph.
+func entityAliasScanQuery(d sqldialect.Dialect) string {
+	return `SELECT id, properties FROM graph_nodes WHERE ` +
+		sqldialect.PrefixRangeClause(d, "id", EntityNodeIDPrefix) +
+		` AND properties LIKE '%"aliases"%' ORDER BY id`
+}
 
 // entityAliasTable maps each alias, keyed as entity resolution compares
 // names, to the entity that carries it. Two entities that carry the same
@@ -33,7 +38,7 @@ func (db *DB) entityAliasTable(ctx context.Context) (map[string]string, error) {
 // entityAliasTableIn is entityAliasTable read through q, the store's handle
 // or a write transaction (knowledge_alias_follow.go).
 func (db *DB) entityAliasTableIn(ctx context.Context, q queryContexter) (map[string]string, error) {
-	rows, err := db.querierQuery(ctx, q, entityAliasScan)
+	rows, err := db.querierQuery(ctx, q, entityAliasScanQuery(db.Dialect()))
 	if err != nil {
 		return nil, fmt.Errorf("read the entity aliases: %w", err)
 	}

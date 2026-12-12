@@ -10,6 +10,7 @@ import (
 	"unicode"
 
 	"github.com/liliang-cn/cortexdb/v2/pkg/cortexdb"
+	"github.com/liliang-cn/cortexdb/v2/pkg/sqldialect"
 )
 
 // Community detection + summarization + global search — the Microsoft-GraphRAG
@@ -525,7 +526,7 @@ func reduceAnswer(ctx context.Context, llm JSONGenerator, query string, points [
 // loadEntityDisplayNames maps entity node id -> display name (entity nodes only).
 func loadEntityDisplayNames(ctx context.Context, db *cortexdb.DB) map[string]string {
 	out := make(map[string]string)
-	rows, err := db.SQL().QueryContext(ctx, `SELECT id, COALESCE(content,'') FROM graph_nodes WHERE id LIKE 'entity:%'`)
+	rows, err := db.SQL().QueryContext(ctx, `SELECT id, COALESCE(content,'') FROM graph_nodes WHERE `+sqldialect.PrefixRangeClause(db.Dialect(), "id", "entity:"))
 	if err != nil {
 		return out
 	}

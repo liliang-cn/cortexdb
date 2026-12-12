@@ -369,3 +369,17 @@ func itoa(n int) string {
 	}
 	return string(digits[i:])
 }
+
+// PrefixRangeClause returns a byte-order range predicate equivalent to
+// `col LIKE 'prefix%'` that B-tree primary and partial indexes can seek
+// directly (unlike SQLite's case-insensitive LIKE). prefix must be non-empty
+// ASCII whose final byte is < 0xff (for example "entity:" or "memory:").
+// On PostgreSQL, the column is compared under COLLATE "C" so locale collations
+// such as en_US do not ignore punctuation like ':'.
+func PrefixRangeClause(d Dialect, col, prefix string) string {
+	end := prefix[:len(prefix)-1] + string(prefix[len(prefix)-1]+1)
+	if d != nil && d.Kind() == Postgres {
+		col = col + ` COLLATE "C"`
+	}
+	return col + ` >= '` + prefix + `' AND ` + col + ` < '` + end + `'`
+}

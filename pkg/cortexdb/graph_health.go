@@ -269,7 +269,7 @@ func (db *DB) GraphHealth(ctx context.Context, opts GraphHealthOptions) (*GraphH
 	report := &GraphHealthReport{Now: opts.Now, WindowDays: opts.WindowDays, Alerts: []string{}}
 
 	var err error
-	if report.Growth, err = db.healthGrowth(ctx, since, opts); err != nil {
+	if report.Growth, report.Freshness, err = db.healthGrowth(ctx, since, opts); err != nil {
 		return nil, fmt.Errorf("cortexdb: graph health: growth: %w", err)
 	}
 	if report.Degree, err = db.healthDegree(ctx, opts); err != nil {
@@ -285,7 +285,6 @@ func (db *DB) GraphHealth(ctx context.Context, opts GraphHealthOptions) (*GraphH
 		return nil, fmt.Errorf("cortexdb: graph health: embedder: %w", err)
 	}
 	report.OntologyCoverage = db.healthOntologyCoverage(ctx)
-	report.Freshness = db.healthFreshness(ctx, opts.Now)
 	report.RecallLatency = db.healthRecallLatency(ctx)
 	embedderAlert := report.Embedder.Configured && (!report.Embedder.Healthy || report.Embedder.MemoriesWithoutVector > 0)
 	for name, fired := range map[string]bool{
@@ -350,37 +349,6 @@ func (db *DB) healthOntologyCoverage(ctx context.Context) *OntologyCoverageHealt
 		DeclaredLinkTypes:    len(active.LinkTypes),
 		PopulatedLinkTypes:   popLink,
 		CoverageRatio:        ratio,
-	}
-}
-
-func (db *DB) healthFreshness(ctx context.Context, now time.Time) *FreshnessHealth {
-	rows, err := db.query(ctx, `SELECT `+db.healthTime("created_at")+` FROM graph_nodes`)
-	if err != nil {
-		return nil
-	}
-	defer func() { _ = rows.Close() }()
-	var ages []float64
-	for rows.Next() {
-		var ts string
-		if err := rows.Scan(&ts); err != nil || strings.TrimSpace(ts) == "" {
-			continue
-		}
-		if t, ok := parseHealthTimestamp(ts); ok {
-			h := now.Sub(t).Hours()
-			if h < 0 {
-				h = 0
-			}
-			ages = append(ages, h)
-		}
-	}
-	if len(ages) == 0 {
-		return &FreshnessHealth{}
-	}
-	sort.Float64s(ages)
-	return &FreshnessHealth{
-		LiveNodes:      len(ages),
-		MedianAgeHours: roundMetric4(ages[len(ages)/2]),
-		MaxAgeHours:    roundMetric4(ages[len(ages)-1]),
 	}
 }
 
@@ -471,14 +439,17 @@ func sortedDays(days map[string]int) []DayCount {
 }
 
 // healthGrowth counts live nodes and edges recorded in the window by
-// producer. Recorded time is the store's own clock; rows written before the
-// bitemporal columns existed fall back to created_at.
-func (db *DB) healthGrowth(ctx context.Context, since time.Time, opts GraphHealthOptions) (GrowthHealthCheck, error) {
+// producer, and summarizes live node freshness during the same graph_nodes
+// pass so graph_health never scans graph_nodes twice. Recorded time is the
+// store's own clock; rows written before the bitemporal columns existed fall
+// back to created_at.
+func (db *DB) healthGrowth(ctx context.Context, since time.Time, opts GraphHealthOptions) (GrowthHealthCheck, *FreshnessHealth, error) {
 	type acc struct {
 		nodes, edges int
 		days         map[string]int
 	}
 	byProducer := map[string]*acc{}
+	var nodeAges []float64
 	scan := func(table string, isEdge bool) error {
 		rows, err := db.query(ctx, db.growthScanSQL(table))
 		if err != nil {
@@ -490,6 +461,13 @@ func (db *DB) healthGrowth(ctx context.Context, since time.Time, opts GraphHealt
 			var recorded, created nullableTime
 			if err := rows.Scan(&raw, &recorded, &created); err != nil {
 				return err
+			}
+			if !isEdge && !created.Time.IsZero() {
+				h := opts.Now.Sub(created.Time).Hours()
+				if h < 0 {
+					h = 0
+				}
+				nodeAges = append(nodeAges, h)
 			}
 			at := recorded.Time
 			if at.IsZero() {
@@ -519,10 +497,10 @@ func (db *DB) healthGrowth(ctx context.Context, since time.Time, opts GraphHealt
 		return rows.Err()
 	}
 	if err := scan("graph_nodes", false); err != nil {
-		return GrowthHealthCheck{}, err
+		return GrowthHealthCheck{}, nil, err
 	}
 	if err := scan("graph_edges", true); err != nil {
-		return GrowthHealthCheck{}, err
+		return GrowthHealthCheck{}, nil, err
 	}
 
 	out := GrowthHealthCheck{Producers: make([]ProducerGrowth, 0, len(byProducer))}
@@ -540,7 +518,17 @@ func (db *DB) healthGrowth(ctx context.Context, since time.Time, opts GraphHealt
 		}
 		return out.Producers[i].Producer < out.Producers[j].Producer
 	})
-	return out, nil
+
+	freshness := &FreshnessHealth{}
+	if len(nodeAges) > 0 {
+		sort.Float64s(nodeAges)
+		freshness = &FreshnessHealth{
+			LiveNodes:      len(nodeAges),
+			MedianAgeHours: roundMetric4(nodeAges[len(nodeAges)/2]),
+			MaxAgeHours:    roundMetric4(nodeAges[len(nodeAges)-1]),
+		}
+	}
+	return out, freshness, nil
 }
 
 func (db *DB) healthDegree(ctx context.Context, opts GraphHealthOptions) (DegreeHealthCheck, error) {

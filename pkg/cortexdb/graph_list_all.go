@@ -204,7 +204,9 @@ func (db *DB) ListGraphAll(ctx context.Context, req GraphListAllRequest) (*Graph
 
 // listGraphPageByID walks the entity graph in id order so a caller can read all
 // of it. Each page carries the edges whose `from` endpoint is on that page, so
-// a complete walk yields every node once and every edge once.
+// a complete walk yields every node once and every edge once. Only edges
+// touching nodes on the current page are read (through idx_edges_walk_from and
+// idx_edges_walk_to), so paging does not scan the whole edge table per page.
 func (db *DB) listGraphPageByID(ctx context.Context, req GraphListAllRequest) (*GraphListAllResponse, error) {
 	limit := req.Limit
 	if limit <= 0 {
@@ -221,13 +223,6 @@ func (db *DB) listGraphPageByID(ctx context.Context, req GraphListAllRequest) (*
 			return nil, err
 		}
 		afterID = id
-	}
-
-	// Degree still comes from the whole edge set: a node's degree is a property
-	// of the graph, not of the page it landed on.
-	raw, degree, err := db.listGraphEdgesAndDegree(ctx)
-	if err != nil {
-		return nil, err
 	}
 
 	var (
@@ -247,6 +242,7 @@ func (db *DB) listGraphPageByID(ctx context.Context, req GraphListAllRequest) (*
 	defer func() { _ = rows.Close() }()
 
 	page := make([]GraphListAllNode, 0, limit)
+	pageIDs := make([]string, 0, limit)
 	more := false
 	for rows.Next() {
 		var id, content, ntype string
@@ -261,22 +257,19 @@ func (db *DB) listGraphPageByID(ctx context.Context, req GraphListAllRequest) (*
 		if label == "" {
 			label = trimGraphNodePrefix(id)
 		}
-		page = append(page, GraphListAllNode{ID: id, Label: label, Type: ntype, Degree: degree[id]})
+		page = append(page, GraphListAllNode{ID: id, Label: label, Type: ntype})
+		pageIDs = append(pageIDs, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 
-	onPage := make(map[string]struct{}, len(page))
-	for _, n := range page {
-		onPage[n.ID] = struct{}{}
+	edges, degree, err := db.listGraphPageEdgesAndDegree(ctx, pageIDs)
+	if err != nil {
+		return nil, err
 	}
-	edges := make([]GraphListAllEdge, 0)
-	for _, e := range raw {
-		if _, ok := onPage[e.from]; !ok {
-			continue
-		}
-		edges = append(edges, GraphListAllEdge{From: e.from, To: e.to, Type: e.etype})
+	for i := range page {
+		page[i].Degree = degree[page[i].ID]
 	}
 
 	total, err := db.countGraphEntityNodes(ctx)
@@ -291,15 +284,93 @@ func (db *DB) listGraphPageByID(ctx context.Context, req GraphListAllRequest) (*
 	return resp, nil
 }
 
-// countGraphEntityNodes counts the non-chunk nodes, so a paged caller can say
-// what fraction it is holding.
+// listGraphPageEdgesAndDegree reads outgoing meaningful edges and graph-wide
+// degree (outgoing + incoming meaningful edges) for only the nodes in pageIDs,
+// batched to stay well below SQLite's bind parameter limit.
+func (db *DB) listGraphPageEdgesAndDegree(ctx context.Context, pageIDs []string) ([]GraphListAllEdge, map[string]int, error) {
+	edges := make([]GraphListAllEdge, 0)
+	degree := make(map[string]int, len(pageIDs))
+	if len(pageIDs) == 0 {
+		return edges, degree, nil
+	}
+	const batchSize = 400
+	for start := 0; start < len(pageIDs); start += batchSize {
+		batch := pageIDs[start:min(start+batchSize, len(pageIDs))]
+		holes, args := sqlPlaceholders(batch)
+
+		// Outgoing edges for this page's nodes (seeks idx_edges_walk_from).
+		// pageIDs are already filtered to node_type != 'chunk'.
+		outRows, err := db.query(ctx, db.Dialect().Rebind(`
+			SELECT e.from_node_id, COALESCE(e.edge_type,''), e.to_node_id
+			FROM graph_edges e
+			JOIN graph_nodes t ON t.id = e.to_node_id
+			WHERE e.from_node_id IN (`+holes+`)
+			  AND e.edge_type != 'has_chunk'
+			  AND COALESCE(t.node_type,'') != 'chunk'
+			ORDER BY e.from_node_id, e.to_node_id, e.edge_type`), args...)
+		if err != nil {
+			return nil, nil, err
+		}
+		for outRows.Next() {
+			var from, etype, to string
+			if err := outRows.Scan(&from, &etype, &to); err != nil {
+				_ = outRows.Close()
+				return nil, nil, err
+			}
+			edges = append(edges, GraphListAllEdge{From: from, To: to, Type: etype})
+			degree[from]++
+		}
+		if err := outRows.Err(); err != nil {
+			_ = outRows.Close()
+			return nil, nil, err
+		}
+		_ = outRows.Close()
+
+		// Incoming edge counts for this page's nodes (seeks idx_edges_walk_to).
+		inRows, err := db.query(ctx, db.Dialect().Rebind(`
+			SELECT e.to_node_id, COUNT(*)
+			FROM graph_edges e
+			JOIN graph_nodes f ON f.id = e.from_node_id
+			WHERE e.to_node_id IN (`+holes+`)
+			  AND e.edge_type != 'has_chunk'
+			  AND COALESCE(f.node_type,'') != 'chunk'
+			GROUP BY e.to_node_id`), args...)
+		if err != nil {
+			return nil, nil, err
+		}
+		for inRows.Next() {
+			var to string
+			var cnt int
+			if err := inRows.Scan(&to, &cnt); err != nil {
+				_ = inRows.Close()
+				return nil, nil, err
+			}
+			degree[to] += cnt
+		}
+		if err := inRows.Err(); err != nil {
+			_ = inRows.Close()
+			return nil, nil, err
+		}
+		_ = inRows.Close()
+	}
+	return edges, degree, nil
+}
+
+// countGraphEntityNodes counts the non-chunk nodes, cached against the file's
+// graph version so paging through a large graph does not recount every page.
 func (db *DB) countGraphEntityNodes(ctx context.Context) (int, error) {
-	row := db.queryRow(ctx, `SELECT COUNT(*) FROM graph_nodes WHERE node_type != 'chunk'`)
-	var n int
-	if err := row.Scan(&n); err != nil {
+	res, err := cachedGraphAnswer(ctx, db, "graph_entity_node_count", "", func() (*int, error) {
+		row := db.queryRow(ctx, `SELECT COUNT(*) FROM graph_nodes WHERE node_type != 'chunk'`)
+		var n int
+		if err := row.Scan(&n); err != nil {
+			return nil, err
+		}
+		return &n, nil
+	})
+	if err != nil {
 		return 0, err
 	}
-	return n, nil
+	return *res, nil
 }
 
 // rawEdge is one meaningful edge, before it is narrowed to a page.

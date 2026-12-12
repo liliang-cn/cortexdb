@@ -528,12 +528,6 @@ func (db *DB) dropHubEntities(ctx context.Context, entityIDs []string, counts ma
 		return entityIDs, nil
 	}
 	var passages int
-	count := `SELECT COUNT(*) FROM graph_nodes WHERE node_type = ?`
-	args := []any{passageNodeType}
-	if passageNodeType == "" {
-		// A walk over both stores (#272): chunks and memories are passages.
-		count, args = `SELECT COUNT(*) FROM graph_nodes WHERE node_type IN ('chunk', 'memory')`, nil
-	}
 	if scope := pprScopeOf(ctx); scope != nil {
 		passages = len(scope.passages)
 		switch passageNodeType {
@@ -542,8 +536,24 @@ func (db *DB) dropHubEntities(ctx context.Context, entityIDs []string, counts ma
 		case "chunk":
 			passages -= scope.memoryPassages
 		}
-	} else if err := db.queryRow(ctx, count, args...).Scan(&passages); err != nil {
-		return nil, fmt.Errorf("count passages: %w", err)
+	} else {
+		counted, err := cachedGraphAnswer(ctx, db, "ppr_passage_count", passageNodeType, func() (*int, error) {
+			count := `SELECT COUNT(*) FROM graph_nodes WHERE node_type = ?`
+			args := []any{passageNodeType}
+			if passageNodeType == "" {
+				// A walk over both stores (#272): chunks and memories are passages.
+				count, args = `SELECT COUNT(*) FROM graph_nodes WHERE node_type IN ('chunk', 'memory')`, nil
+			}
+			var n int
+			if err := db.queryRow(ctx, count, args...).Scan(&n); err != nil {
+				return nil, fmt.Errorf("count passages: %w", err)
+			}
+			return &n, nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		passages = *counted
 	}
 	limit := max(pprHubMinMentions, int(pprHubShare*float64(passages)))
 	kept := entityIDs[:0:0]

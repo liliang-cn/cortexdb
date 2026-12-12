@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/liliang-cn/cortexdb/v2/pkg/graph"
+	"github.com/liliang-cn/cortexdb/v2/pkg/sqldialect"
 )
 
 // GraphMaintenanceOptions controls PruneJunkEntities and ReindexMemoryGraph.
@@ -94,7 +95,7 @@ func (db *DB) PruneJunkEntities(ctx context.Context, opts GraphMaintenanceOption
 	}
 	rows, err := db.query(ctx, `
 		SELECT id, content FROM graph_nodes
-		WHERE id LIKE 'entity:%' AND (node_type = ? OR node_type = '' OR node_type IS NULL)
+		WHERE `+sqldialect.PrefixRangeClause(db.Dialect(), "id", EntityNodeIDPrefix)+` AND (node_type = ? OR node_type = '' OR node_type IS NULL)
 	`, genericEntityNodeType)
 	if err != nil {
 		return nil, fmt.Errorf("list entity nodes: %w", err)

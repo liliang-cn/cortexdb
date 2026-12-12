@@ -108,7 +108,7 @@ func organizeWithLLM(ctx context.Context, db *cortexdb.DB, texts []string, llm J
 	report.CandidatesKept = len(display)
 
 	// Never re-upsert an existing entity (preserves its richer stored type).
-	existing := loadExistingEntityNames(ctx, db.SQL())
+	existing := loadExistingEntityNames(ctx, db.SQL(), db.Dialect())
 	entities := make([]cortexdb.ToolEntityInput, 0, len(display))
 	for l, name := range display {
 		if _, ok := existing[l]; ok {
