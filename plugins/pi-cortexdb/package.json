@@ -1,6 +1,6 @@
 {
   "name": "cortexdb-pi",
-  "version": "2.183.0",
+  "version": "2.183.1",
   "description": "CortexDB memory for the Pi coding agent: per-turn recall, file memory, and session capture.",
   "type": "module",
   "private": true,

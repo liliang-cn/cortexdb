@@ -2,6 +2,19 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.183.1] - 2026-12-12
+
+### Performance
+
+- Eliminated remaining whole-store read and open scans tracked in #226 (#298):
+  - **Single-pass startup reconciliation**: merged vector dimension counting and id/timestamp diffing in `reconcileLoadedIndex` into one streaming pass over `embeddings` (~2.5 s faster open on 411k-node brains).
+  - **Page-scoped `graph_list_all`**: `listGraphPageByID` fetches outgoing edges (`idx_edges_walk_from`) and incoming degree counts (`idx_edges_walk_to`) only for the current page's node IDs in bounded batches, and caches `countGraphEntityNodes` via `cachedGraphAnswer` (34.9 s → 3.3 s for 10 pages of 500 on 411k-node brains).
+  - **Partial index for `verify_claims` contradictions**: added `idx_graph_edges_contradicts ON graph_edges(id) WHERE properties LIKE '%contradicts%'` (1.3–1.6 s → < 1 ms on 411k-node brains).
+  - **Partial covering index for ontology endpoint lookup**: added `idx_graph_nodes_entity_content ON graph_nodes(content, id)` scoped to `entity:*` rows, eliminating full scans and temp sorts in `findOntologyNodeByName`.
+  - **Single-pass `GraphHealth` freshness**: folded `FreshnessHealth` into `healthGrowth`'s existing `graph_nodes` pass and used `nullableTime` for PostgreSQL compatibility.
+  - **Cached PPR passage counts & depth-bounded shortest path**: cached unconfined passage counts in `dropHubEntities` via `cachedGraphAnswer`; bounded `ShortestPathAdmitting` to `DefaultMaxShortestPathDepth` (16 hops) with enqueue-time deduplication (`ShortestPathAdmittingWithMaxDepth` for explicit overrides).
+  - **Primary-key prefix range scans**: added `sqldialect.PrefixRangeClause` (`COLLATE "C"` on PostgreSQL) and replaced `id LIKE 'entity:%'` across `pkg/cortexdb` and `pkg/graphflow`.
+
 ## [2.183.0] - 2026-12-11
 
 ### Added
