@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"math"
 	"sort"
+
+	"github.com/liliang-cn/cortexdb/v2/internal/encoding"
 )
 
 // PageRankResult represents the PageRank score for a node
@@ -198,86 +200,133 @@ type EdgePrediction struct {
 	Method     string  `json:"method"`
 }
 
-// PredictEdges predicts potential edges using various methods
+// PredictEdges predicts potential edges using vector similarity and 2-hop
+// common-neighbor structure without scanning the whole graph. Structural
+// candidates are gathered through idx_edges_walk_from / idx_edges_walk_to;
+// vector candidates come from pgvector or the lazy node HNSW index when the
+// target node carries a vector.
 func (g *GraphStore) PredictEdges(ctx context.Context, nodeID string, topK int) ([]EdgePrediction, error) {
 	if topK <= 0 {
 		topK = 10
 	}
 
-	// Get target node
 	node, err := g.GetNode(ctx, nodeID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get node: %w", err)
 	}
 
-	// Pre-fetch all edges to avoid N+1 queries
-	// We only need edges connected to 'nodeID' (already got via GetNode -> GetEdges usually,
-	// but here we need 2-hop neighbors or all edges for 'common neighbors')
-	// For "common neighbors", we really need the full graph topology or at least
-	// the neighbors of my neighbors.
-
-	// Let's rely on GetAllNodes for vectors (needed for similarity)
-	// But optimize the structural check.
-
-	allNodes, err := g.GetAllNodes(ctx, nil)
+	// 1. Undirected 1-hop neighborhood of nodeID via covering walk indexes.
+	existingConnections, err := g.undirectedNeighbors(ctx, nodeID)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get nodes: %w", err)
+		return nil, err
 	}
 
-	// Load topology efficiently
-	edgeRows, err := g.query(ctx, "SELECT from_node_id, to_node_id FROM graph_edges")
+	// 2. Undirected 2-hop common-neighbor counts via covering walk indexes.
+	commonCounts, err := g.commonNeighborCounts(ctx, nodeID, existingConnections)
 	if err != nil {
-		return nil, fmt.Errorf("query edges: %w", err)
-	}
-	defer edgeRows.Close()
-
-	// Adjacency map: node -> set of neighbors
-	adj := make(map[string]map[string]bool)
-	for edgeRows.Next() {
-		var u, v string
-		// Reported rather than skipped: a dropped edge is a hole in the
-		// topology, and every prediction below is computed from it. Answering
-		// from a graph that is quietly missing edges is worse than not
-		// answering.
-		if err := edgeRows.Scan(&u, &v); err != nil {
-			return nil, fmt.Errorf("scan edge topology: %w", err)
-		}
-		if adj[u] == nil {
-			adj[u] = make(map[string]bool)
-		}
-		if adj[v] == nil {
-			adj[v] = make(map[string]bool)
-		}
-		adj[u][v] = true
-		adj[v][u] = true // Treat as undirected for common neighbors
-	}
-	if err := edgeRows.Err(); err != nil {
-		return nil, fmt.Errorf("read edge topology: %w", err)
+		return nil, err
 	}
 
-	existingConnections := adj[nodeID]
-	if existingConnections == nil {
-		existingConnections = make(map[string]bool)
+	candidateIDs := make(map[string]struct{}, len(commonCounts)+topK*4)
+	for id := range commonCounts {
+		candidateIDs[id] = struct{}{}
 	}
 
+	// 3. Vector similarity candidates (only when target node has a vector).
+	candVecs := make(map[string][]float32)
+	if hasVector(node) {
+		vecLimit := max(topK*8, 128) + len(existingConnections) + 1
+		usedIndex := false
+
+		if g.vecCap.Enabled && mirrorable(node.Vector, g.vecCap.Dimensions) {
+			nodes, err := g.pgVectorCandidates(ctx, &HybridQuery{Vector: node.Vector, TopK: vecLimit}, vecLimit)
+			if err != nil {
+				return nil, fmt.Errorf("vector candidates: %w", err)
+			}
+			for _, n := range nodes {
+				if n == nil || n.ID == nodeID || existingConnections[n.ID] {
+					continue
+				}
+				candidateIDs[n.ID] = struct{}{}
+				if hasVector(n) {
+					candVecs[n.ID] = n.Vector
+				}
+			}
+			usedIndex = true
+		} else if hnswIdx := g.ensureNodeHNSW(ctx, len(node.Vector)); hnswIdx != nil {
+			for _, hit := range hnswIdx.index.Search(node.Vector, vecLimit) {
+				if hit.nodeID == nodeID || existingConnections[hit.nodeID] {
+					continue
+				}
+				candidateIDs[hit.nodeID] = struct{}{}
+			}
+			for cid := range candidateIDs {
+				if vec, ok := hnswIdx.index.Vector(cid); ok {
+					candVecs[cid] = vec
+				}
+			}
+			usedIndex = true
+		}
+
+		if !usedIndex {
+			// Fallback (e.g., PostgreSQL without pgvector): stream only id + vector
+			// for vectorized nodes instead of loading content/properties.
+			rows, err := g.query(ctx, `SELECT id, vector FROM graph_nodes WHERE vector IS NOT NULL AND length(vector) > 4`)
+			if err != nil {
+				return nil, fmt.Errorf("scan node vectors: %w", err)
+			}
+			for rows.Next() {
+				var cid string
+				var raw []byte
+				if err := rows.Scan(&cid, &raw); err != nil {
+					_ = rows.Close()
+					return nil, fmt.Errorf("scan node vector: %w", err)
+				}
+				if cid == nodeID || existingConnections[cid] {
+					continue
+				}
+				vec, err := encoding.DecodeVector(raw)
+				if err != nil || len(vec) == 0 {
+					continue
+				}
+				candidateIDs[cid] = struct{}{}
+				candVecs[cid] = vec
+			}
+			if err := rows.Err(); err != nil {
+				_ = rows.Close()
+				return nil, fmt.Errorf("scan node vectors: %w", err)
+			}
+			_ = rows.Close()
+		} else if len(commonCounts) > 0 {
+			// Batch-fetch vectors for any 2-hop structural candidates not already cached
+			// (e.g., on pgvector where 2-hop neighbors may sit outside the top-K vector slice).
+			var needVec []string
+			for cid := range commonCounts {
+				if _, ok := candVecs[cid]; !ok && !g.hasIndexedVectorLookup() {
+					needVec = append(needVec, cid)
+				}
+			}
+			if len(needVec) > 0 {
+				fetched, err := g.getNodesByIDs(ctx, needVec)
+				if err != nil {
+					return nil, fmt.Errorf("fetch candidate vectors: %w", err)
+				}
+				for cid, n := range fetched {
+					if hasVector(n) {
+						candVecs[cid] = n.Vector
+					}
+				}
+			}
+		}
+	}
+
+	simFn := g.store.GetSimilarityFunc()
 	predictions := make([]EdgePrediction, 0)
-
-	for _, otherNode := range allNodes {
-		if otherNode.ID == nodeID || existingConnections[otherNode.ID] {
-			continue
-		}
-
-		// Method 1: Vector Similarity — none when either side has no vector
+	for cid := range candidateIDs {
 		var similarity float64
-		if hasVector(node) && hasVector(otherNode) {
-			similarity = g.store.GetSimilarityFunc()(node.Vector, otherNode.Vector)
-		}
-
-		// Method 2: Common Neighbors
-		commonNeighbors := 0
-		for neighbor := range existingConnections {
-			if adj[otherNode.ID][neighbor] {
-				commonNeighbors++
+		if hasVector(node) {
+			if otherVec := candVecs[cid]; len(otherVec) > 0 {
+				similarity = simFn(node.Vector, otherVec)
 			}
 		}
 
@@ -292,20 +341,11 @@ func (g *GraphStore) PredictEdges(ctx context.Context, nodeID string, topK int) 
 		score := sim
 		method := "vector_similarity"
 
-		if commonNeighbors > 0 {
+		if commonNeighbors := commonCounts[cid]; commonNeighbors > 0 {
 			cnScore := float64(commonNeighbors) / float64(len(existingConnections)+1)
-			// Noisy-OR, not an average. Averaging was wrong twice over, and in
-			// the same direction both times. cnScore is strictly below 1, so
-			// halving it put purely structural evidence strictly below the 0.5
-			// a prediction must clear — a pair sharing every neighbour and
-			// nothing else could never be returned at all. And averaging a
-			// strong similarity with a weaker structural score pulled it down,
-			// so a pair that shared neighbours ranked below an equally similar
-			// pair that did not: the branch only ran when there was structure,
-			// which meant structure could only ever hurt. Two signals that
-			// agree have to reinforce. Here the structural term closes some of
-			// the gap the similarity leaves to certainty, so it never lowers a
-			// score and structure alone still carries a pair over the line.
+			// Noisy-OR: structural evidence closes part of the gap left by
+			// vector similarity, so agreeing signals reinforce and structure
+			// alone can carry a candidate over the 0.5 threshold.
 			score = sim + (1-sim)*cnScore
 			method = "combined"
 		}
@@ -313,7 +353,7 @@ func (g *GraphStore) PredictEdges(ctx context.Context, nodeID string, topK int) 
 		if score > 0.5 {
 			predictions = append(predictions, EdgePrediction{
 				FromNodeID: nodeID,
-				ToNodeID:   otherNode.ID,
+				ToNodeID:   cid,
 				Score:      score,
 				Method:     method,
 			})
@@ -321,7 +361,10 @@ func (g *GraphStore) PredictEdges(ctx context.Context, nodeID string, topK int) 
 	}
 
 	sort.Slice(predictions, func(i, j int) bool {
-		return predictions[i].Score > predictions[j].Score
+		if predictions[i].Score != predictions[j].Score {
+			return predictions[i].Score > predictions[j].Score
+		}
+		return predictions[i].ToNodeID < predictions[j].ToNodeID
 	})
 
 	if len(predictions) > topK {
@@ -329,6 +372,112 @@ func (g *GraphStore) PredictEdges(ctx context.Context, nodeID string, topK int) 
 	}
 
 	return predictions, nil
+}
+
+func (g *GraphStore) hasIndexedVectorLookup() bool {
+	return g.currentHNSW() != nil
+}
+
+// undirectedNeighbors returns the undirected 1-hop neighbors of nodeID using
+// covering walk indexes idx_edges_walk_from and idx_edges_walk_to.
+func (g *GraphStore) undirectedNeighbors(ctx context.Context, nodeID string) (map[string]bool, error) {
+	neighbors := make(map[string]bool)
+	scan := func(q string) error {
+		rows, err := g.query(ctx, q, nodeID)
+		if err != nil {
+			return fmt.Errorf("query neighbors: %w", err)
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var nb string
+			if err := rows.Scan(&nb); err != nil {
+				return fmt.Errorf("scan neighbor: %w", err)
+			}
+			neighbors[nb] = true
+		}
+		return rows.Err()
+	}
+	if err := scan(`SELECT to_node_id FROM graph_edges WHERE from_node_id = ?`); err != nil {
+		return nil, err
+	}
+	if err := scan(`SELECT from_node_id FROM graph_edges WHERE to_node_id = ?`); err != nil {
+		return nil, err
+	}
+	return neighbors, nil
+}
+
+// commonNeighborCounts counts distinct shared 1-hop neighbors between nodeID
+// and every 2-hop candidate using covering walk indexes in bounded batches.
+func (g *GraphStore) commonNeighborCounts(ctx context.Context, nodeID string, existing map[string]bool) (map[string]int, error) {
+	counts := make(map[string]int)
+	if len(existing) == 0 {
+		return counts, nil
+	}
+	n1 := make([]string, 0, len(existing))
+	for nb := range existing {
+		if nb != nodeID {
+			n1 = append(n1, nb)
+		}
+	}
+	if len(n1) == 0 {
+		return counts, nil
+	}
+	sort.Strings(n1)
+
+	seenPair := make(map[string]struct{})
+	record := func(u, other string) {
+		if other == nodeID || existing[other] {
+			return
+		}
+		key := other + "\x00" + u
+		if _, dup := seenPair[key]; dup {
+			return
+		}
+		seenPair[key] = struct{}{}
+		counts[other]++
+	}
+
+	for _, chunk := range idChunks(n1) {
+		holes, args := placeholderList(chunk)
+
+		outRows, err := g.query(ctx, `SELECT from_node_id, to_node_id FROM graph_edges WHERE from_node_id IN (`+holes+`)`, args...)
+		if err != nil {
+			return nil, fmt.Errorf("query 2-hop outgoing edges: %w", err)
+		}
+		for outRows.Next() {
+			var u, other string
+			if err := outRows.Scan(&u, &other); err != nil {
+				_ = outRows.Close()
+				return nil, fmt.Errorf("scan 2-hop outgoing edge: %w", err)
+			}
+			record(u, other)
+		}
+		if err := outRows.Err(); err != nil {
+			_ = outRows.Close()
+			return nil, fmt.Errorf("read 2-hop outgoing edges: %w", err)
+		}
+		_ = outRows.Close()
+
+		inRows, err := g.query(ctx, `SELECT to_node_id, from_node_id FROM graph_edges WHERE to_node_id IN (`+holes+`)`, args...)
+		if err != nil {
+			return nil, fmt.Errorf("query 2-hop incoming edges: %w", err)
+		}
+		for inRows.Next() {
+			var u, other string
+			if err := inRows.Scan(&u, &other); err != nil {
+				_ = inRows.Close()
+				return nil, fmt.Errorf("scan 2-hop incoming edge: %w", err)
+			}
+			record(u, other)
+		}
+		if err := inRows.Err(); err != nil {
+			_ = inRows.Close()
+			return nil, fmt.Errorf("read 2-hop incoming edges: %w", err)
+		}
+		_ = inRows.Close()
+	}
+
+	return counts, nil
 }
 
 // GraphStatistics represents overall graph statistics

@@ -349,36 +349,45 @@ func (g *GraphStore) vectorCandidates(ctx context.Context, query *HybridQuery) (
 		}
 	}
 
-	if g.hnswIndex != nil && query.TopK > 0 {
-		candidateLimit := query.TopK * 5
-		if candidateLimit < 50 {
-			candidateLimit = 50
-		}
-
-		candidates := g.hnswIndex.index.Search(query.Vector, candidateLimit)
-		nodeIDs := make([]string, 0, len(candidates))
-		for _, candidate := range candidates {
-			nodeIDs = append(nodeIDs, candidate.nodeID)
-		}
-
-		nodesByID, err := g.getNodesByIDs(ctx, nodeIDs)
-		if err != nil {
-			return nil, err
-		}
-
-		nodes := make([]*GraphNode, 0, len(candidates))
-		for _, candidate := range candidates {
-			node, ok := nodesByID[candidate.nodeID]
-			if !ok {
-				continue
+	if query.TopK > 0 && len(query.Vector) > 0 {
+		if hnswIdx := g.ensureNodeHNSW(ctx, len(query.Vector)); hnswIdx != nil {
+			if hnswIdx.index.Count() == 0 {
+				return []*GraphNode{}, nil
 			}
-			if query.GraphFilter != nil && len(query.GraphFilter.NodeTypes) > 0 && !contains(query.GraphFilter.NodeTypes, node.NodeType) {
-				continue
+			hasTypeFilter := query.GraphFilter != nil && len(query.GraphFilter.NodeTypes) > 0
+			candidateLimit := query.TopK * 5
+			if hasTypeFilter {
+				candidateLimit = query.TopK * 10
 			}
-			nodes = append(nodes, node)
-		}
-		if len(nodes) > 0 {
-			return nodes, nil
+			if candidateLimit < 50 {
+				candidateLimit = 50
+			}
+
+			candidates := hnswIdx.index.Search(query.Vector, candidateLimit)
+			nodeIDs := make([]string, 0, len(candidates))
+			for _, candidate := range candidates {
+				nodeIDs = append(nodeIDs, candidate.nodeID)
+			}
+
+			nodesByID, err := g.getNodesByIDs(ctx, nodeIDs)
+			if err != nil {
+				return nil, err
+			}
+
+			nodes := make([]*GraphNode, 0, len(candidates))
+			for _, candidate := range candidates {
+				node, ok := nodesByID[candidate.nodeID]
+				if !ok {
+					continue
+				}
+				if hasTypeFilter && !contains(query.GraphFilter.NodeTypes, node.NodeType) {
+					continue
+				}
+				nodes = append(nodes, node)
+			}
+			if !hasTypeFilter || len(nodes) >= query.TopK || len(candidates) < candidateLimit {
+				return nodes, nil
+			}
 		}
 	}
 
