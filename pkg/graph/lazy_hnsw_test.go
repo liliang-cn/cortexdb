@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/liliang-cn/cortexdb/v2/pkg/core"
+	"github.com/liliang-cn/cortexdb/v2/pkg/sqldialect"
 )
 
 func openGraphOnPath(t *testing.T, dbPath string) (*core.SQLiteStore, *GraphStore) {
@@ -233,5 +234,163 @@ func TestPredictEdgesScaleAndWalkIndexPlans(t *testing.T) {
 	}
 	if !foundTwin {
 		t.Fatalf("expected n:twin in top predictions, got %+v", preds)
+	}
+}
+
+func TestSimpleHNSWEdgeCasesAndHNSWSearch(t *testing.T) {
+	ctx := context.Background()
+
+	// NewSimpleHNSW(0, 0) defaults maxConns and learns dimension from first Add.
+	idx := NewSimpleHNSW(0, 0)
+	if idx.Search([]float32{1, 0, 0}, 5) != nil {
+		t.Fatalf("expected nil on empty Search")
+	}
+	if idx.Search(nil, 5) != nil || idx.Search([]float32{1, 0}, 0) != nil {
+		t.Fatalf("expected nil on empty query or zero k")
+	}
+	// Empty ID or nil vector is a safe no-op.
+	if err := idx.Add("", []float32{1, 0, 0}); err != nil {
+		t.Fatalf("Add empty id: %v", err)
+	}
+	if err := idx.Add("x", nil); err != nil {
+		t.Fatalf("Add nil vec: %v", err)
+	}
+	idx.Remove("")
+
+	// Learn 3-d from first real vector; mismatched dimension is ignored cleanly.
+	if err := idx.Add("b", []float32{1, 0, 0}); err != nil {
+		t.Fatalf("Add b: %v", err)
+	}
+	if err := idx.Add("a", []float32{1, 0, 0}); err != nil {
+		t.Fatalf("Add a: %v", err)
+	}
+	if err := idx.Add("wrong_dim", []float32{1, 0}); err != nil {
+		t.Fatalf("Add wrong_dim: %v", err)
+	}
+	if idx.Count() != 2 {
+		t.Fatalf("expected 2 indexed vectors, got %d", idx.Count())
+	}
+	if idx.Search([]float32{1, 0}, 5) != nil {
+		t.Fatalf("expected nil for mismatched query dim")
+	}
+	// Identical scores break ties deterministically by nodeID ("a" < "b").
+	hits := idx.Search([]float32{1, 0, 0}, 2)
+	if len(hits) != 2 || hits[0].nodeID != "a" || hits[1].nodeID != "b" {
+		t.Fatalf("unexpected deterministic tie-break order: %+v", hits)
+	}
+
+	// HNSWSearch fails when not enabled, succeeds after EnableHNSWIndex(0) auto-dim.
+	dbPath := filepath.Join(t.TempDir(), "hnsw_edges.db")
+	store, g := openGraphOnPath(t, dbPath)
+	defer func() { _ = store.Close() }()
+
+	if _, err := g.HNSWSearch(ctx, []float32{1, 0, 0, 0}, 5, 0.5); err == nil {
+		t.Fatalf("expected HNSWSearch to fail when index is not enabled")
+	}
+	_ = g.UpsertNode(ctx, &GraphNode{ID: "n1", NodeType: "Doc", Content: "n1", Vector: []float32{1, 0, 0, 0}})
+	_ = g.UpsertNode(ctx, &GraphNode{ID: "n2", NodeType: "Doc", Content: "n2", Vector: []float32{0.9, 0.1, 0, 0}})
+	_ = g.UpsertNode(ctx, &GraphNode{ID: "n_bad_dim", NodeType: "Doc", Content: "bad", Vector: []float32{1, 0}})
+
+	if err := g.EnableHNSWIndex(0); err != nil {
+		t.Fatalf("EnableHNSWIndex(0): %v", err)
+	}
+	res, err := g.HNSWSearch(ctx, []float32{1, 0, 0, 0}, 2, 0.5)
+	if err != nil || len(res) != 2 {
+		t.Fatalf("HNSWSearch: err=%v res=%+v", err, res)
+	}
+}
+
+func TestLazyHNSWDeleteSyncTypeFilterAndFallbackPaths(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "lazy_branches.db")
+	store, g := openGraphOnPath(t, dbPath)
+	defer func() { _ = store.Close() }()
+
+	// Seed mixed node types + self-loop + bidirectional 2-hop edges.
+	for _, n := range []*GraphNode{
+		{ID: "a", NodeType: "Alpha", Content: "a", Vector: []float32{1, 0, 0, 0}},
+		{ID: "b", NodeType: "Beta", Content: "b", Vector: []float32{0.95, 0.05, 0, 0}},
+		{ID: "c", NodeType: "Alpha", Content: "c", Vector: []float32{0.92, 0.08, 0, 0}},
+		{ID: "hub", NodeType: "Beta", Content: "hub", Vector: []float32{0, 1, 0, 0}},
+		{ID: "solo", NodeType: "Alpha", Content: "solo", Vector: []float32{0, 0, 1, 0}},
+	} {
+		if err := g.UpsertNode(ctx, n); err != nil {
+			t.Fatalf("upsert %s: %v", n.ID, err)
+		}
+	}
+	for _, e := range []*GraphEdge{
+		{ID: "e_ah", FromNodeID: "a", ToNodeID: "hub", EdgeType: "LINK", Weight: 1},
+		// Bidirectional edges between hub and c test seenPair deduplication.
+		{ID: "e_hc", FromNodeID: "hub", ToNodeID: "c", EdgeType: "LINK", Weight: 1},
+		{ID: "e_ch", FromNodeID: "c", ToNodeID: "hub", EdgeType: "LINK", Weight: 1},
+		// Self-loop on solo tests len(n1) == 0 in commonNeighborCounts.
+		{ID: "e_self", FromNodeID: "solo", ToNodeID: "solo", EdgeType: "SELF", Weight: 1},
+	} {
+		if err := g.UpsertEdge(ctx, e); err != nil {
+			t.Fatalf("edge %s: %v", e.ID, err)
+		}
+	}
+
+	// Type-filtered HybridSearch exercises hasTypeFilter path in vectorCandidates.
+	filtered, err := g.HybridSearch(ctx, &HybridQuery{
+		Vector:      []float32{1, 0, 0, 0},
+		TopK:        2,
+		GraphFilter: &GraphFilter{NodeTypes: []string{"Alpha"}},
+	})
+	if err != nil || len(filtered) != 2 {
+		t.Fatalf("filtered HybridSearch: err=%v len=%d", err, len(filtered))
+	}
+	for _, h := range filtered {
+		if h.Node.NodeType != "Alpha" {
+			t.Fatalf("expected only Alpha nodes, got %s", h.Node.NodeType)
+		}
+	}
+
+	// Self-loop PredictEdges + bidirectional 2-hop PredictEdges.
+	if _, err := g.PredictEdges(ctx, "solo", 5); err != nil {
+		t.Fatalf("PredictEdges solo: %v", err)
+	}
+	preds, err := g.PredictEdges(ctx, "a", 5)
+	if err != nil || len(preds) == 0 {
+		t.Fatalf("PredictEdges a: err=%v preds=%+v", err, preds)
+	}
+
+	// In-process delete & sync nil/empty guards while lazy HNSW is active.
+	g.SyncUpsertedNodes(ctx, nil)
+	g.SyncUpsertedNodes(ctx, []*GraphNode{nil, {ID: ""}})
+	g.SyncDeletedNodeIDs(ctx, nil)
+	g.SyncDeletedNodeIDs(ctx, []string{"", "b"})
+	if err := g.DeleteNode(ctx, "b"); err != nil {
+		t.Fatalf("DeleteNode b: %v", err)
+	}
+	if _, _, err := g.RetractNodes(ctx, []string{"solo"}); err != nil {
+		t.Fatalf("RetractNodes solo: %v", err)
+	}
+	if g.ensureNodeHNSW(ctx, 0) != nil {
+		t.Fatalf("expected nil HNSW for dim 0")
+	}
+
+	// Exercise the !usedIndex streaming fallback in PredictEdges (Postgres dialect without pgvector/HNSW).
+	gFallback := &GraphStore{
+		store:   g.store,
+		db:      g.db,
+		dialect: sqldialect.For(sqldialect.Postgres),
+	}
+	if gFallback.ensureNodeHNSW(ctx, 4) != nil {
+		t.Fatalf("expected nil HNSW for unindexed Postgres dialect")
+	}
+	fbPreds, err := gFallback.PredictEdges(ctx, "a", 5)
+	if err != nil || len(fbPreds) == 0 {
+		t.Fatalf("PredictEdges fallback: err=%v preds=%+v", err, fbPreds)
+	}
+
+	// Cancelled context exercises SQL error propagation in PredictEdges helpers.
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := g.undirectedNeighbors(cancelled, "a"); err == nil {
+		t.Fatalf("expected error on cancelled undirectedNeighbors")
+	}
+	if _, err := g.commonNeighborCounts(cancelled, "a", map[string]bool{"hub": true}); err == nil {
+		t.Fatalf("expected error on cancelled commonNeighborCounts")
 	}
 }

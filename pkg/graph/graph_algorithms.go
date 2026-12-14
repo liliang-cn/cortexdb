@@ -439,42 +439,27 @@ func (g *GraphStore) commonNeighborCounts(ctx context.Context, nodeID string, ex
 
 	for _, chunk := range idChunks(n1) {
 		holes, args := placeholderList(chunk)
-
-		outRows, err := g.query(ctx, `SELECT from_node_id, to_node_id FROM graph_edges WHERE from_node_id IN (`+holes+`)`, args...)
-		if err != nil {
-			return nil, fmt.Errorf("query 2-hop outgoing edges: %w", err)
-		}
-		for outRows.Next() {
-			var u, other string
-			if err := outRows.Scan(&u, &other); err != nil {
-				_ = outRows.Close()
-				return nil, fmt.Errorf("scan 2-hop outgoing edge: %w", err)
+		scanPairs := func(q string) error {
+			rows, err := g.query(ctx, q, args...)
+			if err != nil {
+				return fmt.Errorf("query 2-hop edges: %w", err)
 			}
-			record(u, other)
-		}
-		if err := outRows.Err(); err != nil {
-			_ = outRows.Close()
-			return nil, fmt.Errorf("read 2-hop outgoing edges: %w", err)
-		}
-		_ = outRows.Close()
-
-		inRows, err := g.query(ctx, `SELECT to_node_id, from_node_id FROM graph_edges WHERE to_node_id IN (`+holes+`)`, args...)
-		if err != nil {
-			return nil, fmt.Errorf("query 2-hop incoming edges: %w", err)
-		}
-		for inRows.Next() {
-			var u, other string
-			if err := inRows.Scan(&u, &other); err != nil {
-				_ = inRows.Close()
-				return nil, fmt.Errorf("scan 2-hop incoming edge: %w", err)
+			defer func() { _ = rows.Close() }()
+			for rows.Next() {
+				var u, other string
+				if err := rows.Scan(&u, &other); err != nil {
+					return fmt.Errorf("scan 2-hop edge: %w", err)
+				}
+				record(u, other)
 			}
-			record(u, other)
+			return rows.Err()
 		}
-		if err := inRows.Err(); err != nil {
-			_ = inRows.Close()
-			return nil, fmt.Errorf("read 2-hop incoming edges: %w", err)
+		if err := scanPairs(`SELECT from_node_id, to_node_id FROM graph_edges WHERE from_node_id IN (` + holes + `)`); err != nil {
+			return nil, err
 		}
-		_ = inRows.Close()
+		if err := scanPairs(`SELECT to_node_id, from_node_id FROM graph_edges WHERE to_node_id IN (` + holes + `)`); err != nil {
+			return nil, err
+		}
 	}
 
 	return counts, nil
