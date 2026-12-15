@@ -27,15 +27,14 @@ func TestConnectorPostgresSourcePollingAndToolbox(t *testing.T) {
 	}
 	defer func() { _ = sqlDB.Close() }()
 
-	// Create a dedicated schema with a table covering varied SQL types and PII.
-	schemaName := "conn_cov_test"
-	if _, err := sqlDB.ExecContext(ctx, `DROP SCHEMA IF EXISTS `+schemaName+` CASCADE; CREATE SCHEMA `+schemaName); err != nil {
-		t.Fatalf("create schema: %v", err)
+	// Use pgtest's isolated schema (already on the DSN's search_path).
+	var schemaName string
+	if err := sqlDB.QueryRowContext(ctx, `SELECT current_schema()`).Scan(&schemaName); err != nil {
+		t.Fatalf("current_schema: %v", err)
 	}
-	defer func() { _, _ = sqlDB.ExecContext(ctx, `DROP SCHEMA IF EXISTS `+schemaName+` CASCADE`) }()
 
 	if _, err := sqlDB.ExecContext(ctx, `
-		CREATE TABLE `+schemaName+`.customers (
+		CREATE TABLE customers (
 			id INTEGER PRIMARY KEY,
 			full_name TEXT NOT NULL,
 			email VARCHAR(120) NOT NULL,
@@ -43,14 +42,14 @@ func TestConnectorPostgresSourcePollingAndToolbox(t *testing.T) {
 			active BOOLEAN,
 			updated_at TIMESTAMP NOT NULL DEFAULT NOW()
 		);
-		INSERT INTO `+schemaName+`.customers (id, full_name, email, score, active, updated_at) VALUES
+		INSERT INTO customers (id, full_name, email, score, active, updated_at) VALUES
 			(1, 'Alice Smith', 'alice@example.com', 9.5, true, '2026-01-01 00:00:00'),
 			(2, 'Bob Jones', 'bob@example.com', 8.2, false, '2026-01-02 00:00:00');
 	`); err != nil {
 		t.Fatalf("seed table: %v", err)
 	}
 
-	// 1. Direct NewPostgresSource: Schemas + ReadRows + RowLimit.
+	// 1. Direct NewPostgresSource: Schemas + Records + RowLimit.
 	src, err := NewPostgresSource(dsn, SourceOptions{Schema: schemaName, SampleSize: 2, RowLimit: 10})
 	if err != nil {
 		t.Fatalf("NewPostgresSource: %v", err)
@@ -71,7 +70,7 @@ func TestConnectorPostgresSourcePollingAndToolbox(t *testing.T) {
 
 	// 2. NewPollingChangeSource("postgres", ...) + Changes + WatermarkJSON + LoadWatermarks.
 	pcs, err := NewPollingChangeSource("postgres", dsn, PollingOptions{
-		Tables: []TableCursor{{Table: schemaName + ".customers", CursorColumn: "updated_at", KeyColumns: []string{"id"}}},
+		Tables: []TableCursor{{Table: "customers", CursorColumn: "updated_at", KeyColumns: []string{"id"}}},
 	})
 	if err != nil {
 		t.Fatalf("NewPollingChangeSource: %v", err)
@@ -82,9 +81,8 @@ func TestConnectorPostgresSourcePollingAndToolbox(t *testing.T) {
 	if err := pcs.Changes(ctx, func(ev ChangeEvent) error {
 		events = append(events, ev)
 		return nil
-	}); err != nil {
-		// Some schemas require schema-scoped SourceOptions; still exercises polling path.
-		t.Logf("polling Changes returned: %v", err)
+	}); err != nil || len(events) != 2 {
+		t.Fatalf("polling Changes: len=%d err=%v", len(events), err)
 	}
 
 	// 3. Toolbox end-to-end against live Postgres: introspect & plan.
