@@ -2,6 +2,26 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.183.2] - 2026-12-15
+
+### Fixed
+
+- **Project-aware recall isolation, template seed stripping, and wider dedup pool** (#303):
+  - Stripped line-leading hook template labels (`Project:`, `Context:`, `Cwd:`, etc.) before `queryEntityNodeIDs` tokenization so generic header words like `Context` cannot hijack graph-walk seeding.
+  - Added optional `project` field to `KnowledgeMemoryRecallRequest`, `MemorySearchRequest`, `KnowledgeSearchRequest`, MCP schemas, and the confined-key `pkg/authz` allowlist. Records explicitly tagged with another project (including comma-separated multi-project tags) are excluded from pure graph-only walk discoveries and downweighted (`0.55x`) against relevance floors unless the query explicitly names that project; untagged/global records are unaffected.
+  - Capped pure graph-only RRF walk discoveries at `0.19` (below vector #3 `0.20`, above vector #4 `0.167`) so a graph-only hop never displaces top-3 semantic hits while preserving top-4/top-5 multi-hop recall.
+  - Recorded `req.Project` in `recall_log`, passed `situation.Project` in local/remote recall hooks and gRPC client metadata, and passed workspace `cwd` in `cortexdb-agy-hook`.
+  - Widened the recall hook candidate pool before per-session deduplication (`unseenHitsPerKind`), capping per kind (`memory` / `knowledge`) after dedup without marking excess candidates as seen.
+- Fixed `ParseFilterString` splitting `BETWEEN a AND b` on the inner `AND`, and qualified `e.metadata` in `SearchWithAdvancedFilter` while keeping single-table callers like `DeleteByFilter` unqualified (#301).
+
+### Performance
+
+- Added lazy file-versioned node HNSW index for `predict_graph_edges` and `nearest_neighbors`, replacing linear node scans on large graphs (#300).
+
+### Testing
+
+- Raised project-wide Codecov coverage from 65.16% to ~80% with unit/integration test suites across `pkg/core`, `pkg/graph`, `pkg/graph/cypher`, `pkg/cortexdb`, `pkg/memoryflow`, `pkg/authz`, `pkg/observability`, `pkg/liveview`, `pkg/connector`, `pkg/index`, `pkg/eval`, `pkg/semantic-router`, and `internal/cli`, plus a parallel PostgreSQL/pgvector CI job (#301, #302).
+
 ## [2.183.1] - 2026-12-12
 
 ### Performance
