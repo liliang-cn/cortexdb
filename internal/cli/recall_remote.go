@@ -21,6 +21,9 @@ type recallHit struct {
 	KnowledgeID string `json:"knowledge_id"`
 	Title       string `json:"title"`
 	Snippet     string `json:"snippet"`
+	// Kind is "memory" or "knowledge", used to cap each store independently
+	// after session dedup filters out already-injected hits.
+	Kind string `json:"-"`
 	// Trail is where the hit came from and why it came back, written into
 	// the line so the agent can weigh it: see trailOf.
 	Trail string `json:"-"`
@@ -70,6 +73,7 @@ func runRecallRemote(addr, token, prompt string, situation recallSituation, topK
 		"planner":     "keywords: shell hook",
 	}
 	if situation.Project != "" {
+		request["project"] = situation.Project
 		request["entity_names"] = []string{situation.Project}
 	}
 	args, err := json.Marshal(request)
@@ -87,7 +91,11 @@ func runRecallRemote(addr, token, prompt string, situation recallSituation, topK
 	// joins that flow rather than starting one.
 	ctx = observability.WithTraceparent(ctx, os.Getenv("TRACEPARENT"), os.Getenv("TRACESTATE"))
 	ctx, call := observability.WithCall(ctx, "")
-	call.SetClient(cortexdb.LocalClientInfo())
+	clientInfo := cortexdb.LocalClientInfo()
+	if situation.Project != "" {
+		clientInfo.Project = situation.Project
+	}
+	call.SetClient(clientInfo)
 
 	resp, err := rpcv1.NewToolsServiceClient(conn).CallTool(ctx, &rpcv1.CallToolRequest{
 		Name:     recallToolName,
@@ -190,6 +198,7 @@ func hitsFromRecall(resp *cortexdb.KnowledgeMemoryRecallResponse) []recallHit {
 		hits = append(hits, recallHit{
 			KnowledgeID: m.Memory.ID,
 			Snippet:     snippetOf(m.Memory.Content) + changeOf(m),
+			Kind:        "memory",
 			Trail: trailOf(hitOrigin{
 				Date:    date,
 				Writer:  metaString(meta, "written_by"),
@@ -211,6 +220,7 @@ func hitsFromRecall(resp *cortexdb.KnowledgeMemoryRecallResponse) []recallHit {
 			KnowledgeID: k.KnowledgeID,
 			Title:       k.Title,
 			Snippet:     k.Snippet,
+			Kind:        "knowledge",
 			Trail: trailOf(hitOrigin{
 				Date:    date,
 				Writer:  meta["written_by"],

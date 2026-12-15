@@ -61,9 +61,17 @@ func recallSeenPath(sessionID string) string {
 // id, or when the record cannot be read or written, every hit is kept: a hook
 // that cannot remember repeats itself, it does not go quiet.
 func unseenHits(sessionID string, hits []recallHit) []recallHit {
+	return unseenHitsPerKind(sessionID, hits, 0)
+}
+
+// unseenHitsPerKind is unseenHits capped at limitPerKind unseen hits for each
+// hit Kind ("memory" / "knowledge") when limitPerKind > 0. Hits skipped solely
+// because the per-kind cap was reached are not marked as seen, so they stay
+// eligible on subsequent prompts.
+func unseenHitsPerKind(sessionID string, hits []recallHit, limitPerKind int) []recallHit {
 	path := recallSeenPath(sessionID)
 	if path == "" {
-		return hits
+		return capHitsPerKind(hits, limitPerKind)
 	}
 	seen := recallSeen{At: map[string]int{}}
 	if raw, err := os.ReadFile(path); err == nil {
@@ -72,9 +80,14 @@ func unseenHits(sessionID string, hits []recallHit) []recallHit {
 		}
 	}
 	seen.Prompts++
+	counts := make(map[string]int, 2)
 	kept := hits[:0:0]
 	for _, hit := range hits {
+		if limitPerKind > 0 && counts[hit.Kind] >= limitPerKind {
+			continue
+		}
 		if hit.KnowledgeID == "" {
+			counts[hit.Kind]++
 			kept = append(kept, hit)
 			continue
 		}
@@ -82,6 +95,7 @@ func unseenHits(sessionID string, hits []recallHit) []recallHit {
 			continue
 		}
 		seen.At[hit.KnowledgeID] = seen.Prompts
+		counts[hit.Kind]++
 		kept = append(kept, hit)
 	}
 	for id, at := range seen.At {
@@ -98,6 +112,22 @@ func unseenHits(sessionID string, hits []recallHit) []recallHit {
 		}
 	}
 	pruneRecallSeen(filepath.Dir(path))
+	return kept
+}
+
+func capHitsPerKind(hits []recallHit, limitPerKind int) []recallHit {
+	if limitPerKind <= 0 {
+		return hits
+	}
+	counts := make(map[string]int, 2)
+	kept := make([]recallHit, 0, len(hits))
+	for _, hit := range hits {
+		if counts[hit.Kind] >= limitPerKind {
+			continue
+		}
+		counts[hit.Kind]++
+		kept = append(kept, hit)
+	}
 	return kept
 }
 

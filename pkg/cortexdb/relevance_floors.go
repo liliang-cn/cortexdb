@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -113,9 +114,26 @@ func (db *DB) applyKnowledgeFloors(ctx context.Context, result *GraphRAGQueryRes
 		return keyword.passes(chunk.Content)
 	}
 	graphAsked := decision.RequestedMode == RetrievalModeGraph
+	projScope := recallProjectOf(ctx)
+	var docProjects map[string]string
+	if projScope != nil {
+		docIDs := make([]string, 0, len(result.Chunks))
+		for _, c := range result.Chunks {
+			if c.DocumentID != "" {
+				docIDs = append(docIDs, c.DocumentID)
+			}
+		}
+		docProjects = db.documentProjectMap(ctx, docIDs)
+	}
 	kept := result.Chunks[:0:0]
+	penalized := false
 	for _, chunk := range result.Chunks {
-		keep := chunk.VectorRank > 0 && (vectorFloor <= 0 || chunk.VectorScore >= vectorFloor)
+		otherProject := projScope.isOtherProject(docProjects[chunk.DocumentID])
+		effectiveVector := chunk.VectorScore
+		if otherProject {
+			effectiveVector *= crossProjectScorePenalty
+		}
+		keep := chunk.VectorRank > 0 && (vectorFloor <= 0 || effectiveVector >= vectorFloor)
 		keep = keep || (graphAsked && namesQueryEntity(chunk.Entities, plan))
 		if !keep {
 			ok, err := byKeyword(chunk)
@@ -125,19 +143,29 @@ func (db *DB) applyKnowledgeFloors(ctx context.Context, result *GraphRAGQueryRes
 			keep = ok
 		}
 		if keep {
+			if otherProject {
+				chunk.Score *= crossProjectScorePenalty
+				chunk.RerankScore = chunk.Score
+				penalized = true
+			}
 			kept = append(kept, chunk)
 		} else {
 			// The cosine against the vector floor when the vector search found
 			// the chunk; a chunk only the keyword search found failed the
 			// keyword floor, whose score the scorer keeps to itself.
-			if chunk.VectorRank > 0 {
+			if otherProject && chunk.VectorRank > 0 && (vectorFloor <= 0 || chunk.VectorScore >= vectorFloor) {
+				recallExplainerOf(ctx).dropped(explainKnowledge, dropOtherProject, chunk.ID, chunk.VectorScore, vectorFloor)
+			} else if chunk.VectorRank > 0 {
 				recallExplainerOf(ctx).dropped(explainKnowledge, dropKnowledgeFloor, chunk.ID, chunk.VectorScore, vectorFloor)
 			} else {
 				recallExplainerOf(ctx).dropped(explainKnowledge, dropKnowledgeKeywordFloor, chunk.ID, 0, keywordFloor)
 			}
 		}
 	}
-	if len(kept) == len(result.Chunks) {
+	if penalized {
+		sort.SliceStable(kept, func(i, j int) bool { return kept[i].Score > kept[j].Score })
+	}
+	if len(kept) == len(result.Chunks) && !penalized {
 		return nil
 	}
 	result.Chunks = kept

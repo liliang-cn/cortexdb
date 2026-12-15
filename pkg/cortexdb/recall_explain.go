@@ -144,6 +144,7 @@ const (
 	dropAfterAsOf     = "after_as_of"
 	dropUnreviewed    = "unreviewed"
 	dropBelowMinGrade = "below_min_grade"
+	dropOtherProject  = "other_project"
 )
 
 // recallExplainer collects the account while the recall runs. Every method

@@ -359,6 +359,7 @@ func (db *DB) searchMemory(ctx context.Context, req MemorySearchRequest, recordR
 	if ctx, err = withMemoryAsOf(ctx, req.AsOf); err != nil {
 		return nil, err
 	}
+	ctx = withRecallProject(ctx, req.Project, req.Query)
 	resolution := resolveRetrievalPlan(retrievalPlanInput{
 		Query:            req.Query,
 		Plan:             req.Plan,
@@ -515,6 +516,7 @@ func (db *DB) searchMemory(ctx context.Context, req MemorySearchRequest, recordR
 					}
 					ex.candidates(explainMemory, explainVector, raw)
 				}
+				projScope := recallProjectOf(ctx)
 				for _, sm := range scored {
 					if sm.Score < floor {
 						ex.dropped(explainMemory, dropMemorySemanticFloor, sm.Message.ID, sm.Score, floor)
@@ -525,9 +527,17 @@ func (db *DB) searchMemory(ctx context.Context, req MemorySearchRequest, recordR
 						ex.dropped(explainMemory, by, record.ID, sm.Score, 0)
 						continue
 					}
+					effectiveSim := sm.Score
+					if projScope.isOtherProject(memoryProjectMeta(record.Metadata)) {
+						effectiveSim *= crossProjectScorePenalty
+						if effectiveSim < floor {
+							ex.dropped(explainMemory, dropOtherProject, record.ID, sm.Score, floor)
+							continue
+						}
+					}
 					semanticHits = append(semanticHits, MemorySearchHit{
 						Memory:     record,
-						Score:      applyMemoryRecallBoosts(sm.Score, record, now),
+						Score:      applyMemoryRecallBoosts(effectiveSim, record, now),
 						Similarity: sm.Score,
 						Via:        []string{memoryViaSemantic},
 					})
@@ -579,6 +589,18 @@ func (db *DB) searchMemory(ctx context.Context, req MemorySearchRequest, recordR
 		degraded = addDegraded(degraded, DegradedKeywordSearchFailed)
 	}
 	tagMemoryHits(hits, memoryViaKeyword)
+	if projScope := recallProjectOf(ctx); projScope != nil && len(hits) > 0 {
+		penalized := false
+		for i := range hits {
+			if projScope.isOtherProject(memoryProjectMeta(hits[i].Memory.Metadata)) {
+				hits[i].Score *= crossProjectScorePenalty
+				penalized = true
+			}
+		}
+		if penalized {
+			sort.SliceStable(hits, func(i, j int) bool { return hits[i].Score > hits[j].Score })
+		}
+	}
 	ex.candidates(explainMemory, explainKeyword, memoryCandidates(hits, func(h MemorySearchHit) float64 { return h.Coverage }))
 	if len(semanticHits) > 0 {
 		if isBareKeyword(resolution.Plan.Query) && len(hits) > 0 {
@@ -817,7 +839,7 @@ func (db *DB) SearchMemoryForCaller(ctx context.Context, tool string, req Memory
 	if err != nil || resp == nil {
 		return resp, err
 	}
-	rreq := KnowledgeMemoryRecallRequest{Query: req.Query, DisableKnowledge: true}
+	rreq := KnowledgeMemoryRecallRequest{Query: req.Query, Project: req.Project, DisableKnowledge: true}
 	rresp := &KnowledgeMemoryRecallResponse{
 		Query: resp.Query, MemoryPlan: resp.Plan, MemoryDecision: resp.Decision,
 		Memories: resp.Results, Degraded: resp.Degraded, GraphEntities: resp.GraphEntities,

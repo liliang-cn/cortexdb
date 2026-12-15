@@ -324,6 +324,10 @@ func (db *DB) writeRecallLog(ctx context.Context, tool string, req KnowledgeMemo
 	}
 	call := observability.CallFrom(ctx)
 	client := call.Client()
+	project := strings.TrimSpace(req.Project)
+	if project == "" {
+		project = client.Project
+	}
 	hits := recallLogHits(resp)
 	hitsJSON, err := json.Marshal(hits)
 	if err != nil {
@@ -346,7 +350,7 @@ func (db *DB) writeRecallLog(ctx context.Context, tool string, req KnowledgeMemo
 	if _, err := db.txExec(ctx, tx, `INSERT INTO recall_log
 		(id, request_id, trace_id, span_id, ts_ms, key_id, host, project, agent, tool, query, planner, latency_ms, hit_count, degraded, hits, explain_json)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, call.ID(), observability.TraceID(ctx), observability.SpanID(ctx), now, key, client.Host, client.Project, client.Agent, tool,
+		id, call.ID(), observability.TraceID(ctx), observability.SpanID(ctx), now, key, client.Host, project, client.Agent, tool,
 		resp.Query, req.Planner, latency.Milliseconds(), len(hits), strings.Join(resp.Degraded, ","), string(hitsJSON), explainJSON); err != nil {
 		return err
 	}
