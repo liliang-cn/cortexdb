@@ -51,6 +51,11 @@ const (
 	// multi-hop gain (0.775 / 0.590).
 	walkRerankWeight = 0.3
 	walkFindWeight   = 0.7
+	// walkFindMaxScore caps a graph-only hit (firstRank == 0) strictly below
+	// the third vector hit (1 / (pprFusionRRFK + 3) = 0.20), so a pure graph
+	// hop never displaces top-3 semantic matches while still entering rank 4
+	// ahead of the fourth vector hit (0.167).
+	walkFindMaxScore = 0.19
 )
 
 // walksFromHits reports whether a search under decision runs the walk: auto
@@ -348,19 +353,46 @@ func (db *DB) fuseKnowledgeWithWalk(ctx context.Context, result *GraphRAGQueryRe
 	if err != nil {
 		return err
 	}
+	projScope := recallProjectOf(ctx)
+	var docProjects map[string]string
+	var otherProject map[string]bool
+	if projScope != nil {
+		docIDs := make([]string, 0, len(result.Chunks)+len(stored))
+		for _, c := range result.Chunks {
+			if c.DocumentID != "" {
+				docIDs = append(docIDs, c.DocumentID)
+			}
+		}
+		for _, c := range stored {
+			if c.DocumentID != "" {
+				docIDs = append(docIDs, c.DocumentID)
+			}
+		}
+		docProjects = db.documentProjectMap(ctx, docIDs)
+		otherProject = make(map[string]bool)
+		for _, c := range result.Chunks {
+			if projScope.isOtherProject(docProjects[c.DocumentID]) {
+				otherProject[c.ID] = true
+			}
+		}
+	}
 	rank := 0
 	for _, w := range walk.passages {
 		c, ok := stored[w.NodeID]
 		if !ok {
 			continue
 		}
-		rank++
 		p := passages[w.NodeID]
 		if p == nil {
+			if projScope.isOtherProject(docProjects[c.DocumentID]) {
+				recallExplainerOf(ctx).dropped(explainKnowledge, dropOtherProject, c.ID, w.Score, 0)
+				continue
+			}
 			p = &pprRankedPassage{id: w.NodeID}
 			passages[w.NodeID] = p
 			byID[w.NodeID] = c
 		}
+		rank++
 		p.pprRank, p.pprMass = rank, w.Score
 	}
 	db.explainWalk(ctx, explainKnowledge, walk, passages)
@@ -368,7 +400,7 @@ func (db *DB) fuseKnowledgeWithWalk(ctx context.Context, result *GraphRAGQueryRe
 	// The walk reorders the list and fills it to top_k; it does not make it
 	// longer than that, or than the vector stage's own list where that was
 	// longer.
-	fused := fuseWalkRankings(passages)
+	fused := fuseWalkRankingsWithPenalty(passages, otherProject)
 	if limit := max(len(result.Chunks), opts.TopK); len(fused) > limit {
 		fused = fused[:limit]
 	}
@@ -447,9 +479,17 @@ func (db *DB) fuseMemoryWithWalk(ctx context.Context, hits []MemorySearchHit, bu
 		p   *pprRankedPassage
 	}
 	entries := make(map[string]*entry, len(hits))
+	projScope := recallProjectOf(ctx)
+	var otherProject map[string]bool
+	if projScope != nil {
+		otherProject = make(map[string]bool)
+	}
 	for i, h := range hits {
 		nodeID := memoryGraphNodeID(h.Memory.ID)
 		entries[nodeID] = &entry{hit: h, p: &pprRankedPassage{id: nodeID, firstRank: i + 1, firstScore: h.Score}}
+		if projScope.isOtherProject(memoryProjectMeta(h.Memory.Metadata)) {
+			otherProject[nodeID] = true
+		}
 	}
 	now := time.Now().UTC()
 	rank := 0
@@ -470,6 +510,10 @@ func (db *DB) fuseMemoryWithWalk(ctx context.Context, hits []MemorySearchHit, bu
 			if row.record.SessionID != bucketID || !db.memoryKept(ctx, row.record) {
 				continue
 			}
+			if projScope.isOtherProject(memoryProjectMeta(row.record.Metadata)) {
+				recallExplainerOf(ctx).dropped(explainMemory, dropOtherProject, row.record.ID, w.Score, 0)
+				continue
+			}
 			e = &entry{
 				hit: MemorySearchHit{Memory: row.record},
 				p:   &pprRankedPassage{id: w.NodeID},
@@ -484,7 +528,7 @@ func (db *DB) fuseMemoryWithWalk(ctx context.Context, hits []MemorySearchHit, bu
 		passages[id] = e.p
 	}
 	db.explainWalk(ctx, explainMemory, walk, passages)
-	fused := fuseWalkRankings(passages)
+	fused := fuseWalkRankingsWithPenalty(passages, otherProject)
 	out := make([]MemorySearchHit, 0, topK)
 	for _, p := range fused {
 		if len(out) >= topK {
@@ -767,6 +811,10 @@ func (db *DB) entitiesWithRelations(ctx context.Context, entityIDs []string) (ma
 // search: the walk adds what the words miss, it does not overrule them
 // (on MuSiQue a tie that went to the walk cost recall@5 0.59 → 0.54).
 func fuseWalkRankings(passages map[string]*pprRankedPassage) []*pprRankedPassage {
+	return fuseWalkRankingsWithPenalty(passages, nil)
+}
+
+func fuseWalkRankingsWithPenalty(passages map[string]*pprRankedPassage, otherProject map[string]bool) []*pprRankedPassage {
 	list := make([]*pprRankedPassage, 0, len(passages))
 	for _, p := range passages {
 		list = append(list, p)
@@ -779,7 +827,14 @@ func fuseWalkRankings(passages map[string]*pprRankedPassage) []*pprRankedPassage
 			if p.firstRank == 0 {
 				w = walkFindWeight
 			}
-			p.fused += w / (pprFusionRRFK + float64(p.pprRank))
+			add := w / (pprFusionRRFK + float64(p.pprRank))
+			if p.firstRank == 0 && add > walkFindMaxScore {
+				add = walkFindMaxScore
+			}
+			p.fused += add
+		}
+		if otherProject[p.id] {
+			p.fused *= crossProjectScorePenalty
 		}
 	}
 	sort.Slice(list, func(i, j int) bool {

@@ -133,6 +133,10 @@ type KnowledgeDeleteResponse struct {
 type KnowledgeSearchRequest struct {
 	Query               string         `json:"query"`
 	Collection          string         `json:"collection,omitempty"`
+	// Project names the active project for this search so records tagged with
+	// another project are isolated from pure graph hops and downweighted unless
+	// explicitly mentioned in the query.
+	Project             string         `json:"project,omitempty"`
 	TopK                int            `json:"top_k,omitempty"`
 	MaxHops             int            `json:"max_hops,omitempty"`
 	MaxRelatedChunks    int            `json:"max_related_chunks,omitempty"`
@@ -366,6 +370,10 @@ type MemorySearchRequest struct {
 	SessionID        string   `json:"session_id,omitempty"`
 	Scope            string   `json:"scope,omitempty"`
 	Namespace        string   `json:"namespace,omitempty"`
+	// Project names the active project for this search so memories tagged with
+	// another project are isolated from pure graph hops and downweighted unless
+	// explicitly mentioned in the query.
+	Project          string   `json:"project,omitempty"`
 	TopK             int      `json:"top_k,omitempty"`
 	Keywords         []string `json:"keywords,omitempty"`
 	AlternateQueries []string `json:"alternate_queries,omitempty"`

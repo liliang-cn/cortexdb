@@ -54,6 +54,7 @@ func (b *KnowledgeMemory) Recall(ctx context.Context, req KnowledgeMemoryRecallR
 	if err != nil {
 		return nil, err
 	}
+	ctx = withRecallProject(ctx, req.Project, query)
 	resp := &KnowledgeMemoryRecallResponse{Query: query}
 	// The account is kept whenever somebody will read it: the caller asked,
 	// or the call is being recorded (a trace, the recall log).
@@ -76,6 +77,7 @@ func (b *KnowledgeMemory) Recall(ctx context.Context, req KnowledgeMemoryRecallR
 			SessionID:        req.SessionID,
 			Scope:            req.Scope,
 			Namespace:        req.Namespace,
+			Project:          req.Project,
 			TopK:             req.TopKMemories,
 			Keywords:         req.Keywords,
 			AlternateQueries: req.AlternateQueries,
@@ -104,6 +106,7 @@ func (b *KnowledgeMemory) Recall(ctx context.Context, req KnowledgeMemoryRecallR
 		knowledgeResp, err = b.db.SearchKnowledge(ctx, KnowledgeSearchRequest{
 			Query:               query,
 			Collection:          req.Collection,
+			Project:             req.Project,
 			TopK:                req.TopKKnowledge,
 			MaxHops:             req.MaxHops,
 			MaxRelatedChunks:    req.MaxRelatedChunks,

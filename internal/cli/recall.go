@@ -56,6 +56,7 @@ func runRecall() {
 	in.Prompt = prompt
 
 	topK := envInt("CORTEXDB_RECALL_TOPK", 3)
+	fetchK := recallFetchTopK(topK)
 	situation := situationFor(in)
 	// A prompt with a picture is not recalled for: the hook cannot see the
 	// picture, so whatever it found for the words beside it would come from
@@ -69,7 +70,7 @@ func runRecall() {
 	// before the CORTEXDB_REMOTE check ever runs, and a machine on a shared
 	// brain keeps injecting memories from a file nothing writes to any more.
 	if remote := strings.TrimSpace(os.Getenv("CORTEXDB_REMOTE")); remote != "" {
-		emitRecall(formatRecallHits(unseenHits(in.SessionID, runRecallRemote(remote, os.Getenv("CORTEXDB_GRPC_TOKEN"), prompt, situation, topK))))
+		emitRecall(formatRecallHits(unseenHitsPerKind(in.SessionID, runRecallRemote(remote, os.Getenv("CORTEXDB_GRPC_TOKEN"), prompt, situation, fetchK), topK)))
 		return
 	}
 
@@ -94,18 +95,33 @@ func runRecall() {
 	// every memory_save behind a tool call the agent had to think to make.
 	resp, err := db.KnowledgeMemory().Recall(context.Background(), cortexdb.KnowledgeMemoryRecallRequest{
 		Query:         situation.query(prompt),
+		Project:       situation.Project,
 		Keywords:      situation.keywords(prompt),
 		EntityNames:   situation.entities(),
 		RetrievalMode: cortexdb.RetrievalModeAuto,
 		GraphLight:    true,
-		TopKMemories:  topK,
-		TopKKnowledge: topK,
+		TopKMemories:  fetchK,
+		TopKKnowledge: fetchK,
 	})
 	if err != nil || resp == nil {
 		return
 	}
 
-	emitRecall(formatRecallHits(unseenHits(in.SessionID, hitsFromRecall(resp))))
+	emitRecall(formatRecallHits(unseenHitsPerKind(in.SessionID, hitsFromRecall(resp), topK)))
+}
+
+// recallFetchTopK widens the candidate pool fetched before session dedup so
+// dropping already-injected top hits reveals the next unseen relevant hits
+// instead of leaving only a single tail item.
+func recallFetchTopK(topK int) int {
+	if topK <= 0 {
+		topK = 3
+	}
+	fetch := max(topK*3, topK+6)
+	if fetch > 15 && topK <= 5 {
+		return 15
+	}
+	return fetch
 }
 
 // emitRecall prints the additionalContext block, or nothing at all when there

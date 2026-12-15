@@ -267,7 +267,7 @@ func (db *DB) queryEntityNodeIDs(ctx context.Context, query string, entityNames 
 		id         string
 		start, end int
 	}
-	tokens := queryEntityTokens(query)
+	tokens := queryEntityTokens(stripQueryTemplateLabels(query))
 	var spans []span
 	candidateIDs := make([]string, 0, len(tokens)*4)
 	seen := make(map[string]struct{})

@@ -77,6 +77,7 @@ func KnowledgeMemoryToolDefinitions() []ToolDefinition {
 				map[string]any{
 					"query":                  toolStringSchema("User goal or natural-language question."),
 					"collection":             toolStringSchema("Optional chunk collection."),
+					"project":                toolStringSchema("Optional active project name. Documents tagged with another project are excluded from pure graph hops and downweighted unless the query mentions that project."),
 					"top_k":                  toolIntegerSchema("Seed chunk count."),
 					"max_hops":               toolIntegerSchema("Graph expansion depth."),
 					"max_related_chunks":     toolIntegerSchema("Maximum graph-expanded chunks."),
@@ -415,6 +416,7 @@ func KnowledgeMemoryToolDefinitions() []ToolDefinition {
 					"session_id":        toolStringSchema("Optional session ID for session-scoped memory."),
 					"scope":             toolEnumSchema("Memory scope.", MemoryScopeGlobal, MemoryScopeUser, MemoryScopeSession),
 					"namespace":         toolStringSchema("Optional memory namespace."),
+					"project":           toolStringSchema("Optional active project name. Memories tagged with another project are excluded from pure graph hops and downweighted unless the query mentions that project."),
 					"top_k":             toolIntegerSchema("Maximum number of memories to return."),
 					"keywords":          toolStringArraySchema("LLM-generated keyword bank derived from the goal."),
 					"alternate_queries": toolStringArraySchema("Alternate phrasings generated from the same goal."),

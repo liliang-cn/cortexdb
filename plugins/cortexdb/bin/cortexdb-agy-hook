@@ -183,14 +183,16 @@ def emit_system_message(text: str):
     emit({"injectSteps": [{"systemMessage": {"systemMessage": text}}]})
 
 
-def run_child(script: str, stdin_obj: dict, env: dict, timeout: float = 8.5) -> str:
+def run_child(script: str, stdin_obj: dict, env: dict, timeout: float = 8.5, cwd: str = "") -> str:
     try:
+        run_cwd = cwd if (cwd and os.path.isdir(cwd)) else None
         proc = subprocess.run(
             [script],
             input=json.dumps(stdin_obj, ensure_ascii=False),
             capture_output=True,
             text=True,
             env=env,
+            cwd=run_cwd,
             timeout=timeout,
             check=False,
         )
@@ -420,7 +422,7 @@ def handle_session_start(payload: dict, bin_dir: str, env: dict):
         "workspace_roots": workspaces,
     }
     t0 = time.monotonic()
-    stdout = run_child(os.path.join(bin_dir, "cortexdb-session-start"), child_in, env)
+    stdout = run_child(os.path.join(bin_dir, "cortexdb-session-start"), child_in, env, cwd=cwd)
     elapsed_ms = int((time.monotonic() - t0) * 1000)
     context = extract_additional_context(stdout)
     rules_shown, rules_total, proj_count = parse_session_counts(context)
@@ -476,7 +478,7 @@ def handle_pre_invocation(payload: dict, bin_dir: str, env: dict):
             "transcript_path": tmp_tail,
         }
         t0 = time.monotonic()
-        stdout = run_child(os.path.join(bin_dir, "cortexdb-recall"), child_in, env)
+        stdout = run_child(os.path.join(bin_dir, "cortexdb-recall"), child_in, env, cwd=cwd)
         elapsed_ms = int((time.monotonic() - t0) * 1000)
         context = extract_additional_context(stdout)
         titles = parse_recall_hits(context)
@@ -585,7 +587,7 @@ def handle_stop(payload: dict, bin_dir: str, env: dict):
         "cwd": cwd,
         "workspace_roots": workspaces,
     }
-    run_child(os.path.join(bin_dir, "cortexdb-session-end"), child_in, env, timeout=5.0)
+    run_child(os.path.join(bin_dir, "cortexdb-session-end"), child_in, env, timeout=5.0, cwd=cwd)
     update_status(conv_id, env, {"last_capture_at": now}, inc={"captures": 1})
     emit({})
 
