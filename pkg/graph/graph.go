@@ -166,8 +166,13 @@ type GraphStore struct {
 	// dialect spells the parts of a query the two databases disagree about.
 	// See pkg/sqldialect: placeholders, the blob type, and what "this column
 	// already exists" sounds like.
-	dialect   sqldialect.Dialect
-	hnswIndex *HNSWGraphIndex // HNSW index for fast vector search
+	dialect          sqldialect.Dialect
+	hnswMu           sync.Mutex
+	hnswIndex        *HNSWGraphIndex // HNSW index for fast vector search (explicit or lazy)
+	hnswExplicit     bool            // true when EnableHNSWIndex was explicitly called
+	hnswDim          int             // vector dimension currently held by hnswIndex
+	hnswVersionReady bool            // true once graph_node_vector_version triggers are installed
+	hnswState        nodeVectorState // (version, maxRowID) when hnswIndex was synced
 	// Guards one-time creation of the graph schema. A mutex plus a flag rather
 	// than sync.Once, because Once latches on panic-free completion even when
 	// the work failed: a single cancelled context would otherwise leave this
@@ -534,13 +539,8 @@ func (g *GraphStore) UpsertNode(ctx context.Context, node *GraphNode) error {
 		return err
 	}
 
-	if g.hnswIndex != nil {
-		g.hnswIndex.index.Remove(node.ID)
-		if hasVector(node) {
-			if err := g.hnswIndex.index.Add(node.ID, node.Vector); err != nil {
-				return fmt.Errorf("failed to update hnsw index: %w", err)
-			}
-		}
+	if err := g.syncHNSWUpserts(ctx, []*GraphNode{node}); err != nil {
+		return fmt.Errorf("failed to update hnsw index: %w", err)
 	}
 
 	// The same bookkeeping for the database-side index. A failure here would

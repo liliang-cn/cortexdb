@@ -702,9 +702,7 @@ func (g *GraphStore) RetractNodeAt(ctx context.Context, nodeID string, at time.T
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	if g.hnswIndex != nil {
-		g.hnswIndex.index.Remove(nodeID)
-	}
+	g.syncHNSWDeletes(ctx, []string{nodeID})
 	return nil
 }
 
@@ -785,11 +783,7 @@ func (g *GraphStore) RetractNodes(ctx context.Context, nodeIDs []string) (nodes 
 	if err := tx.Commit(); err != nil {
 		return 0, 0, err
 	}
-	if g.hnswIndex != nil {
-		for _, id := range nodeIDs {
-			g.hnswIndex.index.Remove(id)
-		}
-	}
+	g.syncHNSWDeletes(ctx, nodeIDs)
 	return nodes, edges, nil
 }
 

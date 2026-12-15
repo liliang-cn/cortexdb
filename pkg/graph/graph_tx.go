@@ -56,20 +56,6 @@ func (g *GraphStore) ExecuteBatchTx(ctx context.Context, tx *sql.Tx, ops *BatchG
 }
 
 // SyncUpsertedNodes updates the optional graph HNSW index after nodes were committed through ExecuteBatchTx.
-func (g *GraphStore) SyncUpsertedNodes(_ context.Context, nodes []*GraphNode) {
-	if g.hnswIndex == nil || len(nodes) == 0 {
-		return
-	}
-
-	for _, node := range nodes {
-		if node == nil || node.ID == "" {
-			continue
-		}
-		// Removed even when there is nothing to add: a node rewritten without
-		// a vector must stop being found by the one it had.
-		g.hnswIndex.index.Remove(node.ID)
-		if hasVector(node) {
-			_ = g.hnswIndex.index.Add(node.ID, node.Vector)
-		}
-	}
+func (g *GraphStore) SyncUpsertedNodes(ctx context.Context, nodes []*GraphNode) {
+	_ = g.syncHNSWUpserts(ctx, nodes)
 }
