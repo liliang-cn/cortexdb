@@ -222,7 +222,7 @@ var confinedTools = map[string]toolRule{
 	"knowledge_update": {scope: collectionScope, stores: storeKnowledge, rewritten: documentKeys,
 		args: docArgs, ids: []idField{{"knowledge_id", idKnowledge}}, denied: graphDenied},
 	"knowledge_search": {scope: collectionScope, stores: storeKnowledge,
-		args: paths(queryArgs, walkArgs, planArgs, pprArgs, []string{"top_k", "diversity_lambda", "include_proposed"}), denied: knowledgeSearchPathDenied},
+		args: paths(queryArgs, walkArgs, planArgs, pprArgs, []string{"project", "top_k", "diversity_lambda", "include_proposed"}), denied: knowledgeSearchPathDenied},
 	"search_media": {scope: collectionScope, stores: storeKnowledge,
 		args: []string{"query", "data", "media_type", "top_k"}},
 	"search_text": {scope: collectionScope, stores: storeKnowledge,
@@ -266,7 +266,7 @@ var confinedTools = map[string]toolRule{
 	"knowledge_memory_remember": {scope: memoryScope, stores: storeMemory, rewritten: cortexdb.EngineMemoryKeys,
 		args: memoryArgs, ids: []idField{{"memory_id", idMemory}}},
 	"memory_search": {scope: memoryScope, stores: storeMemory,
-		args: paths(queryArgs[:5], planArgs, pprArgs, []string{"entity_names", "top_k", "session_id", "min_grade", "as_of"})},
+		args: paths(queryArgs[:5], planArgs, pprArgs, []string{"project", "entity_names", "top_k", "session_id", "min_grade", "as_of"})},
 	// Memory, addressed by id alone. The list form of memory_get is data: the
 	// facade lists a row outside the caller's scope under missing, in the
 	// order asked, exactly as a row that does not exist (cortexdb.DB.GetMemory).
@@ -327,9 +327,9 @@ var confinedTools = map[string]toolRule{
 	// Both stores, each behind its gate. Recall adds no graph facts for a
 	// caller with a scope (cortexdb.KnowledgeMemory.Recall).
 	"knowledge_memory_recall": {scope: bothScopes, stores: storeKnowledge | storeMemory,
-		args: paths(queryArgs, walkArgs, planArgs, pprArgs, recallArgs, []string{"detail", "explain", "planner", "min_grade", "as_of"}), gates: recallGates},
+		args: paths(queryArgs, walkArgs, planArgs, pprArgs, recallArgs, []string{"project", "detail", "explain", "planner", "min_grade", "as_of"}), gates: recallGates},
 	"knowledge_memory_build_context_pack": {scope: bothScopes, stores: storeKnowledge | storeMemory,
-		args: paths(queryArgs, walkArgs, planArgs, pprArgs, recallArgs, []string{"explain", "planner", "min_grade", "as_of"}), gates: recallGates},
+		args: paths(queryArgs, walkArgs, planArgs, pprArgs, recallArgs, []string{"project", "explain", "planner", "min_grade", "as_of"}), gates: recallGates},
 
 	// The recall log, which the facade holds to the calling key: a confined
 	// key reads and marks the recalls it made and no other, whatever key it
