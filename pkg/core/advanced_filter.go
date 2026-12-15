@@ -57,8 +57,8 @@ func ParseFilterString(filterStr string) (*FilterExpression, error) {
 		return ParseFilterString(inner)
 	}
 
-	// Check for AND/OR at top level
-	if idx := strings.Index(filterStr, " AND "); idx > 0 {
+	// Check for AND/OR at top level (skipping the AND inside `field BETWEEN a AND b`).
+	if idx := topLevelANDIndex(filterStr); idx > 0 {
 		left, err := ParseFilterString(filterStr[:idx])
 		if err != nil {
 			return nil, err
@@ -90,6 +90,24 @@ func ParseFilterString(filterStr string) (*FilterExpression, error) {
 
 	// Parse comparison operators
 	return parseComparison(filterStr)
+}
+
+func topLevelANDIndex(s string) int {
+	offset := 0
+	for {
+		rel := strings.Index(s[offset:], " AND ")
+		if rel < 0 {
+			return -1
+		}
+		idx := offset + rel
+		// If this AND belongs to an immediately preceding BETWEEN clause, skip it.
+		prefix := s[:idx]
+		if bIdx := strings.LastIndex(prefix, " BETWEEN "); bIdx >= 0 && !strings.Contains(prefix[bIdx+9:], " AND ") {
+			offset = idx + 5
+			continue
+		}
+		return idx
+	}
 }
 
 func parseComparison(expr string) (*FilterExpression, error) {
@@ -220,6 +238,10 @@ func parseValue(str string) (interface{}, error) {
 
 // BuildSQLFromFilter converts FilterExpression to SQL WHERE clause
 func BuildSQLFromFilter(filter *FilterExpression, paramIndex *int) (string, []interface{}) {
+	return buildSQLFromFilter(filter, paramIndex, "metadata")
+}
+
+func buildSQLFromFilter(filter *FilterExpression, paramIndex *int, metaCol string) (string, []interface{}) {
 	if filter == nil {
 		return "", nil
 	}
@@ -230,7 +252,7 @@ func BuildSQLFromFilter(filter *FilterExpression, paramIndex *int) (string, []in
 	case FilterAND:
 		clauses := []string{}
 		for _, child := range filter.Children {
-			clause, childParams := BuildSQLFromFilter(child, paramIndex)
+			clause, childParams := buildSQLFromFilter(child, paramIndex, metaCol)
 			if clause != "" {
 				clauses = append(clauses, "("+clause+")")
 				params = append(params, childParams...)
@@ -241,7 +263,7 @@ func BuildSQLFromFilter(filter *FilterExpression, paramIndex *int) (string, []in
 	case FilterOR:
 		clauses := []string{}
 		for _, child := range filter.Children {
-			clause, childParams := BuildSQLFromFilter(child, paramIndex)
+			clause, childParams := buildSQLFromFilter(child, paramIndex, metaCol)
 			if clause != "" {
 				clauses = append(clauses, "("+clause+")")
 				params = append(params, childParams...)
@@ -252,38 +274,38 @@ func BuildSQLFromFilter(filter *FilterExpression, paramIndex *int) (string, []in
 	case FilterEQ:
 		*paramIndex++
 		params = append(params, filter.Value)
-		return fmt.Sprintf("json_extract(metadata, '$.%s') = ?", filter.Field), params
+		return fmt.Sprintf("json_extract(%s, '$.%s') = ?", metaCol, filter.Field), params
 
 	case FilterNE:
 		*paramIndex++
 		params = append(params, filter.Value)
-		return fmt.Sprintf("json_extract(metadata, '$.%s') != ?", filter.Field), params
+		return fmt.Sprintf("json_extract(%s, '$.%s') != ?", metaCol, filter.Field), params
 
 	case FilterGT:
 		*paramIndex++
 		params = append(params, filter.Value)
-		return fmt.Sprintf("CAST(json_extract(metadata, '$.%s') AS REAL) > ?", filter.Field), params
+		return fmt.Sprintf("CAST(json_extract(%s, '$.%s') AS REAL) > ?", metaCol, filter.Field), params
 
 	case FilterGTE:
 		*paramIndex++
 		params = append(params, filter.Value)
-		return fmt.Sprintf("CAST(json_extract(metadata, '$.%s') AS REAL) >= ?", filter.Field), params
+		return fmt.Sprintf("CAST(json_extract(%s, '$.%s') AS REAL) >= ?", metaCol, filter.Field), params
 
 	case FilterLT:
 		*paramIndex++
 		params = append(params, filter.Value)
-		return fmt.Sprintf("CAST(json_extract(metadata, '$.%s') AS REAL) < ?", filter.Field), params
+		return fmt.Sprintf("CAST(json_extract(%s, '$.%s') AS REAL) < ?", metaCol, filter.Field), params
 
 	case FilterLTE:
 		*paramIndex++
 		params = append(params, filter.Value)
-		return fmt.Sprintf("CAST(json_extract(metadata, '$.%s') AS REAL) <= ?", filter.Field), params
+		return fmt.Sprintf("CAST(json_extract(%s, '$.%s') AS REAL) <= ?", metaCol, filter.Field), params
 
 	case FilterBETWEEN:
 		values := filter.Value.([]interface{})
 		*paramIndex += 2
 		params = append(params, values[0], values[1])
-		return fmt.Sprintf("CAST(json_extract(metadata, '$.%s') AS REAL) BETWEEN ? AND ?", filter.Field), params
+		return fmt.Sprintf("CAST(json_extract(%s, '$.%s') AS REAL) BETWEEN ? AND ?", metaCol, filter.Field), params
 
 	case FilterIN:
 		values := filter.Value.([]interface{})
@@ -293,13 +315,13 @@ func BuildSQLFromFilter(filter *FilterExpression, paramIndex *int) (string, []in
 			placeholders[i] = "?"
 			params = append(params, v)
 		}
-		return fmt.Sprintf("json_extract(metadata, '$.%s') IN (%s)",
-			filter.Field, strings.Join(placeholders, ",")), params
+		return fmt.Sprintf("json_extract(%s, '$.%s') IN (%s)",
+			metaCol, filter.Field, strings.Join(placeholders, ",")), params
 
 	case FilterLIKE:
 		*paramIndex++
 		params = append(params, filter.Value)
-		return fmt.Sprintf("json_extract(metadata, '$.%s') LIKE ?", filter.Field), params
+		return fmt.Sprintf("json_extract(%s, '$.%s') LIKE ?", metaCol, filter.Field), params
 
 	default:
 		return "", nil
@@ -534,7 +556,7 @@ func (s *SQLiteStore) SearchWithAdvancedFilter(ctx context.Context, query []floa
 
 	if opts.PreFilter != nil {
 		paramIndex := 0
-		whereClause, params = BuildSQLFromFilter(opts.PreFilter, &paramIndex)
+		whereClause, params = buildSQLFromFilter(opts.PreFilter, &paramIndex, "e.metadata")
 	}
 
 	// Fetch candidates with pre-filter
