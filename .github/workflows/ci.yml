@@ -44,6 +44,11 @@ jobs:
       - name: Run cross-package Cypher coverage
         run: go test -count=1 -coverprofile=coverage-cypher.txt -covermode=atomic -coverpkg=./pkg/graph/cypher ./pkg/graph -run 'TestCypher'
 
+      # Cross-package integration coverage: CLI, RPC, HTTP, graphflow, memoryflow, and
+      # importflow tests exercise core library packages end-to-end.
+      - name: Run cross-package integration coverage
+        run: go test -count=1 -coverprofile=coverage-cross.txt -covermode=atomic -coverpkg=./pkg/cortexdb,./pkg/liveview,./pkg/rpc,./pkg/sqldialect,./pkg/graph,./pkg/core,./pkg/authz,./pkg/observability ./internal/cli ./pkg/rpcserver ./pkg/httpapi ./pkg/graphflow ./pkg/memoryflow ./pkg/importflow
+
       # Tests that skip themselves under -race because they are single-goroutine
       # and heavy enough that the race detector only makes them slow, or count
       # allocations, which the race detector adds to.
@@ -54,7 +59,7 @@ jobs:
         uses: codecov/codecov-action@v5
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: ./coverage.txt,./coverage-cypher.txt
+          files: ./coverage.txt,./coverage-cypher.txt,./coverage-cross.txt
 
       - name: Verify library can be imported
         run: go list -m github.com/liliang-cn/cortexdb/v2
@@ -130,8 +135,8 @@ jobs:
         env:
           CORTEXDB_TEST_POSTGRES: postgres://cortexdb:cortexdb@127.0.0.1:5432/cortexdb_test?sslmode=disable
         run: |
-          go test -count=1 -timeout 20m -coverprofile=coverage-pg.txt -covermode=atomic ./pkg/core ./pkg/graph ./pkg/agentmem
-          go test -count=1 -timeout 20m -coverprofile=coverage-pg-cortexdb.txt -covermode=atomic -run 'Postgres|Parity|PG|Decision|Lexical|Temporal|Changes|GraphExport' ./pkg/cortexdb
+          go test -count=1 -timeout 20m -coverprofile=coverage-pg.txt -covermode=atomic ./pkg/core ./pkg/graph ./pkg/agentmem ./pkg/connector
+          go test -count=1 -timeout 20m -coverprofile=coverage-pg-cortexdb.txt -covermode=atomic -coverpkg=./pkg/core,./pkg/graph,./pkg/cortexdb -run 'Postgres|Parity|PG|Decision|Lexical|Temporal|Changes|GraphExport' ./pkg/cortexdb
 
       - name: Upload PostgreSQL coverage to Codecov
         uses: codecov/codecov-action@v5
