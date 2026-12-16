@@ -299,12 +299,37 @@ func (r MemorySaveRequest) review() reviewFields {
 	return reviewFields{Status: r.ReviewStatus, By: r.ReviewedBy, At: r.ReviewedAt}
 }
 
+// MemoryGraphSyncStats quantifies the graph mutations performed while saving
+// a memory: linked entities, written relations, temporal annotations, and
+// superseded relation edges closed or preserved.
+type MemoryGraphSyncStats struct {
+	EntitiesLinked           int `json:"entities_linked,omitempty"`
+	RelationsWritten         int `json:"relations_written,omitempty"`
+	RelationsTimed           int `json:"relations_timed,omitempty"`
+	SupersededEdgesClosed    int `json:"superseded_edges_closed,omitempty"`
+	SupersededEdgesPreserved int `json:"superseded_edges_preserved,omitempty"`
+	SupersedesLinksWritten   int `json:"supersedes_links_written,omitempty"`
+}
+
+func (s *MemoryGraphSyncStats) isZero() bool {
+	return s == nil ||
+		(s.EntitiesLinked == 0 &&
+			s.RelationsWritten == 0 &&
+			s.RelationsTimed == 0 &&
+			s.SupersededEdgesClosed == 0 &&
+			s.SupersededEdgesPreserved == 0 &&
+			s.SupersedesLinksWritten == 0)
+}
+
 // MemorySaveResponse returns the stored memory.
 type MemorySaveResponse struct {
 	Memory MemoryRecord `json:"memory"`
 	// RedactedSecrets counts the credentials replaced by [REDACTED] in what
 	// was stored; see RedactCredentials.
 	RedactedSecrets int `json:"redacted_secrets,omitempty"`
+	// GraphSync reports observable counts of graph entities, relations, and
+	// temporal edge closures performed by this save.
+	GraphSync *MemoryGraphSyncStats `json:"graph_sync,omitempty"`
 }
 
 // MemoryUpdateRequest updates a memory item.

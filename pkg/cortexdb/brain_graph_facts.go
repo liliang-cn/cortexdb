@@ -82,12 +82,17 @@ func (b *KnowledgeMemory) collectGraphFacts(ctx context.Context, query string, n
 	}
 
 	g := b.db.Graph()
+	asOf := memoryAsOf(ctx)
+	readCtx := ctx
+	if !asOf.IsZero() {
+		readCtx = graph.AsOf(ctx, asOf)
+	}
 	nodeCache := make(map[string]*graph.GraphNode)
 	getNode := func(id string) *graph.GraphNode {
 		if n, ok := nodeCache[id]; ok {
 			return n
 		}
-		n, err := g.GetNode(ctx, id)
+		n, err := g.GetNode(readCtx, id)
 		if err != nil {
 			n = nil
 		}
@@ -111,7 +116,6 @@ func (b *KnowledgeMemory) collectGraphFacts(ctx context.Context, query string, n
 	// its strength this store has.
 	type factKey struct{ from, predicate, to string }
 	collected := make(map[factKey]*graphFactEvidence)
-	asOf := memoryAsOf(ctx)
 	order := make([]factKey, 0, maxGraphFacts*2)
 	// Where each entity stands among the candidates: the named ones, then the
 	// seeds in the order given — with an embedder, the graph walk's ranking
@@ -126,7 +130,7 @@ func (b *KnowledgeMemory) collectGraphFacts(ctx context.Context, query string, n
 		if _, ok := standing[nodeID]; !ok {
 			standing[nodeID] = 1 / float64(i+1)
 		}
-		edges, err := g.GetEdges(ctx, nodeID, "both")
+		edges, err := g.GetEdges(readCtx, nodeID, "both")
 		if err != nil {
 			continue
 		}

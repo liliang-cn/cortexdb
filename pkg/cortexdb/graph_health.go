@@ -110,6 +110,21 @@ type GraphHealthReport struct {
 	Freshness *FreshnessHealth `json:"freshness,omitempty"`
 	// RecallLatency summarizes recall_log latency percentiles (p50, p95, p99 ms).
 	RecallLatency *RecallLatencyHealth `json:"recall_latency,omitempty"`
+	// TemporalCoverage quantifies entity relation density, temporal annotation
+	// coverage, closed vs. active relations, and memory supersession chains.
+	TemporalCoverage *TemporalCoverageHealth `json:"temporal_coverage,omitempty"`
+}
+
+// TemporalCoverageHealth quantifies entity-to-entity relation quality and
+// temporal evolution coverage in the live graph.
+type TemporalCoverageHealth struct {
+	EntityRelationsTotal  int            `json:"entity_relations_total"`
+	ActiveRelations       int            `json:"active_relations"`
+	ClosedRelations       int            `json:"closed_relations"`
+	TimedRelations        int            `json:"timed_relations"`
+	TimedRelationRatio    float64        `json:"timed_relation_ratio"`
+	MemorySupersedesEdges int            `json:"memory_supersedes_edges"`
+	PredicateCounts       map[string]int `json:"predicate_counts,omitempty"`
 }
 
 // OntologyCoverageHealth reports active ontology population metrics.
@@ -278,7 +293,7 @@ func (db *DB) GraphHealth(ctx context.Context, opts GraphHealthOptions) (*GraphH
 	if report.Supersession, err = db.healthSupersession(ctx, since, opts); err != nil {
 		return nil, fmt.Errorf("cortexdb: graph health: supersession: %w", err)
 	}
-	if report.Temporal, err = db.healthTemporal(ctx, opts); err != nil {
+	if report.Temporal, report.TemporalCoverage, err = db.healthTemporal(ctx, opts); err != nil {
 		return nil, fmt.Errorf("cortexdb: graph health: temporal: %w", err)
 	}
 	if report.Embedder, err = db.EmbedderStatus(ctx); err != nil {
@@ -700,9 +715,9 @@ func (db *DB) healthSupersession(ctx context.Context, since time.Time, opts Grap
 	return out, nil
 }
 
-// healthTemporal finds single-valued links whose values overlap in time, and
-// intervals that end before they begin.
-func (db *DB) healthTemporal(ctx context.Context, opts GraphHealthOptions) (TemporalInvariantCheck, error) {
+// healthTemporal finds single-valued links whose values overlap in time,
+// intervals that end before they begin, and temporal relation coverage metrics.
+func (db *DB) healthTemporal(ctx context.Context, opts GraphHealthOptions) (TemporalInvariantCheck, *TemporalCoverageHealth, error) {
 	declared := map[string]bool{}
 	for _, r := range opts.SingleValued {
 		if k := normalizeOntologyLabel(r); k != "" {
@@ -712,12 +727,12 @@ func (db *DB) healthTemporal(ctx context.Context, opts GraphHealthOptions) (Temp
 	query, args := db.temporalEdgesSQL()
 	rows, err := db.query(ctx, query, args...)
 	if err != nil {
-		return TemporalInvariantCheck{}, err
+		return TemporalInvariantCheck{}, nil, err
 	}
 	edges, err := scanClaimEdges(rows)
 	_ = rows.Close()
 	if err != nil {
-		return TemporalInvariantCheck{}, err
+		return TemporalInvariantCheck{}, nil, err
 	}
 	// In id order, as the report lists what it finds. Sorted here rather than
 	// by the query: ORDER BY id walks the primary-key index and looks up every
@@ -725,6 +740,8 @@ func (db *DB) healthTemporal(ctx context.Context, opts GraphHealthOptions) (Temp
 	sort.Slice(edges, func(i, j int) bool { return edges[i].id < edges[j].id })
 
 	out := TemporalInvariantCheck{SingleValuedTypes: []string{}, Violations: []TemporalViolation{}}
+	cov := &TemporalCoverageHealth{}
+	predCounts := map[string]int{}
 	single := map[string]bool{}
 	decided := map[string]bool{}
 	type interval struct {
@@ -736,6 +753,20 @@ func (db *DB) healthTemporal(ctx context.Context, opts GraphHealthOptions) (Temp
 		key := normalizeOntologyLabel(e.typ)
 		from, hasFrom := parseFactTime(edgePropString(e.props, temporalValidFromProp))
 		to, hasTo := parseFactTime(edgePropString(e.props, temporalValidToProp))
+		if strings.HasPrefix(e.from, memoryGraphNodePrefix) && strings.HasPrefix(e.to, memoryGraphNodePrefix) && strings.EqualFold(strings.TrimSpace(e.typ), "supersedes") {
+			cov.MemorySupersedesEdges++
+		} else if isEntityNodeID(e.from) && isEntityNodeID(e.to) && strings.TrimSpace(e.typ) != "" && !isWeakPredicate(e.typ) {
+			cov.EntityRelationsTotal++
+			predCounts[strings.ToLower(strings.TrimSpace(e.typ))]++
+			if hasFrom || hasTo {
+				cov.TimedRelations++
+			}
+			if hasTo && !to.After(opts.Now) {
+				cov.ClosedRelations++
+			} else {
+				cov.ActiveRelations++
+			}
+		}
 		if hasFrom && hasTo && to.Before(from) {
 			out.Violations = append(out.Violations, TemporalViolation{
 				Kind: "inverted_interval", Subject: e.from, Relation: e.typ, EdgeIDs: []string{e.id},
@@ -761,6 +792,10 @@ func (db *DB) healthTemporal(ctx context.Context, opts GraphHealthOptions) (Temp
 		}
 		g := e.from + "\x00" + key
 		groups[g] = append(groups[g], iv)
+	}
+	if cov.EntityRelationsTotal > 0 {
+		cov.TimedRelationRatio = roundMetric4(float64(cov.TimedRelations) / float64(cov.EntityRelationsTotal))
+		cov.PredicateCounts = topPredicateCounts(predCounts, 20)
 	}
 	sort.Strings(out.SingleValuedTypes)
 
@@ -819,7 +854,35 @@ func (db *DB) healthTemporal(ctx context.Context, opts GraphHealthOptions) (Temp
 		out.Violations = append(out.Violations, v)
 	}
 	out.Alert = len(out.Violations) > 0
-	return out, nil
+	return out, cov, nil
+}
+
+func topPredicateCounts(counts map[string]int, limit int) map[string]int {
+	if len(counts) == 0 {
+		return nil
+	}
+	if limit <= 0 || len(counts) <= limit {
+		return counts
+	}
+	type kv struct {
+		k string
+		v int
+	}
+	items := make([]kv, 0, len(counts))
+	for k, v := range counts {
+		items = append(items, kv{k: k, v: v})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].v != items[j].v {
+			return items[i].v > items[j].v
+		}
+		return items[i].k < items[j].k
+	})
+	out := make(map[string]int, limit)
+	for _, it := range items[:limit] {
+		out[it.k] = it.v
+	}
+	return out
 }
 
 // --- tool surface ------------------------------------------------------------
