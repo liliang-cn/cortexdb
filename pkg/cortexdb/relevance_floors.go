@@ -231,6 +231,18 @@ func (f *knowledgeKeywordFloor) passes(content string) (bool, error) {
 	return f.scorer.answers(f.scorer.coverage(content), f.floor), nil
 }
 
+// getScorer returns the cached IDF-weighted rarityScorer, or nil on error.
+func (f *knowledgeKeywordFloor) getScorer() *rarityScorer {
+	if f == nil {
+		return nil
+	}
+	f.once.Do(func() { f.scorer, f.err = f.build() })
+	if f.err != nil {
+		return nil
+	}
+	return f.scorer
+}
+
 type knowledgeKeywordFloorKey struct{}
 
 // withKnowledgeKeywordFloor hands floor to the lexical candidate search under

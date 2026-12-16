@@ -25,8 +25,8 @@ const (
 	docTitlePending     = "documents_title_pending"
 	docTitleFTS         = "documents_title_fts"
 	docTitleBatch       = 1000
-	docTitleBoostWeight = 0.35
-	docEntityBoost      = 0.20
+	docTitleBoostWeight = 0.25
+	docEntityBoost      = 0.15
 	memEntityBoost      = 0.25
 	memMetaBoost        = 0.20
 )
@@ -174,7 +174,10 @@ func (db *DB) searchKnowledgeTitleChunks(ctx context.Context, query string, opts
 	if rq.empty() {
 		return nil, nil
 	}
-	scorer := newRarityScorer(rq, nil, 0)
+	scorer := knowledgeKeywordFloorOf(ctx).getScorer()
+	if scorer == nil {
+		scorer = newRarityScorer(rq, nil, 0)
+	}
 	terms := make([]string, 0, len(rq.words)+len(rq.cjk.terms)+len(rq.extras))
 	terms = append(terms, rq.words...)
 	terms = append(terms, rq.cjk.terms...)
@@ -225,7 +228,7 @@ func (db *DB) searchKnowledgeTitleChunks(ctx context.Context, query string, opts
 			}
 			bm25Norm := rel / (1 + rel)
 			docIDs = append(docIDs, id)
-			docScores[id] = rarityRelevance(m.share, bm25Norm)
+			docScores[id] = 0.25 * rarityRelevance(m.share, bm25Norm)
 		}
 		if err := rows.Err(); err != nil {
 			_ = rows.Close()
@@ -261,7 +264,7 @@ func (db *DB) searchKnowledgeTitleChunks(ctx context.Context, query string, opts
 				continue
 			}
 			docIDs = append(docIDs, id)
-			docScores[id] = rarityRelevance(m.share, 0.5)
+			docScores[id] = 0.25 * rarityRelevance(m.share, 0.5)
 		}
 		if err := rows.Err(); err != nil {
 			_ = rows.Close()
@@ -345,12 +348,15 @@ func (db *DB) applyKnowledgeLexicalFieldBoosts(ctx context.Context, result *Grap
 	if result == nil || len(result.Chunks) <= 1 {
 		return
 	}
-	synonyms := append(append(append([]string(nil), plan.Keywords...), plan.AlternateQueries...), plan.EntityNames...)
-	rq := newRarityQuery(plan.Query, synonyms)
-	if rq.empty() {
-		return
+	scorer := knowledgeKeywordFloorOf(ctx).getScorer()
+	if scorer == nil {
+		synonyms := append(append(append([]string(nil), plan.Keywords...), plan.AlternateQueries...), plan.EntityNames...)
+		rq := newRarityQuery(plan.Query, synonyms)
+		if rq.empty() {
+			return
+		}
+		scorer = newRarityScorer(rq, nil, 0)
 	}
-	scorer := newRarityScorer(rq, nil, 0)
 
 	docIDs := make([]string, 0, len(result.Chunks))
 	chunkIDs := make([]string, 0, len(result.Chunks))

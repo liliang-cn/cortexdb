@@ -127,7 +127,7 @@ func (t *GraphRAGToolbox) searchTextCandidates(ctx context.Context, req ToolSear
 		return t.db.searchKnowledgeTitleChunks(ctx, resolution.Plan.Query, inner)
 	}); err == nil {
 		for _, result := range titled {
-			if existing, ok := merged[result.ID]; !ok || result.Score > existing.Score {
+			if _, exists := merged[result.ID]; !exists {
 				merged[result.ID] = result
 			}
 		}
@@ -186,7 +186,7 @@ func (t *GraphRAGToolbox) searchTextPhrasings(ctx context.Context, resolution re
 		inner.AlternateQueries = resolution.Plan.AlternateQueries
 		return t.db.searchKnowledgeTitleChunks(ctx, resolution.Plan.Query, inner)
 	}); err == nil && len(titled) > 0 {
-		lists = append(lists, lexicalList{rows: titled, own: true})
+		lists = append(lists, lexicalList{rows: titled, own: true, share: 0.35})
 	}
 	ordered := fuseLexicalLists(0, lists...)
 	if len(ordered) == 0 {
