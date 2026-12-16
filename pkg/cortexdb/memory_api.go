@@ -174,13 +174,32 @@ func (db *DB) SaveMemory(ctx context.Context, req MemorySaveRequest) (*MemorySav
 	if err != nil {
 		return nil, err
 	}
-	if err := db.markMemoriesSuperseded(ctx, req.MemoryID, req.Supersedes); err != nil {
+	supersededAt := time.Now().UTC()
+	if err := db.markMemoriesSupersededAt(ctx, req.MemoryID, req.Supersedes, supersededAt); err != nil {
 		return nil, err
 	}
-	if err := db.saveMemoryGraph(ctx, req); err != nil {
+	graphSync, err := db.saveMemoryGraphWithStats(ctx, req)
+	if err != nil {
 		return nil, err
 	}
-	return &MemorySaveResponse{Memory: row.record, RedactedSecrets: redacted}, nil
+	if len(req.Supersedes) > 0 {
+		closed, preserved, linksWritten, err := db.closeSupersededMemoryEdges(ctx, req, req.Supersedes, supersededAt)
+		if err != nil {
+			return nil, err
+		}
+		if closed > 0 || preserved > 0 || linksWritten > 0 {
+			if graphSync == nil {
+				graphSync = &MemoryGraphSyncStats{}
+			}
+			graphSync.SupersededEdgesClosed = closed
+			graphSync.SupersededEdgesPreserved = preserved
+			graphSync.SupersedesLinksWritten = linksWritten
+		}
+	}
+	if graphSync.isZero() {
+		graphSync = nil
+	}
+	return &MemorySaveResponse{Memory: row.record, RedactedSecrets: redacted, GraphSync: graphSync}, nil
 }
 
 // UpdateMemory updates a memory record and refreshes its vector when needed.
@@ -1211,43 +1230,10 @@ func memoryExpired(record MemoryRecord) bool {
 }
 
 // saveMemoryGraph writes the entities and relations a caller attached to a
-// saveMemoryGraph attaches the memory's graph entities and relations to its
-// memory:<id> node. Best-effort ordering: entities first so relation endpoints
-// exist, though UpsertRelations validates endpoints either way.
+// memory's memory:<id> node.
 func (db *DB) saveMemoryGraph(ctx context.Context, req MemorySaveRequest) error {
-	if len(req.Entities) == 0 && len(req.Relations) == 0 {
-		return nil
-	}
-	tools := db.GraphRAGTools()
-	// Give the memory a graph node of its own so both its entities (via mention
-	// edges) and its relations (via chunk_ids) point back to the memory that
-	// asserted them, putting memories on the same footing as knowledge chunks.
-	nodeID := memoryGraphNodeID(req.MemoryID)
-	grade, _ := gradeOfSave(req)
-	if err := db.upsertMemoryNode(ctx, tools, nodeID, req.Content, grade); err != nil {
-		return err
-	}
-	if len(req.Entities) > 0 {
-		entities := make([]ToolEntityInput, 0, len(req.Entities))
-		for _, entity := range req.Entities {
-			entity.ChunkIDs = appendUniqueString(entity.ChunkIDs, nodeID)
-			entities = append(entities, entity)
-		}
-		if _, err := tools.UpsertEntities(ctx, ToolUpsertEntitiesRequest{Entities: entities}); err != nil {
-			return fmt.Errorf("save memory entities: %w", err)
-		}
-	}
-	if len(req.Relations) > 0 {
-		relations := make([]ToolRelationInput, 0, len(req.Relations))
-		for _, rel := range req.Relations {
-			rel.ChunkIDs = appendUniqueString(rel.ChunkIDs, nodeID)
-			relations = append(relations, rel)
-		}
-		if _, err := tools.UpsertRelations(ctx, ToolUpsertRelationsRequest{Relations: relations}); err != nil {
-			return fmt.Errorf("save memory relations: %w", err)
-		}
-	}
-	return nil
+	_, err := db.saveMemoryGraphWithStats(ctx, req)
+	return err
 }
 
 // memoryGraphNodePrefix namespaces memory nodes in the graph the way entity: and
@@ -1627,8 +1613,30 @@ func (db *DB) checkSupersedeTargets(ctx context.Context, newID string, targets [
 	return nil
 }
 
-// markMemoriesSuperseded stamps each target as replaced by newID.
+// markMemoriesSuperseded stamps each target as replaced by newID and closes
+// any entity relation edges whose only remaining provenance was the retired
+// memories.
 func (db *DB) markMemoriesSuperseded(ctx context.Context, newID string, targets []string) error {
+	at := time.Now().UTC()
+	if err := db.markMemoriesSupersededAt(ctx, newID, targets, at); err != nil {
+		return err
+	}
+	if len(targets) > 0 {
+		var content string
+		if row, err := db.loadMemoryRow(ctx, newID); err == nil {
+			content = row.record.Content
+		}
+		if _, _, _, err := db.closeSupersededMemoryEdges(ctx, MemorySaveRequest{MemoryID: newID, Content: content}, targets, at); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// markMemoriesSupersededAt stamps each target as replaced by newID at the
+// supplied UTC instant.
+func (db *DB) markMemoriesSupersededAt(ctx context.Context, newID string, targets []string, at time.Time) error {
+	stamp := at.UTC().Format(time.RFC3339)
 	for _, target := range targets {
 		target = strings.TrimSpace(target)
 		if target == "" || target == newID {
@@ -1644,7 +1652,7 @@ func (db *DB) markMemoriesSuperseded(ctx context.Context, newID string, targets 
 		metadata := cloneAnyMap(row.record.Metadata)
 		metadata["superseded_by"] = newID
 		// When, so a mistaken pass can be found and undone by time.
-		metadata["superseded_at"] = time.Now().UTC().Format(time.RFC3339)
+		metadata["superseded_at"] = stamp
 		metadataJSON, err := json.Marshal(metadata)
 		if err != nil {
 			return fmt.Errorf("supersede %q: marshal metadata: %w", target, err)

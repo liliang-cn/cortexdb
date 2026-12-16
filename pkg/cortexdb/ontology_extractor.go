@@ -142,6 +142,31 @@ func (db *DB) ActiveExtractorVocabulary(ctx context.Context) (ExtractorTypeVocab
 // Empty reports whether there is nothing to tell an extractor.
 func (v ExtractorTypeVocabulary) Empty() bool { return len(v.Types) == 0 }
 
+// HasLinks reports whether the active ontology declares link types.
+func (v ExtractorTypeVocabulary) HasLinks() bool { return len(v.Links) > 0 }
+
+// LinkPromptList formats declared link types for an extraction prompt, one per
+// line; empty when the active ontology declares no link types.
+func (v ExtractorTypeVocabulary) LinkPromptList() string {
+	if len(v.Links) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for _, l := range v.Links {
+		b.WriteString("- ")
+		b.WriteString(l.APIName)
+		if l.FromType != "" || l.ToType != "" {
+			fmt.Fprintf(&b, " (%s -> %s)", l.FromType, l.ToType)
+		}
+		if l.Description != "" {
+			b.WriteString(": ")
+			b.WriteString(l.Description)
+		}
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
 // Canonical returns the declared api name a model's type stands for — the api
 // name itself or one of its aliases, in any case — and whether it is declared.
 func (v ExtractorTypeVocabulary) Canonical(typeName string) (string, bool) {

@@ -139,6 +139,9 @@ type KnowledgeMemoryGraphFact struct {
 	// A fact with a ValidTo has ended, or another replaced it (#252).
 	ValidFrom string `json:"valid_from,omitempty"`
 	ValidTo   string `json:"valid_to,omitempty"`
+	// Polarity is "negative" for negated/prohibited relations (rendered as
+	// "Subject —NOT predicate→ Object"), omitted for positive relations.
+	Polarity string `json:"polarity,omitempty"`
 }
 
 // KnowledgeMemoryBuildContextPackRequest retrieves and assembles a context pack from the KnowledgeMemory.

@@ -482,6 +482,7 @@ func toolRelationArraySchema() map[string]any {
 				"valid_from":       toolStringSchema("When the relation began to be true: RFC 3339, YYYY-MM-DD, YYYY-MM or YYYY."),
 				"valid_to":         toolStringSchema("When it stopped being true, exclusive, in the same forms. Leave out while it still holds."),
 				"at":               toolStringSchema("The period it happened in (2006, 2006-02, 2006-02-14), instead of valid_from/valid_to."),
+				"polarity":         toolStringSchema("Optional relation polarity: 'positive' (default) or 'negative' for negated/prohibited constraints."),
 			},
 		),
 	}

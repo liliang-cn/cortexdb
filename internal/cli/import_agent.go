@@ -112,6 +112,10 @@ func (l localBrain) SaveMemory(ctx context.Context, req cortexdb.MemorySaveReque
 	return err
 }
 
+func (l localBrain) SaveMemoryWithResponse(ctx context.Context, req cortexdb.MemorySaveRequest) (*cortexdb.MemorySaveResponse, error) {
+	return l.db.SaveMemory(ctx, req)
+}
+
 func (l localBrain) SearchMemory(ctx context.Context, req cortexdb.MemorySearchRequest) ([]cortexdb.MemorySearchHit, error) {
 	resp, err := l.db.SearchMemory(ctx, req)
 	if err != nil {
@@ -163,6 +167,19 @@ func (r remoteBrain) SaveMemory(ctx context.Context, req cortexdb.MemorySaveRequ
 	return err
 }
 
+func (r remoteBrain) SaveMemoryWithResponse(ctx context.Context, req cortexdb.MemorySaveRequest) (*cortexdb.MemorySaveResponse, error) {
+	raw, err := r.call(ctx, "memory_save", req)
+	if err != nil {
+		return nil, err
+	}
+	var resp cortexdb.MemorySaveResponse
+	if err := json.Unmarshal([]byte(raw), &resp); err != nil {
+		// Remote server succeeded even if an older binary omitted optional fields.
+		return nil, nil
+	}
+	return &resp, nil
+}
+
 func (r remoteBrain) SearchMemory(ctx context.Context, req cortexdb.MemorySearchRequest) ([]cortexdb.MemorySearchHit, error) {
 	raw, err := r.call(ctx, "memory_search", req)
 	if err != nil {
@@ -192,6 +209,12 @@ type importSourceOut struct {
 	// Retired counts older memories a distilled session made untrue; they
 	// are kept, marked superseded, and no longer recalled as current.
 	Retired int `json:"retired,omitempty"`
+	// RelationsWritten, SupersededEdgesClosed, and SupersedesLinksWritten
+	// quantify graph-relation extraction and temporal edge closures performed
+	// during session distillation.
+	RelationsWritten       int `json:"relations_written,omitempty"`
+	SupersededEdgesClosed  int `json:"superseded_edges_closed,omitempty"`
+	SupersedesLinksWritten int `json:"supersedes_links_written,omitempty"`
 	// Outdated counts facts from an old session that a later memory already
 	// contradicts; they are not saved.
 	Outdated int `json:"outdated,omitempty"`
@@ -617,11 +640,19 @@ func (a agentImport) importSessions(ctx context.Context, src string, all []trans
 				}
 				req.Metadata["source"] = "imported-session"
 				req.Metadata["agent"] = t.Kind
-				if err := a.w.SaveMemory(ctx, req); err != nil {
+				saveResp, err := saveMemoryObserving(ctx, a.w, req)
+				if err != nil {
 					return res, fmt.Errorf("save %s: %w", req.MemoryID, err)
 				}
 				res.Imported++
 				res.Retired += len(req.Supersedes)
+				if saveResp != nil && saveResp.GraphSync != nil {
+					res.RelationsWritten += saveResp.GraphSync.RelationsWritten
+					res.SupersededEdgesClosed += saveResp.GraphSync.SupersededEdgesClosed
+					res.SupersedesLinksWritten += saveResp.GraphSync.SupersedesLinksWritten
+				} else {
+					res.RelationsWritten += len(req.Relations)
+				}
 				ids = append(ids, req.MemoryID)
 			}
 		} else {

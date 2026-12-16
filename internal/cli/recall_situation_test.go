@@ -244,3 +244,26 @@ func TestAMemoryFoundByKeywordsAloneSaysSo(t *testing.T) {
 		t.Fatalf("trail = %q, want the keyword retriever named", got)
 	}
 }
+
+func TestRecallSituationPreservesLongReplyTailAndShortReplyPriorUser(t *testing.T) {
+	// 1. Long reply preserves both opening subject and closing conclusion via head+tail.
+	longReply := "Opening analysis about DRBD storage topology. " + strings.Repeat("background detail ", 35) + "Final conclusion: failover to node-e completed with v2.185.0."
+	sLong := recallSituation{Project: "CortexDB", Previous: longReply}
+	qLong := sLong.query("这个我不是说了吗？")
+	if !strings.Contains(qLong, "Opening analysis about DRBD") || !strings.Contains(qLong, "failover to node-e completed with v2.185.0.") || !strings.Contains(qLong, " … ") {
+		t.Fatalf("long reply head+tail missing expected segments:\n%s", qLong)
+	}
+
+	// 2. Short reply ("已合并") brings along the preceding user turn without pronoun regexes.
+	transcript := filepath.Join(t.TempDir(), "short.jsonl")
+	writeTranscript(t, transcript, []string{
+		`{"type":"user","message":{"content":"升级 node-e 上的 cortexdb-grpc 到 v2.185.0"}}`,
+		`{"type":"assistant","message":{"content":[{"type":"text","text":"已完成升级。"}]}}`,
+		`{"type":"user","message":{"content":"这个我不是说了吗？"}}`,
+	})
+	sShort := situationFor(hookInput{Prompt: "这个我不是说了吗？", Cwd: "/Users/a/CortexDB", TranscriptPath: transcript})
+	qShort := sShort.query("这个我不是说了吗？")
+	if !strings.Contains(qShort, "升级 node-e 上的 cortexdb-grpc 到 v2.185.0") || !strings.Contains(qShort, "已完成升级。") {
+		t.Fatalf("short reply context did not carry prior user turn:\n%s", qShort)
+	}
+}

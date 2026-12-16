@@ -113,6 +113,7 @@ func runCaptureSession(args []string) {
 		return
 	}
 	now := time.Now()
+	startedAt := now
 	prefix := t.idPrefix()
 	plan, err := reconcileFacts(ctx, llm, brain, facts, prefix, now)
 	if err != nil {
@@ -120,8 +121,25 @@ func runCaptureSession(args []string) {
 		fmt.Fprintf(os.Stderr, "cortexdb: capture: checking for outdated memories: %v\n", err)
 	}
 
+	metrics := captureMetrics{
+		Timestamp:      now.UTC().Format(time.RFC3339),
+		SessionID:      t.ID,
+		Project:        situationFor(hookInput{Cwd: cwd}).Project,
+		UserTurns:      userTurns,
+		DryRun:         dryRun,
+		FactsExtracted: len(facts),
+	}
+	for _, f := range facts {
+		metrics.RelationsRaw += f.relStats.Raw
+		metrics.RelationsKept += f.relStats.Kept
+		metrics.NegativeRelationsKept += f.relStats.NegativeKept
+		metrics.RelationsDroppedUngrounded += f.relStats.DroppedUngrounded
+		metrics.RelationsDroppedPredicate += f.relStats.DroppedPredicate
+		metrics.RelationsDroppedDuplicate += f.relStats.DroppedDuplicate
+		metrics.RelationsDroppedCap += f.relStats.DroppedCap
+	}
+
 	date := now.Format("2006-01-02")
-	saved, retired := 0, 0
 	for _, f := range facts {
 		req := capturedRequest(t.ID, date, f)
 		req.MemoryID = prefix + f.Slug
@@ -135,33 +153,65 @@ func runCaptureSession(args []string) {
 		}
 		stampCaptureOrigin(req.Metadata, cwd)
 		if !plan.apply(f.Slug, &req) {
+			metrics.MemoriesSkippedOutdated++
 			fmt.Printf("outdated %s (contradicted by %s): %s\n", req.MemoryID, plan.Outdated[f.Slug], clip(req.Content, 120))
 			continue
 		}
 		if dup := duplicateOf(ctx, brain, req); dup != "" {
+			metrics.MemoriesSkippedDup++
 			fmt.Printf("already known as %s: %s\n", dup, clip(req.Content, 120))
 			continue
 		}
 		if dryRun {
-			fmt.Printf("would save %s (importance %.2f): %s\n", req.MemoryID, req.Importance, clip(req.Content, 160))
+			fmt.Printf("would save %s (importance %.2f, entities %d, relations %d): %s\n", req.MemoryID, req.Importance, len(req.Entities), len(req.Relations), clip(req.Content, 160))
+			for _, r := range req.Relations {
+				fmt.Printf("  relation: %s -%s-> %s (valid_from=%q valid_to=%q)\n", r.From, r.Type, r.To, r.ValidFrom, r.ValidTo)
+			}
 			for _, id := range req.Supersedes {
 				fmt.Printf("  would retire %s\n", id)
 			}
 			continue
 		}
-		if err := brain.SaveMemory(ctx, req); err != nil {
+		saveResp, err := saveMemoryObserving(ctx, brain, req)
+		if err != nil {
 			fmt.Fprintf(os.Stderr, "cortexdb: capture: save %s: %v\n", req.MemoryID, err)
 			os.Exit(1)
 		}
-		fmt.Printf("saved %s: %s\n", req.MemoryID, clip(req.Content, 120))
+		fmt.Printf("saved %s (entities %d, relations %d): %s\n", req.MemoryID, len(req.Entities), len(req.Relations), clip(req.Content, 120))
 		for _, id := range req.Supersedes {
 			fmt.Printf("  retired %s\n", id)
 		}
-		saved++
-		retired += len(req.Supersedes)
+		metrics.MemoriesSaved++
+		if (req.Metadata["type"] == "rule" || req.Metadata["type"] == "preference") && req.Importance >= 0.8 {
+			metrics.StandingRulesSaved++
+		}
+		metrics.MemoriesRetired += len(req.Supersedes)
+		metrics.EntitiesSaved += len(req.Entities)
+		if saveResp != nil && saveResp.GraphSync != nil {
+			metrics.RelationsSaved += saveResp.GraphSync.RelationsWritten
+			metrics.NegativeRelationsSaved += saveResp.GraphSync.NegativeRelationsWritten
+			metrics.RelationsTimed += saveResp.GraphSync.RelationsTimed
+			metrics.SupersededEdgesClosed += saveResp.GraphSync.SupersededEdgesClosed
+			metrics.SupersededEdgesPreserved += saveResp.GraphSync.SupersededEdgesPreserved
+			metrics.SupersedesLinksWritten += saveResp.GraphSync.SupersedesLinksWritten
+		} else {
+			metrics.RelationsSaved += len(req.Relations)
+			for _, r := range req.Relations {
+				if r.ValidFrom != "" || r.ValidTo != "" {
+					metrics.RelationsTimed++
+				}
+				if strings.EqualFold(r.Polarity, cortexdb.RelationPolarityNegative) {
+					metrics.NegativeRelationsSaved++
+				} else if _, neg := captureNegativePredicates[strings.ToLower(r.Type)]; neg {
+					metrics.NegativeRelationsSaved++
+				}
+			}
+		}
 	}
+	metrics.DurationMS = time.Since(startedAt).Milliseconds()
+	fmt.Println(metrics.summaryLine())
 	if !dryRun {
-		fmt.Printf("capture: %d memories from %d user turns, %d older ones retired\n", saved, userTurns, retired)
+		recordCaptureMetrics(metrics)
 	}
 }
 
@@ -204,6 +254,26 @@ func capturedRequest(sessionID, date string, f capturedFact) cortexdb.MemorySave
 		}
 		req.Entities = append(req.Entities, cortexdb.ToolEntityInput{Name: e.Name, Type: e.Type})
 	}
+	for _, r := range f.Relations {
+		if strings.TrimSpace(r.From) == "" || strings.TrimSpace(r.To) == "" || strings.TrimSpace(r.Type) == "" {
+			continue
+		}
+		vf := strings.TrimSpace(r.ValidFrom)
+		vt := strings.TrimSpace(r.ValidTo)
+		// Anchor undated captured relations to the session date so temporal
+		// timelines and supersession closing intervals stay grounded in time.
+		if vf == "" && vt == "" && strings.TrimSpace(date) != "" {
+			vf = strings.TrimSpace(date)
+		}
+		req.Relations = append(req.Relations, cortexdb.ToolRelationInput{
+			From:      r.From,
+			Type:      r.Type,
+			To:        r.To,
+			ValidFrom: vf,
+			ValidTo:   vt,
+			Polarity:  r.Polarity,
+		})
+	}
 	return req
 }
 
@@ -214,7 +284,7 @@ func capturedRequest(sessionID, date string, f capturedFact) cortexdb.MemorySave
 // any grade on a preference or a decision — is left untagged.
 func capturedGrade(f capturedFact) (string, string) {
 	switch strings.ToLower(strings.TrimSpace(f.Type)) {
-	case "preference", "decision":
+	case "preference", "decision", "rule":
 		return "", ""
 	}
 	why := scrubForCapture(strings.TrimSpace(f.GradeWhy))
@@ -410,11 +480,13 @@ type capturedFact struct {
 		Name string `json:"name"`
 		Type string `json:"type"`
 	} `json:"entities"`
+	Relations []capturedRelation    `json:"relations,omitempty"`
+	relStats  relationSanitizeStats `json:"-"`
 }
 
-// The capture prompt is built from pieces so that, with no active ontology, it
-// is byte for byte the prompt capture always used: only the entities rule and
-// an OBJECT TYPES list change when the brain declares types (#153).
+// The capture prompt is built from pieces so that declared object/link types
+// from an active ontology steer extraction without breaking brains that have
+// no ontology.
 const (
 	capturePromptHead = `You distil a coding-session transcript into durable memories for a long-term store shared across future sessions.
 
@@ -426,18 +498,23 @@ Rules:
 - Write each memory in the language the conversation used for that topic.
 - Skip: transient debugging steps, anything superseded within the session, tool chatter, politeness, plans that were replaced.
 - 0 to 8 memories. An uneventful session yields zero — that is a good answer.
-- slug: short kebab-case ascii. importance: 0.3 routine fact, 0.6 useful decision, 0.85+ hard-won lesson or standing preference.
+- slug: short kebab-case ascii. importance: 0.3 routine fact, 0.6 useful decision, 0.85+ hard-won lesson, prohibition/constraint, user correction, or standing preference.
+- Prohibitions, negative constraints (e.g. "never use port 8080"), and user corrections reminding of a prior preference/rule ("didn't I already tell you this?") MUST be extracted as type "rule" (or "preference") with importance >= 0.85, stating the concrete subject and exact constraint without unresolved pronouns.
 `
 	captureEntitiesRule = `- entities: the concrete named things (projects, hosts, services, people) each memory is about.
 `
+	captureRelationsRule = `- relations: optional 0 to 3 directed relationships explicitly stated in this memory between entities already listed in its entities array. Omit weak filler like "related_to". Use clear snake_case verbs (e.g. depends_on, uses, runs_on, deployed_on, owns, part_of, fixes, caused_by, supersedes, renamed_to, configured_with, forbids, avoids). NEVER encode a prohibition or negation as a positive relation: use a negative verb (forbids, avoids) or set "polarity":"negative"; when something stopped using X, omit the old positive edge so supersession closes it. Optional valid_from / valid_to (YYYY-MM-DD or RFC 3339) ONLY when the transcript explicitly states when the relationship began or ended; otherwise omit them.
+`
+	captureTypedRelationsRule = `- relations: optional 0 to 3 directed relationships explicitly stated in this memory between entities already listed in its entities array. Each relation's type MUST be the exact api name of a LINK TYPE listed below; if none fits, omit the relation. Never invent a link type. NEVER encode a prohibition or negation as a positive relation: set "polarity":"negative" when negating a declared link type, or use a negative link type if declared. Optional valid_from / valid_to (YYYY-MM-DD or RFC 3339) ONLY when the transcript explicitly states when the relationship began or ended; otherwise omit them.
+`
 	capturePromptRules = `- When a memory is about specific files listed under FILES, add each of those files as an entity of type "file", named exactly as listed. Leave out files a memory is not about; a memory about none has no file entities.
 - ALREADY RECORDED, when the prompt has it, is the project's file memory: notes loaded into every future session of this project, more detailed than a memory here. Extract nothing they already say, in whatever words. Extract only what they lack: a fact about another project or machine, or something the session established that no note records. A fact that changes what a note says is still extracted, and its content says which note it replaces ("replaces the note <name>").
-- grade, for a fact or a lesson: "verified" only when the transcript shows it was checked — a command's output, a test that passed or failed, a bug reproduced, a measurement — and grade_why then names that check in a few words; "asserted" when it was not checked: a suspected root cause, a fix nobody tested, a guess about how something works. Write an asserted memory so its content says it is unverified ("probably", "suspected", "not tested"). A guess the session later confirmed is one verified memory, not a guess beside a fact. Leave grade empty for a preference or a decision: it records what someone said or chose, and there is nothing to check.
+- grade, for a fact or a lesson: "verified" only when the transcript shows it was checked — a command's output, a test that passed or failed, a bug reproduced, a measurement — and grade_why then names that check in a few words; "asserted" when it was not checked: a suspected root cause, a fix nobody tested, a guess about how something works. Write an asserted memory so its content says it is unverified ("probably", "suspected", "not tested"). A guess the session later confirmed is one verified memory, not a guess beside a fact. Leave grade empty for a preference, rule, or decision: it records what someone said or chose, and there is nothing to check.
 `
-	capturePromptJSON = `Respond with JSON only: {"memories":[{"slug":"...","content":"...","importance":0.6,"type":"fact|decision|preference|lesson","grade":"verified|asserted|","grade_why":"...","entities":[{"name":"...","type":"..."}]}]}`
+	capturePromptJSON = `Respond with JSON only: {"memories":[{"slug":"...","content":"...","importance":0.6,"type":"fact|decision|preference|rule|lesson","grade":"verified|asserted|","grade_why":"...","entities":[{"name":"...","type":"..."}],"relations":[{"from":"...","type":"...","to":"...","valid_from":"...","valid_to":"...","polarity":"negative"}]}]}`
 )
 
-const captureSystemPrompt = capturePromptHead + captureEntitiesRule + capturePromptRules + "\n" + capturePromptJSON
+const captureSystemPrompt = capturePromptHead + captureEntitiesRule + captureRelationsRule + capturePromptRules + "\n" + capturePromptJSON
 
 // captureFileEntityType is the type the FILES rule asks for. It is kept on a
 // captured entity whether or not the ontology declares it, since the prompt
@@ -450,14 +527,36 @@ const captureTypedEntitiesRule = `- entities: the concrete named things (project
 `
 
 // captureSystemPromptFor is the capture prompt for a brain with this
-// vocabulary. An empty vocabulary gives captureSystemPrompt unchanged.
+// vocabulary. An empty vocabulary (no object or link types) gives
+// captureSystemPrompt unchanged.
 func captureSystemPromptFor(vocab cortexdb.ExtractorTypeVocabulary) string {
-	if vocab.Empty() {
+	if vocab.Empty() && !vocab.HasLinks() {
 		return captureSystemPrompt
 	}
-	return capturePromptHead + captureTypedEntitiesRule + capturePromptRules +
-		"\nOBJECT TYPES (the brain's active ontology):\n" + vocab.PromptList() +
-		"\n" + capturePromptJSON
+	var b strings.Builder
+	b.WriteString(capturePromptHead)
+	if vocab.Empty() {
+		b.WriteString(captureEntitiesRule)
+	} else {
+		b.WriteString(captureTypedEntitiesRule)
+	}
+	if vocab.HasLinks() {
+		b.WriteString(captureTypedRelationsRule)
+	} else {
+		b.WriteString(captureRelationsRule)
+	}
+	b.WriteString(capturePromptRules)
+	if !vocab.Empty() {
+		b.WriteString("\nOBJECT TYPES (the brain's active ontology):\n")
+		b.WriteString(vocab.PromptList())
+	}
+	if vocab.HasLinks() {
+		b.WriteString("\nLINK TYPES (the brain's active ontology):\n")
+		b.WriteString(vocab.LinkPromptList())
+	}
+	b.WriteString("\n")
+	b.WriteString(capturePromptJSON)
+	return b.String()
 }
 
 // extractSessionFacts distils one digest. vocab is the brain's active
@@ -493,6 +592,7 @@ func extractSessionFacts(ctx context.Context, llm interface {
 		for i := range f.Entities {
 			f.Entities[i].Type = capturedEntityType(f.Entities[i].Type, vocab)
 		}
+		f.relStats = sanitizeCapturedFactRelations(&f, vocab)
 		facts = append(facts, f)
 	}
 	return facts, nil

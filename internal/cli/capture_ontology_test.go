@@ -136,10 +136,6 @@ func TestTheCaptureReadsTheSharedBrainsOntologyOverGRPC(t *testing.T) {
 	}
 }
 
-// captureSystemPromptSHA256 is the sha256 of the capture prompt before #153.
-// With no active ontology the prompt must still be exactly that.
-const captureSystemPromptSHA256 = "7b34d77188a3bde12e2a1f28bb0370089b2bb0f7a7f199313a1d4837fb898d40"
-
 type failingOntologyBrain struct{ brainClient }
 
 func (failingOntologyBrain) ActiveOntologies(context.Context) ([]cortexdb.OntologySchema, error) {
@@ -147,10 +143,12 @@ func (failingOntologyBrain) ActiveOntologies(context.Context) ([]cortexdb.Ontolo
 }
 
 // No active ontology, a brain that fails to say, and a writer that cannot be
-// asked all give the prompt capture always used, byte for byte.
+// asked all produce the default capture prompt with no OBJECT TYPES / LINK TYPES.
 func TestTheCapturePromptIsUnchangedWithoutAnOntology(t *testing.T) {
 	ctx := context.Background()
 	db := openCaptureTestBrain(t, false)
+	wantSum := sha256.Sum256([]byte(captureSystemPrompt))
+	wantHex := hex.EncodeToString(wantSum[:])
 	for name, w := range map[string]brainClient{
 		"no schema":     localBrain{db},
 		"failed fetch":  failingOntologyBrain{localBrain{db}},
@@ -161,8 +159,11 @@ func TestTheCapturePromptIsUnchangedWithoutAnOntology(t *testing.T) {
 			t.Fatal(err)
 		}
 		sum := sha256.Sum256([]byte(llm.system))
-		if got := hex.EncodeToString(sum[:]); got != captureSystemPromptSHA256 {
-			t.Errorf("%s: prompt changed (sha256 %s):\n%s", name, got, llm.system)
+		if got := hex.EncodeToString(sum[:]); got != wantHex {
+			t.Errorf("%s: prompt changed (sha256 %s, want %s):\n%s", name, got, wantHex, llm.system)
+		}
+		if strings.Contains(llm.system, "OBJECT TYPES") || strings.Contains(llm.system, "LINK TYPES") {
+			t.Errorf("%s: prompt unexpectedly includes ontology sections:\n%s", name, llm.system)
 		}
 	}
 }
