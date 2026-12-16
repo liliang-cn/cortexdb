@@ -114,7 +114,7 @@ func (b *KnowledgeMemory) collectGraphFacts(ctx context.Context, query string, n
 	// That repetition is worth something once it is counted instead of shown:
 	// the number of distinct places a fact was asserted is the only evidence of
 	// its strength this store has.
-	type factKey struct{ from, predicate, to string }
+	type factKey struct{ from, predicate, to, polarity string }
 	collected := make(map[factKey]*graphFactEvidence)
 	order := make([]factKey, 0, maxGraphFacts*2)
 	// Where each entity stands among the candidates: the named ones, then the
@@ -147,7 +147,13 @@ func (b *KnowledgeMemory) collectGraphFacts(ctx context.Context, query string, n
 			if !asOf.IsZero() && recordedAfter(e, asOf) {
 				continue
 			}
-			key := factKey{from: e.FromNodeID, predicate: e.EdgeType, to: e.ToNodeID}
+			polarity := ""
+			if e.Properties != nil {
+				if p, _ := e.Properties[RelationPolarityKey].(string); strings.EqualFold(strings.TrimSpace(p), RelationPolarityNegative) {
+					polarity = RelationPolarityNegative
+				}
+			}
+			key := factKey{from: e.FromNodeID, predicate: e.EdgeType, to: e.ToNodeID, polarity: polarity}
 			from, to := eventTimeOf(e.Properties)
 			if existing, ok := collected[key]; ok {
 				existing.assertions++
@@ -172,6 +178,7 @@ func (b *KnowledgeMemory) collectGraphFacts(ctx context.Context, query string, n
 			ObjectID:  key.to,
 			ValidFrom: formatEventTime(ev.from),
 			ValidTo:   formatEventTime(ev.to),
+			Polarity:  key.polarity,
 		})
 	}
 
@@ -190,8 +197,8 @@ func (b *KnowledgeMemory) collectGraphFacts(ctx context.Context, query string, n
 		if si, sj := standing[facts[i].SubjectID]+standing[facts[i].ObjectID], standing[facts[j].SubjectID]+standing[facts[j].ObjectID]; si != sj {
 			return si > sj
 		}
-		iN := collected[factKey{facts[i].SubjectID, facts[i].Predicate, facts[i].ObjectID}].assertions
-		jN := collected[factKey{facts[j].SubjectID, facts[j].Predicate, facts[j].ObjectID}].assertions
+		iN := collected[factKey{facts[i].SubjectID, facts[i].Predicate, facts[i].ObjectID, facts[i].Polarity}].assertions
+		jN := collected[factKey{facts[j].SubjectID, facts[j].Predicate, facts[j].ObjectID, facts[j].Polarity}].assertions
 		if iN != jN {
 			return iN > jN
 		}
@@ -338,7 +345,11 @@ func renderGraphFacts(facts []KnowledgeMemoryGraphFact) string {
 			b.WriteString("\n")
 		}
 		b.WriteString(f.Subject)
-		b.WriteString(" —")
+		if f.Polarity == RelationPolarityNegative {
+			b.WriteString(" —NOT ")
+		} else {
+			b.WriteString(" —")
+		}
 		b.WriteString(f.Predicate)
 		b.WriteString("→ ")
 		b.WriteString(f.Object)

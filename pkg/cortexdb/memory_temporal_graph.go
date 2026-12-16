@@ -65,6 +65,13 @@ func (db *DB) saveMemoryGraphWithStats(ctx context.Context, req MemorySaveReques
 			if strings.TrimSpace(rel.ValidFrom) != "" || strings.TrimSpace(rel.ValidTo) != "" || strings.TrimSpace(rel.At) != "" {
 				stats.RelationsTimed++
 			}
+			var polProps map[string]any
+			if strings.EqualFold(strings.TrimSpace(rel.Polarity), RelationPolarityNegative) {
+				polProps = map[string]any{RelationPolarityKey: RelationPolarityNegative}
+			}
+			if isNegativeRelation(rel.Type, polProps) {
+				stats.NegativeRelationsWritten++
+			}
 		}
 		relResp, err := tools.UpsertRelations(ctx, ToolUpsertRelationsRequest{Relations: relations})
 		if err != nil {
@@ -111,7 +118,7 @@ func (db *DB) mergeExistingOpenMemoryRelationProvenance(ctx context.Context, rel
 			continue
 		}
 		edgeType := firstNonEmpty(rel.Type, "related_to")
-		eid := relationEdgeID(fromID, toID, edgeType, "")
+		eid := relationEdgeIDWithPolarity(fromID, toID, edgeType, "", rel.Polarity)
 		edgeIDs[i] = eid
 		if _, ok := seen[eid]; !ok {
 			seen[eid] = struct{}{}

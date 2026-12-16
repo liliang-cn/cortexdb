@@ -268,3 +268,60 @@ func TestSaveMemoryObservingReportsGraphSyncOverLocalAndRemoteGRPC(t *testing.T)
 		}
 	}
 }
+
+func TestCaptureNegationPolarityAndStandingRulePromotion(t *testing.T) {
+	ctx := context.Background()
+	db := openCaptureTestBrain(t, false)
+	llm := &systemPromptRecorder{reply: `{"memories":[{
+		"slug":"no-common-port-8080",
+		"content":"Dev servers must never bind to common port 8080 or port 3000.",
+		"importance":0.9,
+		"type":"rule",
+		"grade":"verified",
+		"grade_why":"ignored for rules",
+		"entities":[
+			{"name":"dev-server","type":"service"},
+			{"name":"port-8080","type":"port"},
+			{"name":"port-3000","type":"port"}
+		],
+		"relations":[
+			{"from":"dev-server","type":"uses","to":"port-8080","polarity":"negative"},
+			{"from":"dev-server","type":"forbids","to":"port-3000","polarity":"negative"}
+		]
+	}]}`}
+
+	facts, err := extractSessionFacts(ctx, llm, "USER: 不要用常用8080端口", "", time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC), cortexdb.ExtractorTypeVocabulary{})
+	if err != nil || len(facts) != 1 {
+		t.Fatalf("extract: facts=%+v err=%v", facts, err)
+	}
+	f := facts[0]
+	if f.relStats.Kept != 2 || f.relStats.NegativeKept != 2 {
+		t.Fatalf("unexpected relStats: %+v", f.relStats)
+	}
+	// Double-negation guard: "uses" keeps polarity="negative", while "forbids" clears polarity.
+	if f.Relations[0].Polarity != cortexdb.RelationPolarityNegative {
+		t.Errorf("rel[0] polarity = %q, want negative", f.Relations[0].Polarity)
+	}
+	if f.Relations[1].Polarity != "" {
+		t.Errorf("rel[1] forbids polarity = %q, want empty (no double negation)", f.Relations[1].Polarity)
+	}
+
+	req := capturedRequest("sess-rule", "2026-12-16", f)
+	if req.Grade != "" {
+		t.Errorf("rule grade = %q, want empty", req.Grade)
+	}
+	resp, err := saveMemoryObserving(ctx, localBrain{db}, req)
+	if err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	if resp == nil || resp.GraphSync == nil || resp.GraphSync.NegativeRelationsWritten != 2 {
+		t.Fatalf("unexpected GraphSync: %+v", resp)
+	}
+	rules, err := db.StandingRules(ctx, cortexdb.StandingRulesRequest{})
+	if err != nil {
+		t.Fatalf("StandingRules: %v", err)
+	}
+	if len(rules.Rules) != 1 || rules.Rules[0].ID != req.MemoryID {
+		t.Fatalf("captured prohibition rule not in StandingRules: %+v", rules.Rules)
+	}
+}

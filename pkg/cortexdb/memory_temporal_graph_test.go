@@ -362,3 +362,81 @@ func TestExtractorVocabularyLinkPromptListAndTopPredicateCounts(t *testing.T) {
 		t.Fatalf("topPredicateCounts(nil) = %+v, want nil", top)
 	}
 }
+
+func TestNegativePolarityRelationsStayDistinctAndRenderClearly(t *testing.T) {
+	db := openTemporalMemoryTestDB(t)
+	ctx := context.Background()
+
+	// Invalid polarity is rejected cleanly.
+	if _, err := db.SaveMemory(ctx, MemorySaveRequest{
+		MemoryID:  "mem-bad-pol",
+		Scope:     MemoryScopeGlobal,
+		Content:   "bad polarity",
+		Entities:  []ToolEntityInput{{Name: "A"}, {Name: "B"}},
+		Relations: []ToolRelationInput{{From: "A", Type: "uses", To: "B", Polarity: "maybe"}},
+	}); err == nil {
+		t.Fatal("expected invalid polarity to be rejected")
+	}
+
+	resp, err := db.SaveMemory(ctx, MemorySaveRequest{
+		MemoryID:   "rule-no-8080",
+		Scope:      MemoryScopeGlobal,
+		Content:    "Never bind dev-server to common port 8080 or port 3000.",
+		Importance: 0.9,
+		Metadata:   map[string]any{"type": "rule"},
+		Entities: []ToolEntityInput{
+			{Name: "dev-server", Type: "service"},
+			{Name: "port-8080", Type: "port"},
+			{Name: "port-3000", Type: "port"},
+		},
+		Relations: []ToolRelationInput{
+			{From: "dev-server", Type: "uses", To: "port-8080", ValidFrom: "2026-12-16", Polarity: RelationPolarityNegative},
+			{From: "dev-server", Type: "forbids", To: "port-3000", ValidFrom: "2026-12-16"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("save negative rule: %v", err)
+	}
+	if resp.GraphSync == nil || resp.GraphSync.NegativeRelationsWritten != 2 || resp.GraphSync.RelationsWritten != 2 {
+		t.Fatalf("unexpected GraphSync: %+v", resp.GraphSync)
+	}
+
+	// Recall must render negated uses as "—NOT uses→" and forbids as "—forbids→".
+	rec, err := db.KnowledgeMemory().Recall(ctx, KnowledgeMemoryRecallRequest{
+		Query:       "What port should dev-server use?",
+		EntityNames: []string{"dev-server"},
+	})
+	if err != nil {
+		t.Fatalf("recall: %v", err)
+	}
+	if !strings.Contains(rec.ContextPack.Text, "dev-server —NOT uses→ port-8080 (from 2026-12-16)") {
+		t.Fatalf("context pack missing negated uses rendering:\n%s", rec.ContextPack.Text)
+	}
+	if !strings.Contains(rec.ContextPack.Text, "dev-server —forbids→ port-3000 (from 2026-12-16)") {
+		t.Fatalf("context pack missing forbids rendering:\n%s", rec.ContextPack.Text)
+	}
+
+	// GraphHealth quantifies negative_relations alongside temporal coverage.
+	health, err := db.GraphHealth(ctx, GraphHealthOptions{})
+	if err != nil {
+		t.Fatalf("graph health: %v", err)
+	}
+	if health.TemporalCoverage == nil || health.TemporalCoverage.NegativeRelations != 2 {
+		t.Fatalf("expected NegativeRelations=2, got %+v", health.TemporalCoverage)
+	}
+
+	// StandingRules automatically picks up the rule memory at session start.
+	rules, err := db.StandingRules(ctx, StandingRulesRequest{})
+	if err != nil {
+		t.Fatalf("standing rules: %v", err)
+	}
+	foundRule := false
+	for _, r := range rules.Rules {
+		if r.ID == "rule-no-8080" {
+			foundRule = true
+		}
+	}
+	if !foundRule {
+		t.Fatalf("rule-no-8080 not picked up by StandingRules: %+v", rules.Rules)
+	}
+}

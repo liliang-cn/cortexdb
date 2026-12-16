@@ -652,10 +652,51 @@ func (t *GraphRAGToolbox) UpsertEntities(ctx context.Context, req ToolUpsertEnti
 // edge per source, so the second does not overwrite the first's provenance. Callers with no document —
 // a learning trace, an inference rule — collapse onto one edge, which is what they meant.
 func relationEdgeID(fromID, toID, edgeType, documentID string) string {
+	return relationEdgeIDWithPolarity(fromID, toID, edgeType, documentID, "")
+}
+
+func relationEdgeIDWithPolarity(fromID, toID, edgeType, documentID, polarity string) string {
+	var base string
 	if documentID == "" {
-		return fmt.Sprintf("edge:relation:%s:%s:%s", fromID, toID, edgeType)
+		base = fmt.Sprintf("edge:relation:%s:%s:%s", fromID, toID, edgeType)
+	} else {
+		base = fmt.Sprintf("edge:relation:%s:%s:%s:doc:%s", fromID, toID, edgeType, documentID)
 	}
-	return fmt.Sprintf("edge:relation:%s:%s:%s:doc:%s", fromID, toID, edgeType, documentID)
+	if strings.EqualFold(strings.TrimSpace(polarity), RelationPolarityNegative) {
+		return base + ":neg"
+	}
+	return base
+}
+
+const (
+	// RelationPolarityKey is the edge property holding relation polarity when negative.
+	RelationPolarityKey = "polarity"
+	// RelationPolarityNegative marks a negated/prohibited relation edge.
+	RelationPolarityNegative = "negative"
+)
+
+func normalizeRelationPolarity(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "positive":
+		return "", nil
+	case RelationPolarityNegative:
+		return RelationPolarityNegative, nil
+	default:
+		return "", fmt.Errorf("polarity %q must be \"positive\" or \"negative\"", raw)
+	}
+}
+
+func isNegativeRelation(edgeType string, props map[string]any) bool {
+	if props != nil {
+		if p, _ := props[RelationPolarityKey].(string); strings.EqualFold(strings.TrimSpace(p), RelationPolarityNegative) {
+			return true
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(edgeType)) {
+	case "forbids", "avoids", "prohibits", "disallows", "blocks":
+		return true
+	}
+	return false
 }
 
 // mergeRelationProperties folds a repeat of the same edge into the one already collected: list-valued
@@ -770,10 +811,17 @@ func (t *GraphRAGToolbox) UpsertRelations(ctx context.Context, req ToolUpsertRel
 			continue
 		}
 		edgeType := firstNonEmpty(rel.Type, "related_to")
-		edgeID := relationEdgeID(fromID, toID, edgeType, req.DocumentID)
+		polarity, err := normalizeRelationPolarity(rel.Polarity)
+		if err != nil {
+			return nil, fmt.Errorf("relation %s -%s-> %s: %w", rel.From, edgeType, rel.To, err)
+		}
+		edgeID := relationEdgeIDWithPolarity(fromID, toID, edgeType, req.DocumentID, polarity)
 		edgeIDs = append(edgeIDs, edgeID)
 
 		properties := map[string]interface{}{}
+		if polarity == RelationPolarityNegative {
+			properties[RelationPolarityKey] = RelationPolarityNegative
+		}
 		if req.DocumentID != "" {
 			properties["document_id"] = req.DocumentID
 		}

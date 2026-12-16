@@ -173,6 +173,8 @@ func DefaultPPREdgeTypeWeights() map[string]float64 {
 		"triggers":    1.5,
 		"fixes":       1.5,
 		"mitigates":   1.5,
+		"forbids":     1.5,
+		"avoids":      1.5,
 	}
 }
 

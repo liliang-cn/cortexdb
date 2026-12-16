@@ -306,6 +306,7 @@ type MemoryGraphSyncStats struct {
 	EntitiesLinked           int `json:"entities_linked,omitempty"`
 	RelationsWritten         int `json:"relations_written,omitempty"`
 	RelationsTimed           int `json:"relations_timed,omitempty"`
+	NegativeRelationsWritten int `json:"negative_relations_written,omitempty"`
 	SupersededEdgesClosed    int `json:"superseded_edges_closed,omitempty"`
 	SupersededEdgesPreserved int `json:"superseded_edges_preserved,omitempty"`
 	SupersedesLinksWritten   int `json:"supersedes_links_written,omitempty"`
@@ -316,6 +317,7 @@ func (s *MemoryGraphSyncStats) isZero() bool {
 		(s.EntitiesLinked == 0 &&
 			s.RelationsWritten == 0 &&
 			s.RelationsTimed == 0 &&
+			s.NegativeRelationsWritten == 0 &&
 			s.SupersededEdgesClosed == 0 &&
 			s.SupersededEdgesPreserved == 0 &&
 			s.SupersedesLinksWritten == 0)

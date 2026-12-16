@@ -123,6 +123,7 @@ type TemporalCoverageHealth struct {
 	ClosedRelations       int            `json:"closed_relations"`
 	TimedRelations        int            `json:"timed_relations"`
 	TimedRelationRatio    float64        `json:"timed_relation_ratio"`
+	NegativeRelations     int            `json:"negative_relations"`
 	MemorySupersedesEdges int            `json:"memory_supersedes_edges"`
 	PredicateCounts       map[string]int `json:"predicate_counts,omitempty"`
 }
@@ -760,6 +761,9 @@ func (db *DB) healthTemporal(ctx context.Context, opts GraphHealthOptions) (Temp
 			predCounts[strings.ToLower(strings.TrimSpace(e.typ))]++
 			if hasFrom || hasTo {
 				cov.TimedRelations++
+			}
+			if isNegativeRelation(e.typ, e.props) {
+				cov.NegativeRelations++
 			}
 			if hasTo && !to.After(opts.Now) {
 				cov.ClosedRelations++

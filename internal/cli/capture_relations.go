@@ -27,14 +27,23 @@ var captureWeakPredicates = map[string]struct{}{
 	"linked_to":       {},
 }
 
+var captureNegativePredicates = map[string]struct{}{
+	"forbids":   {},
+	"avoids":    {},
+	"prohibits": {},
+	"disallows": {},
+	"blocks":    {},
+}
+
 // capturedRelation is one directed entity-to-entity relation extracted with a
-// captured memory fact, with optional event-time bounds.
+// captured memory fact, with optional event-time bounds and polarity.
 type capturedRelation struct {
 	From      string `json:"from"`
 	Type      string `json:"type"`
 	To        string `json:"to"`
 	ValidFrom string `json:"valid_from,omitempty"`
 	ValidTo   string `json:"valid_to,omitempty"`
+	Polarity  string `json:"polarity,omitempty"`
 }
 
 // relationSanitizeStats counts how many raw extracted relations passed or were
@@ -42,6 +51,7 @@ type capturedRelation struct {
 type relationSanitizeStats struct {
 	Raw               int
 	Kept              int
+	NegativeKept      int
 	DroppedUngrounded int
 	DroppedPredicate  int
 	DroppedDuplicate  int
@@ -120,7 +130,7 @@ func sanitizeCapturedFactRelations(f *capturedFact, vocab cortexdb.ExtractorType
 		}
 	}
 
-	type relKey struct{ from, typ, to string }
+	type relKey struct{ from, typ, to, polarity string }
 	seen := make(map[relKey]struct{}, len(f.Relations))
 	kept := make([]capturedRelation, 0, min(len(f.Relations), maxCapturedRelationsPerFact))
 
@@ -157,10 +167,22 @@ func sanitizeCapturedFactRelations(f *capturedFact, vocab cortexdb.ExtractorType
 			}
 		}
 
+		polarity := ""
+		if strings.EqualFold(strings.TrimSpace(rel.Polarity), cortexdb.RelationPolarityNegative) {
+			polarity = cortexdb.RelationPolarityNegative
+		}
+		_, negPred := captureNegativePredicates[strings.ToLower(pred)]
+		// Avoid double negation ("NOT forbids"): inherently negative verbs carry
+		// the negation in the predicate itself.
+		if negPred {
+			polarity = ""
+		}
+
 		rk := relKey{
-			from: strings.ToLower(fromCanon),
-			typ:  strings.ToLower(pred),
-			to:   strings.ToLower(toCanon),
+			from:     strings.ToLower(fromCanon),
+			typ:      strings.ToLower(pred),
+			to:       strings.ToLower(toCanon),
+			polarity: polarity,
 		}
 		if _, dup := seen[rk]; dup {
 			st.DroppedDuplicate++
@@ -195,12 +217,16 @@ func sanitizeCapturedFactRelations(f *capturedFact, vocab cortexdb.ExtractorType
 			st.InvalidTimes++
 		}
 
+		if negPred || polarity == cortexdb.RelationPolarityNegative {
+			st.NegativeKept++
+		}
 		kept = append(kept, capturedRelation{
 			From:      fromCanon,
 			Type:      pred,
 			To:        toCanon,
 			ValidFrom: vf,
 			ValidTo:   vt,
+			Polarity:  polarity,
 		})
 	}
 
@@ -223,9 +249,12 @@ type captureMetrics struct {
 	MemoriesSkippedOutdated    int    `json:"memories_skipped_outdated"`
 	MemoriesRetired            int    `json:"memories_retired"`
 	EntitiesSaved              int    `json:"entities_saved"`
+	StandingRulesSaved         int    `json:"standing_rules_saved"`
 	RelationsRaw               int    `json:"relations_raw"`
 	RelationsKept              int    `json:"relations_kept"`
+	NegativeRelationsKept      int    `json:"negative_relations_kept"`
 	RelationsSaved             int    `json:"relations_saved"`
+	NegativeRelationsSaved     int    `json:"negative_relations_saved"`
 	RelationsTimed             int    `json:"relations_timed"`
 	RelationsDroppedUngrounded int    `json:"relations_dropped_ungrounded,omitempty"`
 	RelationsDroppedPredicate  int    `json:"relations_dropped_predicate,omitempty"`
@@ -239,9 +268,9 @@ type captureMetrics struct {
 func (m captureMetrics) summaryLine() string {
 	dropped := m.RelationsDroppedUngrounded + m.RelationsDroppedPredicate + m.RelationsDroppedDuplicate + m.RelationsDroppedCap
 	return fmt.Sprintf(
-		"capture: %d memories from %d user turns (%d retired, %d dup, %d outdated), %d entities, %d/%d relations kept (%d saved, %d timed, %d dropped), %d superseded edges closed (%d preserved, %d supersedes links) in %dms",
-		m.MemoriesSaved, m.UserTurns, m.MemoriesRetired, m.MemoriesSkippedDup, m.MemoriesSkippedOutdated,
-		m.EntitiesSaved, m.RelationsKept, m.RelationsRaw, m.RelationsSaved, m.RelationsTimed, dropped,
+		"capture: %d memories from %d user turns (%d rules, %d retired, %d dup, %d outdated), %d entities, %d/%d relations kept (%d saved, %d negative, %d timed, %d dropped), %d superseded edges closed (%d preserved, %d supersedes links) in %dms",
+		m.MemoriesSaved, m.UserTurns, m.StandingRulesSaved, m.MemoriesRetired, m.MemoriesSkippedDup, m.MemoriesSkippedOutdated,
+		m.EntitiesSaved, m.RelationsKept, m.RelationsRaw, m.RelationsSaved, m.NegativeRelationsSaved, m.RelationsTimed, dropped,
 		m.SupersededEdgesClosed, m.SupersededEdgesPreserved, m.SupersedesLinksWritten, m.DurationMS,
 	)
 }

@@ -22,15 +22,26 @@ import (
 // "测试通过了吗？" are most of the short prompts, they point at the last reply,
 // and asked bare they recalled noise (#144).
 type recallSituation struct {
-	Project  string
-	Previous string
+	Project      string
+	Previous     string
+	PreviousUser string
 	// Image reports that the prompt being answered came with a picture.
 	Image bool
 }
 
 // recallContextRunes is how much of the last reply rides along with the
-// prompt: enough to name the subject, not so much that it outweighs the prompt.
-const recallContextRunes = 300
+// prompt: enough to capture both its opening subject and closing conclusion
+// without outweighing the current prompt.
+const recallContextRunes = 360
+
+// recallShortReplyRunes is the threshold below which the previous assistant
+// reply is too brief (e.g. "Done.", "已合并") to name the subject on its own,
+// so the preceding user message is included alongside it.
+const recallShortReplyRunes = 60
+
+// recallPrevUserRunes caps how much of the preceding user turn rides along
+// when the previous assistant reply was brief.
+const recallPrevUserRunes = 160
 
 // transcriptTailBytes is how far back from the end of the transcript the last
 // reply is looked for. A turn's reply is near the end; reading the whole file
@@ -46,7 +57,7 @@ func situationFor(in hookInput) recallSituation {
 		}
 	}
 	if in.TranscriptPath != "" {
-		s.Previous, s.Image = readTranscriptTail(in.TranscriptPath, strings.TrimSpace(in.Prompt))
+		s.Previous, s.PreviousUser, s.Image = readTranscriptTail(in.TranscriptPath, strings.TrimSpace(in.Prompt))
 	}
 	s.Image = s.Image || carriesImage(in.Prompt)
 	return s
@@ -63,20 +74,47 @@ func carriesImage(prompt string) bool {
 	return imagePlaceholder.MatchString(prompt)
 }
 
-// query is the prompt with the project and the start of the last reply after
-// it. The server embeds the query alone, so the context has to be in it.
+// query is the prompt with the project and the contextual snippet from the
+// prior exchange after it. The server embeds the query alone, so the context
+// has to be in it.
 func (s recallSituation) query(prompt string) string {
 	var lines []string
 	if s.Project != "" {
 		lines = append(lines, "Project: "+s.Project)
 	}
 	if s.Previous != "" {
-		lines = append(lines, "Context: "+clip(strings.Join(strings.Fields(s.Previous), " "), recallContextRunes))
+		prev := strings.Join(strings.Fields(s.Previous), " ")
+		ctxText := clipHeadTail(prev, recallContextRunes)
+		if len([]rune(prev)) < recallShortReplyRunes {
+			prevUser := strings.Join(strings.Fields(s.PreviousUser), " ")
+			if prevUser != "" && prevUser != strings.Join(strings.Fields(prompt), " ") {
+				ctxText = clip(prevUser, recallPrevUserRunes) + " — " + ctxText
+			}
+		}
+		lines = append(lines, "Context: "+ctxText)
 	}
 	if len(lines) == 0 {
 		return prompt
 	}
 	return prompt + "\n\n" + strings.Join(lines, "\n")
+}
+
+// clipHeadTail keeps both the opening subject and closing conclusion of a long
+// reply so follow-up prompts referencing either end retain the relevant entities.
+func clipHeadTail(s string, maxRunes int) string {
+	runes := []rune(s)
+	if maxRunes <= 0 || len(runes) <= maxRunes {
+		return s
+	}
+	sep := " … "
+	sepRunes := len([]rune(sep))
+	if maxRunes <= sepRunes+2 {
+		return string(runes[:maxRunes])
+	}
+	avail := maxRunes - sepRunes
+	head := avail * 45 / 100
+	tail := avail - head
+	return strings.TrimSpace(string(runes[:head])) + sep + strings.TrimSpace(string(runes[len(runes)-tail:]))
 }
 
 func (s recallSituation) keywords(prompt string) []string {
@@ -106,23 +144,26 @@ func (s recallSituation) entities() []string {
 // it, and its image blocks say what the desktop app's prompt text does not. An
 // older message is never taken for this one: something came after it.
 // "" and false when the file cannot be read.
-func readTranscriptTail(path, prompt string) (string, bool) {
+func readTranscriptTail(path, prompt string) (string, string, bool) {
 	f, err := os.Open(path)
 	if err != nil {
-		return "", false
+		return "", "", false
 	}
 	defer f.Close()
 	if info, err := f.Stat(); err == nil && info.Size() > transcriptTailBytes {
 		if _, err := f.Seek(info.Size()-transcriptTailBytes, io.SeekStart); err != nil {
-			return "", false
+			return "", "", false
 		}
 	}
 	// pending is the prompt's own entry while nothing has come after it.
 	last := ""
+	lastUser := ""
+	prevUserForLast := ""
 	var pending struct {
-		on     bool
-		before string
-		image  bool
+		on       bool
+		before   string
+		prevUser string
+		image    bool
 	}
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 0, 1024*1024), 8*1024*1024)
@@ -141,6 +182,7 @@ func readTranscriptTail(path, prompt string) (string, bool) {
 		case "assistant":
 			if text := strings.TrimSpace(textFromContent(entry.Message.Content)); text != "" {
 				last = text
+				prevUserForLast = lastUser
 				pending.on = false
 			}
 		case "user":
@@ -149,13 +191,14 @@ func readTranscriptTail(path, prompt string) (string, bool) {
 				continue // a tool result, or machinery
 			}
 			pending.on = prompt != "" && text == prompt
-			pending.before, pending.image = last, contentHasImage(entry.Message.Content)
+			pending.before, pending.prevUser, pending.image = last, prevUserForLast, contentHasImage(entry.Message.Content)
+			lastUser = text
 		}
 	}
 	if pending.on {
-		return pending.before, pending.image
+		return pending.before, pending.prevUser, pending.image
 	}
-	return last, false
+	return last, prevUserForLast, false
 }
 
 // contentHasImage reports a message content that holds an image block.

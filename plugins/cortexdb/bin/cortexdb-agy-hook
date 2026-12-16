@@ -202,9 +202,9 @@ def run_child(script: str, stdin_obj: dict, env: dict, timeout: float = 8.5, cwd
 
 
 def read_agy_transcript_tail(path: str, prompt: str):
-    """Extract last assistant reply and whether the current user prompt carries media."""
+    """Extract last assistant reply, its preceding user turn, and whether current prompt carries media."""
     if not path or not os.path.isfile(path):
-        return "", False
+        return "", "", False
     try:
         size = os.path.getsize(path)
         tail_bytes = 256 * 1024
@@ -214,9 +214,11 @@ def read_agy_transcript_tail(path: str, prompt: str):
                 fh.readline()  # discard partial first line
             lines = fh.read().decode("utf-8", errors="ignore").splitlines()
     except OSError:
-        return "", False
+        return "", "", False
 
     last_assistant = ""
+    last_user = ""
+    prev_user_for_last = ""
     current_has_image = False
     prompt_norm = prompt.strip()
 
@@ -235,14 +237,17 @@ def read_agy_transcript_tail(path: str, prompt: str):
             content = entry.get("content")
             if isinstance(content, str) and content.strip():
                 last_assistant = content.strip()
+                prev_user_for_last = last_user
                 current_has_image = False
         elif etype == "USER_INPUT":
             content = extract_user_text(str(entry.get("content") or ""))
             media = entry.get("media")
             if content == prompt_norm and isinstance(media, list) and len(media) > 0:
                 current_has_image = True
+            elif content and content != prompt_norm:
+                last_user = content
 
-    return last_assistant, current_has_image
+    return last_assistant, prev_user_for_last, current_has_image
 
 
 def convert_agy_transcript(src_path: str, dst_path: str, cwd: str) -> int:
@@ -449,7 +454,7 @@ def handle_pre_invocation(payload: dict, bin_dir: str, env: dict):
         return
 
     transcript_path = str(payload.get("transcriptPath") or "").strip()
-    last_reply, has_image = read_agy_transcript_tail(transcript_path, prompt)
+    last_reply, prev_user, has_image = read_agy_transcript_tail(transcript_path, prompt)
     if has_image:
         emit({})
         return
@@ -462,6 +467,11 @@ def handle_pre_invocation(payload: dict, bin_dir: str, env: dict):
         if last_reply:
             fd, tmp_tail = tempfile.mkstemp(prefix="agy-recall-tail-", suffix=".jsonl")
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                if prev_user:
+                    fh.write(json.dumps({
+                        "type": "user",
+                        "message": {"role": "user", "content": prev_user},
+                    }, ensure_ascii=False) + "\n")
                 fh.write(json.dumps({
                     "type": "assistant",
                     "message": {"role": "assistant", "content": last_reply},

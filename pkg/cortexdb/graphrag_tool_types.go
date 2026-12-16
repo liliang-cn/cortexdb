@@ -161,6 +161,11 @@ type ToolRelationInput struct {
 	ValidFrom string `json:"valid_from,omitempty"`
 	ValidTo   string `json:"valid_to,omitempty"`
 	At        string `json:"at,omitempty"`
+	// Polarity marks whether the relation asserts a positive fact ("positive"
+	// or omitted) or a prohibition/negation ("negative", e.g. dev_server must
+	// NOT use port 8080). Negative relations receive distinct edge IDs so they
+	// never collide with or overwrite positive edges for the same triple.
+	Polarity string `json:"polarity,omitempty"`
 }
 
 // ToolUpsertRelationsRequest writes graph edges between entities.
