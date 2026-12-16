@@ -121,6 +121,17 @@ func (t *GraphRAGToolbox) searchTextCandidates(ctx context.Context, req ToolSear
 			}
 		}
 	}
+	if titled, err := t.db.gatedSearchFor(ctx, searchOpts.TopK, searchOpts.reviewStatus, func(k int) ([]core.ScoredEmbedding, error) {
+		inner := searchOpts
+		inner.TopK = k
+		return t.db.searchKnowledgeTitleChunks(ctx, resolution.Plan.Query, inner)
+	}); err == nil {
+		for _, result := range titled {
+			if _, exists := merged[result.ID]; !exists {
+				merged[result.ID] = result
+			}
+		}
+	}
 
 	if len(merged) == 0 {
 		if firstErr != nil {
@@ -167,6 +178,15 @@ func (t *GraphRAGToolbox) searchTextPhrasings(ctx context.Context, resolution re
 			slog.Warn("cortexdb: cjk bigram search skipped", observability.LogArgs(ctx, "err", err)...)
 		}
 		lists = append(lists, lexicalList{rows: cjk, own: true, share: cjkShareOfQuestion(resolution.Plan.Query)})
+	}
+	if titled, err := t.db.gatedSearchFor(ctx, searchOpts.TopK, searchOpts.reviewStatus, func(k int) ([]core.ScoredEmbedding, error) {
+		inner := searchOpts
+		inner.TopK = k
+		inner.Keywords = resolution.Plan.Keywords
+		inner.AlternateQueries = resolution.Plan.AlternateQueries
+		return t.db.searchKnowledgeTitleChunks(ctx, resolution.Plan.Query, inner)
+	}); err == nil && len(titled) > 0 {
+		lists = append(lists, lexicalList{rows: titled, own: true, share: 0.35})
 	}
 	ordered := fuseLexicalLists(0, lists...)
 	if len(ordered) == 0 {

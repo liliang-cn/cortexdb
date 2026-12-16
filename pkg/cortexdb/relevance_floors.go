@@ -107,11 +107,25 @@ func (db *DB) applyKnowledgeFloors(ctx context.Context, result *GraphRAGQueryRes
 	if keyword == nil {
 		keyword = db.newKnowledgeKeywordFloor(ctx, plan, collection)
 	}
+	var docTitles map[string]string
+	if keywordFloor > 0 {
+		docIDs := make([]string, 0, len(result.Chunks))
+		for _, c := range result.Chunks {
+			if c.DocumentID != "" {
+				docIDs = append(docIDs, c.DocumentID)
+			}
+		}
+		docTitles = db.documentTitleMap(ctx, docIDs)
+	}
 	byKeyword := func(chunk GraphRAGChunkResult) (bool, error) {
 		if keywordFloor <= 0 {
 			return chunk.VectorRank == 0 || chunk.LexicalRank > 0, nil
 		}
-		return keyword.passes(chunk.Content)
+		text := chunk.Content
+		if title := docTitles[chunk.DocumentID]; title != "" {
+			text = title + "\n" + text
+		}
+		return keyword.passes(text)
 	}
 	graphAsked := decision.RequestedMode == RetrievalModeGraph
 	projScope := recallProjectOf(ctx)
@@ -215,6 +229,18 @@ func (f *knowledgeKeywordFloor) passes(content string) (bool, error) {
 		return false, f.err
 	}
 	return f.scorer.answers(f.scorer.coverage(content), f.floor), nil
+}
+
+// getScorer returns the cached IDF-weighted rarityScorer, or nil on error.
+func (f *knowledgeKeywordFloor) getScorer() *rarityScorer {
+	if f == nil {
+		return nil
+	}
+	f.once.Do(func() { f.scorer, f.err = f.build() })
+	if f.err != nil {
+		return nil
+	}
+	return f.scorer
 }
 
 type knowledgeKeywordFloorKey struct{}

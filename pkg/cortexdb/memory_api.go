@@ -460,6 +460,12 @@ func (db *DB) searchMemory(ctx context.Context, req MemorySearchRequest, recordR
 	// a recall used to wait for the embedder and then for FTS, and when the
 	// embedder was slow it gave up on both. Now the slower of the two sets the
 	// time, and a semantic path that times out finds the keyword answer ready.
+	if !db.HasEmbedder() || resolution.Decision.EffectiveMode == RetrievalModeLexical {
+		if aliases := db.expandLexicalGraphAliases(ctx, resolution.Plan.Query, resolution.Plan.EntityNames, resolution.Plan.Keywords); len(aliases) > 0 {
+			resolution.Plan.Keywords = mergeUniqueStrings(resolution.Plan.Keywords, aliases)
+		}
+	}
+
 	type lexicalResult struct {
 		hits []MemorySearchHit
 		err  error
@@ -1084,6 +1090,7 @@ func (db *DB) searchMemoryLexical(ctx context.Context, bucketID, query string, k
 			Coverage: match.share,
 		})
 	}
+	db.applyMemoryLexicalFieldBoosts(ctx, results, scorer)
 	sort.Slice(results, func(i, j int) bool {
 		if results[i].Score == results[j].Score {
 			return results[i].Memory.ID < results[j].Memory.ID
