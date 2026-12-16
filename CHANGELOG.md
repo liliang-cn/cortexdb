@@ -2,6 +2,25 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.185.0] - 2026-12-16
+
+### Added
+
+- **Temporal memory-supersession edge closing & bitemporal recall** (#305):
+  - When a memory supersedes older memories (`memory_save` with `supersedes` or `memory_conflict_resolve`), entity↔entity relation edges whose only remaining live provenance was the retired memories are automatically closed with `valid_to` (archiving prior open versions to `graph_edge_history` instead of deleting), aligned contiguously to replacement `valid_from` to avoid single-valued overlaps, while preserving edges corroborated by other active memories or knowledge documents.
+  - Writes explicit `memory:<new> --supersedes--> memory:<old>` evolution links, merges multi-memory `chunk_ids` provenance while retaining earliest `valid_from`, and infers sentence-level event times on undated memory relations.
+  - Wired `graph.AsOf(ctx, asOf)` into `collectGraphFacts` so `knowledge_memory_recall(as_of=...)` restores pre-closed historical relations from `graph_edge_history`.
+- **Structured relation polarity & negation protection** (#305):
+  - Added optional `polarity` (`"positive"` / `"negative"`) to `ToolRelationInput` and MCP relation schemas; negative edges receive distinct `:neg` IDs so they never collide with positive triples, render cleanly as `Subject —NOT predicate→ Object` in `ContextPack`, and `forbids`/`avoids` receive `1.5x` weight in `DefaultPPREdgeTypeWeights`.
+- **Controlled relation, event-time, and standing-rule extraction in `capture-session`** (#305):
+  - Extracts 0–3 grounded directed entity↔entity relations with optional `valid_from`/`valid_to` (anchored to session date when undated) and `polarity`, gated by entity grounding, weak-predicate rejection, active ontology `LINK TYPES`, deduplication, and double-negation guards.
+  - Promotes explicit prohibitions (e.g., never use port 8080) and user corrections/reminders to `type: "rule"` (`importance >= 0.85`) so they enter `memory_standing_rules` automatically.
+- **Quantitative observability** (#305):
+  - Added `MemorySaveResponse.GraphSync` (`entities_linked`, `relations_written`, `relations_timed`, `negative_relations_written`, `superseded_edges_closed`, `superseded_edges_preserved`, `supersedes_links_written`, preserved over both local SQLite and remote gRPC).
+  - Added `GraphHealthReport.TemporalCoverage` (`entity_relations_total`, `active_relations`, `closed_relations`, `timed_relations`, `timed_relation_ratio`, `negative_relations`, `memory_supersedes_edges`, top `predicate_counts`) with zero extra full-table scans.
+  - Added structured per-run summaries and JSONL telemetry (`~/.cache/cortexdb/capture-metrics.jsonl`) in `capture-session`, plus relation/closure counts in `import_agent_memory`.
+- **Head+tail & short-reply recall context** (#305): `recallSituation` preserves both opening subject and closing conclusion on long replies (`clipHeadTail`) and includes the preceding user turn when the last assistant reply is brief (`< 60` runes), mirrored in `cortexdb-agy-hook` (zero hardcoded pronoun/word lists).
+
 ## [2.184.0] - 2026-12-16
 
 ### Performance
