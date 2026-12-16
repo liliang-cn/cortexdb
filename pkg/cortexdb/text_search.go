@@ -341,19 +341,31 @@ func (db *DB) SearchTextOnly(ctx context.Context, query string, opts TextSearchO
 }
 
 // searchTextOnlyAll is SearchTextOnly before the gate: the word indexes,
-// plus the CJK bigrams when the query holds CJK text.
+// document title index rescue, plus the CJK bigrams when the query holds CJK text.
 func (db *DB) searchTextOnlyAll(ctx context.Context, query string, opts TextSearchOptions) ([]core.ScoredEmbedding, error) {
 	results, err := db.searchTextOnlyWords(ctx, query, opts)
-	if err != nil || opts.skipCJKBigrams || !core.ContainsCJK(query) {
+	if err != nil {
 		return results, err
 	}
-	// A CJK sentence is one token to the word index; see lexical_cjk.go.
-	cjk, cjkErr := db.searchTextCJK(ctx, query, opts)
-	if cjkErr != nil {
-		slog.Warn("cortexdb: cjk bigram search skipped", observability.LogArgs(ctx, "err", cjkErr)...)
+	sets := [][]core.ScoredEmbedding{results}
+	if !opts.skipCJKBigrams && core.ContainsCJK(query) {
+		// A CJK sentence is one token to the word index; see lexical_cjk.go.
+		cjk, cjkErr := db.searchTextCJK(ctx, query, opts)
+		if cjkErr != nil {
+			slog.Warn("cortexdb: cjk bigram search skipped", observability.LogArgs(ctx, "err", cjkErr)...)
+		} else if len(cjk) > 0 {
+			sets = append(sets, cjk)
+		}
+	}
+	if !opts.skipCJKBigrams {
+		if titled, titleErr := db.searchKnowledgeTitleChunks(ctx, query, opts); titleErr == nil && len(titled) > 0 {
+			sets = append(sets, titled)
+		}
+	}
+	if len(sets) == 1 {
 		return results, nil
 	}
-	return mergeScoredEmbeddings(opts.TopK, results, cjk), nil
+	return mergeScoredEmbeddings(opts.TopK, sets...), nil
 }
 
 // searchTextOnlyWords is SearchTextOnly over the FTS indexes alone.

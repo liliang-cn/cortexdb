@@ -64,6 +64,12 @@ type DB struct {
 	// chunkStats is the keyword floor's document frequencies, kept until
 	// the chunks change; see lexical_rarity_cache.go.
 	chunkStats chunkStatsCache
+	// memoryStats is the keyword floor's document frequencies per memory
+	// bucket, kept until messages change; see lexical_memory_stats.go.
+	memoryStats memoryStatsCache
+	// cjkBigrams guards the contentless FTS5 CJK 2-gram indexes for messages
+	// and chunks; see lexical_cjk_index.go.
+	cjkBigrams cjkBigramRuntime
 	// graphAnswers is graph_schema, graph_property_values and
 	// graph_statistics, kept until the graph changes; see
 	// graph_answer_cache.go.

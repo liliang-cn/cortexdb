@@ -339,6 +339,11 @@ func (db *DB) SearchKnowledge(ctx context.Context, req KnowledgeSearchRequest) (
 	if err := db.autoWalksFromAnEntity(ctx, &resolution); err != nil {
 		return nil, err
 	}
+	if !db.HasEmbedder() || resolution.Decision.EffectiveMode == RetrievalModeLexical {
+		if aliases := db.expandLexicalGraphAliases(ctx, resolution.Plan.Query, resolution.Plan.EntityNames, resolution.Plan.Keywords); len(aliases) > 0 {
+			resolution.Plan.Keywords = mergeUniqueStrings(resolution.Plan.Keywords, aliases)
+		}
+	}
 	opts := GraphRAGQueryOptions{
 		Collection:          collection,
 		TopK:                req.TopK,
@@ -426,6 +431,9 @@ func (db *DB) SearchKnowledge(ctx context.Context, req KnowledgeSearchRequest) (
 			if err := db.addMediaHits(ctx, result, resolution.Plan.Query, resolution.Plan.Filters, opts); err != nil {
 				return nil, err
 			}
+		}
+		if !db.HasEmbedder() || resolution.Decision.EffectiveMode == RetrievalModeLexical {
+			db.applyKnowledgeLexicalFieldBoosts(ctx, result, resolution.Plan)
 		}
 	}
 

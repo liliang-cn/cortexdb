@@ -296,12 +296,16 @@ func (db *DB) walkEntityNamesWithScores(ctx context.Context, entities []graph.Pa
 	return names
 }
 
-func walkReason(prefix string, walk *hitWalk, reached int) string {
-	if walk.seeds == 0 {
-		return prefix + "; the hits mention no entity to walk the graph from, so this is the vector ranking"
+func (db *DB) walkReason(prefix string, walk *hitWalk, reached int) string {
+	stage := "vector"
+	if !db.HasEmbedder() {
+		stage = "lexical"
 	}
-	return fmt.Sprintf("%s; walked the entity graph from %d entities the hits mention and fused the vector and graph rankings (%d passages reached)",
-		prefix, walk.seeds, reached)
+	if walk.seeds == 0 {
+		return prefix + "; the hits mention no entity to walk the graph from, so this is the " + stage + " ranking"
+	}
+	return fmt.Sprintf("%s; walked the entity graph from %d entities the hits mention and fused the %s and graph rankings (%d passages reached)",
+		prefix, walk.seeds, stage, reached)
 }
 
 // fuseKnowledgeWalk is the walk and the fusion for a knowledge search, after
@@ -333,7 +337,7 @@ func (db *DB) fuseKnowledgeWithWalk(ctx context.Context, result *GraphRAGQueryRe
 	}
 	result.Decision.UseGraph = walk.seeds > 0
 	if walk.seeds == 0 {
-		result.Decision.Reason = walkReason(result.Decision.Reason, walk, 0)
+		result.Decision.Reason = db.walkReason(result.Decision.Reason, walk, 0)
 		return nil
 	}
 
@@ -437,7 +441,7 @@ func (db *DB) fuseKnowledgeWithWalk(ctx context.Context, result *GraphRAGQueryRe
 	result.GraphEntities = db.walkEntityNames(ctx, walk.entities)
 	result.Windows = nil
 	result.Context = buildGraphRAGContext(chunks)
-	result.Decision.Reason = walkReason(result.Decision.Reason, walk, rank)
+	result.Decision.Reason = db.walkReason(result.Decision.Reason, walk, rank)
 	recallExplainerOf(ctx).fused(explainKnowledge, chunkCandidates(chunks, func(c GraphRAGChunkResult) float64 { return c.Score }))
 	return db.widenGraphRAGContext(ctx, result, opts)
 }
@@ -463,9 +467,9 @@ func (db *DB) fuseMemoryWalk(ctx context.Context, hits []MemorySearchHit, plan R
 	}
 	out, reached := db.fuseMemoryWithWalk(ctx, hits, bucketID, topK, walk)
 	if walk.seeds == 0 {
-		return out, walkReason(reason, walk, 0), nil, nil
+		return out, db.walkReason(reason, walk, 0), nil, nil
 	}
-	return out, walkReason(reason, walk, reached), db.walkEntityNames(ctx, walk.entities), nil
+	return out, db.walkReason(reason, walk, reached), db.walkEntityNames(ctx, walk.entities), nil
 }
 
 // fuseMemoryWithWalk fuses a memory search's vector ranking with the
@@ -608,14 +612,19 @@ func appendVia(via []string, how string) []string {
 	return append(append([]string(nil), via...), how)
 }
 
-// recallWalks reports whether a recall walks the graph from its hits: the
-// searches are auto under an embedder and the graph is not turned off.
+// recallWalks reports whether a recall walks the graph from its first-stage
+// hits: auto was asked for and the graph is not turned off. Runs both with an
+// embedder (vector hits -> graph walk) and without one (lexical hits -> graph
+// walk), so cross-store multi-hop discovery works in no-embedder mode too.
 func (db *DB) recallWalks(req KnowledgeMemoryRecallRequest) bool {
+	if req.DisableGraph {
+		return false
+	}
 	mode := strings.ToLower(strings.TrimSpace(req.RetrievalMode))
 	if req.Plan != nil && mode == "" {
 		mode = strings.ToLower(strings.TrimSpace(req.Plan.RetrievalMode))
 	}
-	return db.walksFromHits(RetrievalDecision{RequestedMode: mode}, req.DisableGraph)
+	return mode == "" || mode == RetrievalModeAuto
 }
 
 // recallWalk is a recall's one walk over both stores (#272). The graph does
@@ -722,10 +731,10 @@ func (b *KnowledgeMemory) recallWalk(ctx context.Context, req KnowledgeMemoryRec
 			hits, reached := db.fuseMemoryWithWalk(ctx, memResp.Results, bucket, topK, walk)
 			memResp.Results = hits
 			memResp.Decision.UseGraph = walk.seeds > 0
-			memResp.Decision.Reason = walkReason(memResp.Decision.Reason, walk, reached)
+			memResp.Decision.Reason = db.walkReason(memResp.Decision.Reason, walk, reached)
 		}
 	}
-	if knResp != nil {
+	if knResp != nil && knResp.Decision.EffectiveMode != RetrievalModePPR {
 		collection := applyRetrievalPlanCollection(req.Collection, knResp.Plan.Filters)
 		if knowledgeReadPermitted(ctx, collection) {
 			opts := GraphRAGQueryOptions{

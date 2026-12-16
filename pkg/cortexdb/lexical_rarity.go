@@ -601,7 +601,16 @@ func (db *DB) scanCorpusStats(ctx context.Context, column, from, where string, w
 // given. The CJK bigrams of a question are not among them: the bigram path
 // counts those over its candidates (see searchMemoryCJK).
 func (db *DB) memoryBucketStatsFor(ctx context.Context, bucketID string, patterns []string) (memoryBucketStats, error) {
-	return db.scanCorpusStats(ctx, "content", "messages", "session_id = ?", []any{bucketID}, patterns)
+	return db.cachedMemoryStatsFor(ctx, bucketID, patterns, func(missing []string) (memoryBucketStats, error) {
+		if len(missing) > 0 {
+			stats, indexed, err := db.memoryStatsByTrigrams(ctx, bucketID, missing)
+			if err != nil || indexed {
+				return stats, err
+			}
+		}
+		defer observability.Time(ctx, "memory-df-scan")()
+		return db.scanCorpusStats(ctx, "content", "messages", "session_id = ?", []any{bucketID}, missing)
+	})
 }
 
 // chunkRarityScorer weighs q against the knowledge chunks of a collection, or

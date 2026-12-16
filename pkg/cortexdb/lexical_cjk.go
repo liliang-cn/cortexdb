@@ -2,6 +2,7 @@ package cortexdb
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -343,16 +344,31 @@ func (db *DB) searchMemoryCJK(ctx context.Context, bucketID, query string, stats
 		return nil, nil
 	}
 
-	like, likeArgs := cjkLikeClause("m.content", q.terms)
-	args := append([]any{bucketID}, likeArgs...)
-	args = append(args, cjkMaxCandidates)
-	rows, err := db.query(ctx, `
-		SELECT m.id, m.session_id, s.user_id, m.role, m.content, m.metadata, m.created_at
-		FROM messages m
-		JOIN sessions s ON s.id = m.session_id
-		WHERE m.session_id = ? AND `+like+`
-		ORDER BY m.id
-		LIMIT ?`, args...)
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if db.cjkBigramIndexReady(ctx, cjkSpecMessages) {
+		matchQ := cjkFTSMatchQuery(q.terms)
+		rows, err = db.query(ctx, `
+			SELECT m.id, m.session_id, s.user_id, m.role, m.content, m.metadata, m.created_at
+			FROM messages m
+			JOIN sessions s ON s.id = m.session_id
+			WHERE m.session_id = ? AND m.rowid IN (SELECT rowid FROM `+cjkSpecMessages.fts+` WHERE bigrams MATCH ?)
+			ORDER BY m.id
+			LIMIT ?`, bucketID, matchQ, cjkMaxCandidates)
+	} else {
+		like, likeArgs := cjkLikeClause("m.content", q.terms)
+		args := append([]any{bucketID}, likeArgs...)
+		args = append(args, cjkMaxCandidates)
+		rows, err = db.query(ctx, `
+			SELECT m.id, m.session_id, s.user_id, m.role, m.content, m.metadata, m.created_at
+			FROM messages m
+			JOIN sessions s ON s.id = m.session_id
+			WHERE m.session_id = ? AND `+like+`
+			ORDER BY m.id
+			LIMIT ?`, args...)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("search memory cjk: %w", err)
 	}
@@ -432,16 +448,33 @@ func (db *DB) searchTextCJK(ctx context.Context, query string, opts TextSearchOp
 
 	// Two passes: ids and text to score, then full rows for the winners only.
 	// The vector column is the bulk of a row and most candidates are discarded.
-	like, likeArgs := cjkLikeClause("e.content", q.terms)
-	args := append(append([]any{}, likeArgs...), collectionArgs...)
-	args = append(args, cjkMaxCandidates)
-	rows, err := db.query(ctx, `
-		SELECT e.id, e.content
-		FROM embeddings e
-		LEFT JOIN collections c ON e.collection_id = c.id
-		WHERE `+like+collectionClause+`
-		ORDER BY e.id
-		LIMIT ?`, args...)
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if db.cjkBigramIndexReady(ctx, cjkSpecChunks) {
+		matchQ := cjkFTSMatchQuery(q.terms)
+		args := append([]any{matchQ}, collectionArgs...)
+		args = append(args, cjkMaxCandidates)
+		rows, err = db.query(ctx, `
+			SELECT e.id, e.content
+			FROM embeddings e
+			LEFT JOIN collections c ON e.collection_id = c.id
+			WHERE e.rowid IN (SELECT rowid FROM `+cjkSpecChunks.fts+` WHERE bigrams MATCH ?)`+collectionClause+`
+			ORDER BY e.id
+			LIMIT ?`, args...)
+	} else {
+		like, likeArgs := cjkLikeClause("e.content", q.terms)
+		args := append(append([]any{}, likeArgs...), collectionArgs...)
+		args = append(args, cjkMaxCandidates)
+		rows, err = db.query(ctx, `
+			SELECT e.id, e.content
+			FROM embeddings e
+			LEFT JOIN collections c ON e.collection_id = c.id
+			WHERE `+like+collectionClause+`
+			ORDER BY e.id
+			LIMIT ?`, args...)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("search chunks cjk: %w", err)
 	}
