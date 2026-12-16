@@ -334,8 +334,10 @@ func (t *GraphRAGToolbox) ExpandGraph(ctx context.Context, req ToolExpandGraphRe
 	}
 	nodeSet := make(map[string]struct{}, len(seeds))
 	var scores map[string]float64
+	var support map[string]int
 	if len(req.RelationPolicies) > 0 {
 		scores = map[string]float64{}
+		support = map[string]int{}
 	}
 	// Under a caller scope the walk takes only the nodes and edges the
 	// caller is served (walkAdmit): what it reaches, and the score of the
@@ -347,6 +349,14 @@ func (t *GraphRAGToolbox) ExpandGraph(ctx context.Context, req ToolExpandGraphRe
 	}
 	if boundary != nil {
 		admit = boundary.wrap(t.db, admit)
+	}
+	// The support counts the edges the caller is served (servedEdges), on
+	// paths served from the seed: an edge only an expired document states,
+	// which the walk takes when no scope filters it, is not counted, nor
+	// anything behind it, so it cannot decide which of two nodes a limit
+	// keeps on equal scores. The scores do not depend on it.
+	count := func(ctx context.Context, _ string, edges []*graph.GraphEdge) ([]*graph.GraphEdge, error) {
+		return t.db.servedEdges(ctx, edges), nil
 	}
 	for _, nodeID := range seeds {
 		if nodeID == "" {
@@ -364,6 +374,7 @@ func (t *GraphRAGToolbox) ExpandGraph(ctx context.Context, req ToolExpandGraphRe
 			Limit:     req.Limit,
 			Relations: req.RelationPolicies,
 			Admit:     admit,
+			Count:     count,
 		}
 		if scores != nil {
 			scored, err := t.db.graph.ScoredNeighbors(ctx, nodeID, opts)
@@ -372,8 +383,11 @@ func (t *GraphRAGToolbox) ExpandGraph(ctx context.Context, req ToolExpandGraphRe
 			}
 			for _, n := range scored {
 				nodeSet[n.NodeID] = struct{}{}
-				if n.Score > scores[n.NodeID] {
-					scores[n.NodeID] = n.Score
+				switch {
+				case n.Score > scores[n.NodeID]:
+					scores[n.NodeID], support[n.NodeID] = n.Score, n.Support
+				case n.Score == scores[n.NodeID] && n.Support > support[n.NodeID]:
+					support[n.NodeID] = n.Support
 				}
 			}
 			continue
@@ -395,7 +409,26 @@ func (t *GraphRAGToolbox) ExpandGraph(ctx context.Context, req ToolExpandGraphRe
 	nodes, edges := t.db.withoutExpiredDocuments(ctx, subgraph.Nodes, subgraph.Edges, scores)
 	nodes, edges = ofTypes(nodes, edges, scores, nodeTypes, seeds)
 	edges = boundary.filterSubgraphEdges(edges)
-	return &ToolExpandGraphResponse{Nodes: toolNodes(nodes, req.IncludeVectors), Edges: edges, Scores: scores}, nil
+	for _, seed := range seeds {
+		delete(support, seed)
+	}
+	return &ToolExpandGraphResponse{Nodes: toolNodes(nodes, req.IncludeVectors), Edges: edges, Scores: scores, Support: supportOf(scores, support)}, nil
+}
+
+// supportOf keeps the support of the nodes scores still names, and only a
+// support of one edge or more: a node reached only over edges the response
+// does not serve has none.
+func supportOf(scores map[string]float64, support map[string]int) map[string]int {
+	if scores == nil {
+		return nil
+	}
+	kept := make(map[string]int, len(support))
+	for id, n := range support {
+		if _, scored := scores[id]; scored && n > 0 {
+			kept[id] = n
+		}
+	}
+	return kept
 }
 
 // withoutExpiredDocuments drops from a subgraph the document and chunk nodes

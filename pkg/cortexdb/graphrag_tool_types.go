@@ -251,6 +251,13 @@ type ToolExpandGraphResponse struct {
 	// Scores is each reached node's best score over the start nodes; only
 	// present when relation_policies was given.
 	Scores map[string]float64 `json:"scores,omitempty"`
+	// Support is, for each scored node but the seeds, the edges the caller
+	// is served that give it its score over a served path (see
+	// graph.ScoredNeighbor), from the seed that gave the best score; a node
+	// without such an edge has none. The response may still leave out the
+	// nodes on the way (node_types). Only set when relation_policies was
+	// given, and left out when no node has a support.
+	Support map[string]int `json:"support,omitempty"`
 }
 
 // ToolGetNodesRequest fetches graph nodes by ID.

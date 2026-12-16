@@ -161,6 +161,12 @@ func TestAScoredExpansionDoesNotScoreAnExpiredChunk(t *testing.T) {
 	if _, scored := resp.Scores[liveChunk]; !scored {
 		t.Errorf("the live chunk is not scored, so the check proves nothing: %v", resp.Scores)
 	}
+	if _, supported := resp.Support[oldChunk]; supported {
+		t.Errorf("the expired chunk has a support: %v", resp.Support)
+	}
+	if _, supported := resp.Support["entity:arvid_lund"]; !supported {
+		t.Errorf("the entity the live chunk names has no support, so the check proves nothing: %v", resp.Support)
+	}
 }
 
 // The engine never stores an empty expiry, but a row written by hand can
@@ -337,5 +343,32 @@ func TestAnEdgeKnownOnlyFromAnExpiredDocumentIsLeftOut(t *testing.T) {
 		if !strings.Contains(body, liveChunk) {
 			t.Errorf("%s did not return the live chunk either, so its check proves nothing: %.300s", name, body)
 		}
+	}
+}
+
+// A walk from the live chunk reaches the expired one through the entity both
+// name; the expiry gate takes it out of the scores, and of the support.
+func TestAScoredExpansionDoesNotSupportAnExpiredChunk(t *testing.T) {
+	db, tools, ctx := openIngestBrain(t, "supported")
+	oldChunk, liveChunk := graphChunkNodeID("old", 0), graphChunkNodeID("live", 0)
+	mention := func(chunk string) []ToolEntityInput {
+		return []ToolEntityInput{{Name: "Arvid Lund", ChunkIDs: []string{chunk}}}
+	}
+	if _, err := db.SaveKnowledge(ctx, KnowledgeSaveRequest{KnowledgeID: "old", Content: "Arvid Lund grew up by the harbour.", Entities: mention(oldChunk), ExpiresAt: strPtr(pastInstant())}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SaveKnowledge(ctx, KnowledgeSaveRequest{KnowledgeID: "live", Content: "Arvid Lund teaches in Uppsala.", Entities: mention(liveChunk)}); err != nil {
+		t.Fatal(err)
+	}
+	out, err := tools.Call(ctx, "expand_graph", json.RawMessage(`{"node_ids":["`+liveChunk+`"],"max_hops":2,"relation_policies":{"mentions":{"weight":1}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp := out.(*ToolExpandGraphResponse)
+	if _, supported := resp.Support[oldChunk]; supported {
+		t.Errorf("the expired chunk has a support: %v", resp.Support)
+	}
+	if _, supported := resp.Support["entity:arvid_lund"]; !supported {
+		t.Errorf("the entity both chunks name has no support, so the walk did not reach the expired chunk: %v", resp.Support)
 	}
 }
