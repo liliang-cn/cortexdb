@@ -543,23 +543,31 @@ type ScoredNeighbor struct {
 	RelationWeight float64 `json:"relation_weight"`
 	// EdgeWeight is the product of the stored edge weights along that path.
 	EdgeWeight float64 `json:"edge_weight"`
+	// Support counts the edges that give the node its score at Distance:
+	// the last edges of its best paths, among those the walk may take
+	// and, with TraversalOptions.Count, those Count keeps on a path Count
+	// keeps from the start. An edge of a type weighted lower, or on a
+	// weaker path, reaches the node and is not counted.
+	Support int `json:"support"`
 }
 
 // WeightedNeighbors walks out from startID under per-type policies and
 // returns every reachable node (start excluded) with its best score, best
-// first, ties broken by distance then id.
+// first, ties broken by distance, nearest first, then by support (the edges
+// that give the node its score at that distance, most first), then by id.
 //
 // The search keeps the best score per (node, depth) rather than per node:
 // a node reached cheaply at depth 2 and expensively at depth 1 can only be
 // continued from depth 1 through a type capped at depth 2, so both states
 // matter.
 func (g *GraphStore) WeightedNeighbors(ctx context.Context, startID string, maxDepth int, direction string, edgeTypes []string, relations RelationPolicies) ([]ScoredNeighbor, error) {
-	return g.weightedNeighbors(ctx, startID, maxDepth, direction, edgeTypes, relations, nil)
+	return g.weightedNeighbors(ctx, startID, maxDepth, direction, edgeTypes, relations, nil, nil)
 }
 
 // weightedNeighbors is WeightedNeighbors over the part of the graph admit
-// lets the walk take, every stored edge with a nil admit.
-func (g *GraphStore) weightedNeighbors(ctx context.Context, startID string, maxDepth int, direction string, edgeTypes []string, relations RelationPolicies, admit StepFilter) ([]ScoredNeighbor, error) {
+// lets the walk take, every stored edge with a nil admit. The support counts
+// the edges count keeps of those, every one with a nil count.
+func (g *GraphStore) weightedNeighbors(ctx context.Context, startID string, maxDepth int, direction string, edgeTypes []string, relations RelationPolicies, admit, count StepFilter) ([]ScoredNeighbor, error) {
 	if maxDepth <= 0 {
 		maxDepth = 1
 	}
@@ -575,6 +583,23 @@ func (g *GraphStore) weightedNeighbors(ctx context.Context, startID string, maxD
 		edgeWeight float64
 	}
 	best := map[state]value{{startID, 0}: {1, 1}}
+	// support is, per state, the best weight a counted edge brought there
+	// and how many counted edges brought it.
+	type tally struct {
+		weight float64
+		edges  int
+	}
+	support := map[state]tally{}
+	// counts is what count keeps of each node's edges, asked once per node.
+	counts := map[string]map[string]bool{}
+	// whole reports whether the best path to st is counted from the start:
+	// an edge counts only when the path it continues does.
+	whole := func(st state) bool {
+		if count == nil || st.depth == 0 {
+			return true
+		}
+		return supportAt(support[st].weight, support[st].edges, best[st].typeWeight) > 0
+	}
 	frontier := []state{{startID, 0}}
 	adj := newAdjacencyCache(g, direction)
 	adj.admit = admit
@@ -586,6 +611,14 @@ func (g *GraphStore) weightedNeighbors(ctx context.Context, startID string, maxD
 			if err != nil {
 				return nil, err
 			}
+			counted, known := counts[st.node]
+			if !known {
+				if counted, err = countedEdges(ctx, count, st.node, edges); err != nil {
+					return nil, err
+				}
+				counts[st.node] = counted
+			}
+			continues := whole(st)
 			for _, edge := range edges {
 				if len(edgeTypes) > 0 && !contains(edgeTypes, edge.EdgeType) {
 					continue
@@ -603,6 +636,14 @@ func (g *GraphStore) weightedNeighbors(ctx context.Context, startID string, maxD
 				}
 				ns := state{next, depth + 1}
 				cand := value{typeWeight: cur.typeWeight * w, edgeWeight: cur.edgeWeight * edge.Weight}
+				if continues && (counted == nil || counted[edge.ID]) {
+					switch t := support[ns]; {
+					case sameWeight(cand.typeWeight, t.weight):
+						support[ns] = tally{t.weight, t.edges + 1}
+					case cand.typeWeight > t.weight:
+						support[ns] = tally{cand.typeWeight, 1}
+					}
+				}
 				if prev, seen := best[ns]; !seen || cand.typeWeight > prev.typeWeight {
 					best[ns] = cand
 					nextFrontier[ns] = true
@@ -624,7 +665,7 @@ func (g *GraphStore) weightedNeighbors(ctx context.Context, startID string, maxD
 		score := roundScore(v.typeWeight / float64(st.depth+1))
 		prev, ok := byNode[st.node]
 		if !ok || score > prev.Score || (score == prev.Score && st.depth < prev.Distance) {
-			byNode[st.node] = ScoredNeighbor{NodeID: st.node, Distance: st.depth, Score: score, RelationWeight: v.typeWeight, EdgeWeight: v.edgeWeight}
+			byNode[st.node] = ScoredNeighbor{NodeID: st.node, Distance: st.depth, Score: score, RelationWeight: v.typeWeight, EdgeWeight: v.edgeWeight, Support: supportAt(support[st].weight, support[st].edges, v.typeWeight)}
 		}
 	}
 	out := make([]ScoredNeighbor, 0, len(byNode))
@@ -638,9 +679,44 @@ func (g *GraphStore) weightedNeighbors(ctx context.Context, startID string, maxD
 		if out[i].Distance != out[j].Distance {
 			return out[i].Distance < out[j].Distance
 		}
+		if out[i].Support != out[j].Support {
+			return out[i].Support > out[j].Support
+		}
 		return out[i].NodeID < out[j].NodeID
 	})
 	return out, nil
+}
+
+// countedEdges is the ids of the edges count keeps, nil without count. A
+// filter may return copies of the edges it keeps, so they are known by id.
+func countedEdges(ctx context.Context, count StepFilter, from string, edges []*GraphEdge) (map[string]bool, error) {
+	if count == nil {
+		return nil, nil
+	}
+	kept, err := count(ctx, from, edges)
+	if err != nil {
+		return nil, err
+	}
+	set := make(map[string]bool, len(kept))
+	for _, edge := range kept {
+		set[edge.ID] = true
+	}
+	return set, nil
+}
+
+// supportAt is the number of counted edges that brought the best weight to
+// a state, none when the best came over an edge that does not count.
+func supportAt(countedWeight float64, edges int, best float64) int {
+	if !sameWeight(countedWeight, best) {
+		return 0
+	}
+	return edges
+}
+
+// sameWeight reports whether two path weights are equal but for rounding:
+// the same factors multiplied in another order may differ in the last bit.
+func sameWeight(a, b float64) bool {
+	return math.Abs(a-b) <= 1e-12*math.Max(math.Abs(a), math.Abs(b))
 }
 
 // adjacencyCache loads each node's edges once per search. A path search
