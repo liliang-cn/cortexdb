@@ -22,6 +22,10 @@ type TraversalOptions struct {
 	// Admit, when set, is the part of the graph the walk may take
 	// (StepFilter). Unset, the walk takes every stored edge.
 	Admit StepFilter `json:"-"`
+	// Count, when set, is the part of the admitted edges the support of a
+	// scored neighbor counts (ScoredNeighbor.Support). The walk and the
+	// scores do not depend on it. Unset, every admitted edge counts.
+	Count StepFilter `json:"-"`
 }
 
 // StepFilter is the part of the graph a walk may take: given the node the
@@ -151,7 +155,7 @@ func (g *GraphStore) ScoredNeighbors(ctx context.Context, nodeID string, opts Tr
 	if opts.MaxDepth <= 0 {
 		opts.MaxDepth = 1
 	}
-	scored, err := g.weightedNeighbors(ctx, nodeID, opts.MaxDepth, opts.Direction, opts.EdgeTypes, opts.Relations, opts.Admit)
+	scored, err := g.weightedNeighbors(ctx, nodeID, opts.MaxDepth, opts.Direction, opts.EdgeTypes, opts.Relations, opts.Admit, opts.Count)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get edges: %w", err)
 	}

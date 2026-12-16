@@ -347,7 +347,7 @@ func (t *GraphRAGToolbox) Definitions() []ToolDefinition {
 		},
 		{
 			Name:        "expand_graph",
-			Description: "Expand a graph neighborhood and return a subgraph. Pass relation_policies to weight and depth-cap relation types individually; the response then carries a score per reached node and limit keeps the best-scored rather than the first found.",
+			Description: "Expand a graph neighborhood and return a subgraph. Pass relation_policies to weight and depth-cap relation types individually; the response then carries a score per reached node, and a support: how many edges the caller is served give the node that score on the walk (node_types may then leave the nodes on the way out of the subgraph). Nodes that tie on score rank by distance, then by support, and limit keeps the best rather than the first found.",
 			InputSchema: toolObjectSchema(
 				[]string{"node_ids"},
 				map[string]any{

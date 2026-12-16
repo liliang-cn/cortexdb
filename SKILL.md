@@ -782,7 +782,10 @@ type to `{Weight, MaxDepth}` — weight multiplies a path's score (0 = 1.0,
 negative = never follow), max depth is the farthest hop from the start at which
 the type is still followed — with `"*"` for every unlisted type. It is accepted
 by `SearchPaths`, `expand_graph` (`relation_policies`; the response then carries
-a score per node and `limit` keeps the best), `Neighbors`/`ScoredNeighbors`
+a score per node and a support, the edges the caller is served that give the
+node that score on the walk, even when `node_types` leaves the nodes on the way
+out of the subgraph; ties on score rank by distance, then by support, and
+`limit` keeps the best), `Neighbors`/`ScoredNeighbors`
 (`TraversalOptions.Relations`) and `HybridSearch` (`GraphFilter.Relations`,
 where `GraphScore` becomes the relation-weight product over `distance+1`).
 Unset, every one of them behaves exactly as before.
