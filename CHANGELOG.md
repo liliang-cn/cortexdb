@@ -2,6 +2,20 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.184.0] - 2026-12-16
+
+### Performance
+
+- **No-embedder lexical + graph retrieval speed & recall enhancements** (#304):
+  - **CJK 2-gram FTS5 inverted indexes**: added contentless `messages_cjk_bi_fts` and `chunks_cjk_bi_fts` indexes maintained incrementally via triggers (`ON CONFLICT(rid) DO NOTHING`), replacing full-table `LIKE` scans in CJK lexical retrieval (14.85 ms → 0.114 ms on 5,000 CJK memories, ~130x faster, ~170x lower memory; graceful `LIKE` fallback on PostgreSQL and read-only SQLite).
+  - **File-versioned memory DF cache & trigram DF lookup**: cached per-bucket memory corpus stats keyed by a trigger-maintained `messages_content_version` counter plus `MAX(rowid)` staleness guard, and computed CJK trigram document frequencies via `messages_fts_cjk` instead of full `messages` scans (3.70 ms → 0.012 ms on 5,000 memories, ~314x faster).
+
+### Added
+
+- **Cross-store lexical hit-seeded graph walks without an embedder** (#304): enabled `recallWalk` in `auto` mode when no embedder is configured so `knowledge_memory_recall` automatically bridges lexical hits across memory and knowledge graphs (skipping double walks when knowledge already used PPR).
+- **Graph-driven lexical alias expansion** (#304): expands lexical queries with stored `entity:*` `properties.aliases` and equivalence edges (`renamed_to`, `same_as`, `alias_of`, `aka`, `also_known_as`) from a cached graph index (capped at 8 expansions, skipped for confined callers, zero hardcoded word lists).
+- **Multi-field title & entity rescue and corpus-IDF weighted scoring** (#304): added `documents_title_fts` to rescue title-matched lead chunks in lexical knowledge search, credited document titles in the keyword relevance floor, and boosted lexical knowledge/memory rankings using corpus-IDF-weighted title, metadata (`title`/`tags`), and linked entity coverage (`pkg/eval` Swiss plain MRR 0.940, unaccented MRR 0.935, English 0.983, Chinese 1.000).
+
 ## [2.183.2] - 2026-12-15
 
 ### Fixed
