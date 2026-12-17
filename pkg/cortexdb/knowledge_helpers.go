@@ -2,12 +2,130 @@ package cortexdb
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
+	"sync"
 
 	"github.com/liliang-cn/cortexdb/v2/pkg/core"
 )
+
+// documentSummary carries the lightweight metadata fields of a document needed
+// during retrieval, filtering, boosting, and hit aggregation — omitting the
+// potentially large content and acl columns.
+type documentSummary struct {
+	ID        string
+	Title     string
+	SourceURL string
+	Author    string
+	Metadata  map[string]any
+}
+
+type docSummaryMemoKey struct{}
+
+// docSummaryMemo caches document summaries for the lifetime of a single
+// SearchKnowledge or KnowledgeMemory.Recall request so title boosting, project
+// scoping, relevance floors, and hit aggregation share one batch lookup.
+type docSummaryMemo struct {
+	mu    sync.RWMutex
+	items map[string]*documentSummary // nil value records confirmed absence
+}
+
+func withDocSummaryMemo(ctx context.Context) context.Context {
+	if docSummaryMemoOf(ctx) != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, docSummaryMemoKey{}, &docSummaryMemo{
+		items: make(map[string]*documentSummary),
+	})
+}
+
+func docSummaryMemoOf(ctx context.Context) *docSummaryMemo {
+	if ctx == nil {
+		return nil
+	}
+	m, _ := ctx.Value(docSummaryMemoKey{}).(*docSummaryMemo)
+	return m
+}
+
+// documentSummariesBatch fetches lightweight document summaries in chunked
+// queries (omitting content and acl) and shares results through any per-request
+// memo attached to ctx.
+func (db *DB) documentSummariesBatch(ctx context.Context, docIDs []string) (map[string]*documentSummary, error) {
+	unique := orderedUniqueNonEmptyStrings(docIDs)
+	out := make(map[string]*documentSummary, len(unique))
+	if len(unique) == 0 {
+		return out, nil
+	}
+
+	memo := docSummaryMemoOf(ctx)
+	var missing []string
+	if memo != nil {
+		memo.mu.RLock()
+		for _, id := range unique {
+			if summary, ok := memo.items[id]; ok {
+				if summary != nil {
+					out[id] = summary
+				}
+			} else {
+				missing = append(missing, id)
+			}
+		}
+		memo.mu.RUnlock()
+	} else {
+		missing = unique
+	}
+
+	if len(missing) == 0 {
+		return out, nil
+	}
+
+	fetched := make(map[string]*documentSummary, len(missing))
+	for _, batch := range stringChunks(missing, 1) {
+		placeholders, args := sqlPlaceholders(batch)
+		rows, err := db.query(ctx, `
+			SELECT id, COALESCE(title, ''), COALESCE(source_url, ''), COALESCE(author, ''), metadata
+			FROM documents
+			WHERE id IN (`+placeholders+`)`, args...)
+		if err != nil {
+			return nil, fmt.Errorf("load document summaries: %w", err)
+		}
+		for rows.Next() {
+			var s documentSummary
+			var metadataJSON []byte
+			if err := rows.Scan(&s.ID, &s.Title, &s.SourceURL, &s.Author, &metadataJSON); err != nil {
+				_ = rows.Close()
+				return nil, fmt.Errorf("scan document summary: %w", err)
+			}
+			if len(metadataJSON) > 0 {
+				_ = json.Unmarshal(metadataJSON, &s.Metadata)
+			}
+			fetched[s.ID] = &s
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+	}
+
+	if memo != nil {
+		memo.mu.Lock()
+		for _, id := range missing {
+			memo.items[id] = fetched[id] // nil when absent
+		}
+		memo.mu.Unlock()
+	}
+	for id, s := range fetched {
+		if s != nil {
+			out[id] = s
+		}
+	}
+	return out, nil
+}
 
 func (db *DB) cleanupKnowledgeArtifacts(ctx context.Context, knowledgeID string) error {
 	return db.cleanupKnowledgeArtifactsIf(ctx, knowledgeID, "")
@@ -184,7 +302,17 @@ func (db *DB) aggregateKnowledgeHits(ctx context.Context, chunks []GraphRAGChunk
 		chunkSet  map[string]struct{}
 	}
 
-	docCache := make(map[string]*core.Document)
+	docIDs := make([]string, 0, len(chunks))
+	for _, chunk := range chunks {
+		if chunk.DocumentID != "" {
+			docIDs = append(docIDs, chunk.DocumentID)
+		}
+	}
+	docCache, err := db.documentSummariesBatch(ctx, docIDs)
+	if err != nil {
+		return nil, err
+	}
+
 	grouped := make(map[string]*aggregate)
 	order := make([]string, 0)
 
@@ -204,8 +332,20 @@ func (db *DB) aggregateKnowledgeHits(ctx context.Context, chunks []GraphRAGChunk
 				entitySet: make(map[string]struct{}),
 				chunkSet:  make(map[string]struct{}),
 			}
+			if chunk.DocumentID != "" {
+				doc := docCache[chunk.DocumentID]
+				if doc == nil {
+					return nil, fmt.Errorf("get document %q: %w", chunk.DocumentID, core.ErrNotFound)
+				}
+				agg.hit.Title = doc.Title
+				agg.hit.SourceURL = doc.SourceURL
+				agg.hit.Author = doc.Author
+				agg.hit.Metadata = anyMapToStringMap(doc.Metadata)
+			}
 			grouped[docID] = agg
 			order = append(order, docID)
+		} else if chunk.DocumentID != "" && docCache[chunk.DocumentID] == nil {
+			return nil, fmt.Errorf("get document %q: %w", chunk.DocumentID, core.ErrNotFound)
 		}
 		if chunk.Score > agg.hit.Score {
 			agg.hit.Score = chunk.Score
@@ -223,22 +363,6 @@ func (db *DB) aggregateKnowledgeHits(ctx context.Context, chunks []GraphRAGChunk
 		for _, entity := range chunk.Entities {
 			agg.entitySet[entity] = struct{}{}
 		}
-
-		if chunk.DocumentID == "" {
-			continue
-		}
-		if _, ok := docCache[chunk.DocumentID]; !ok {
-			doc, err := db.store.GetDocument(ctx, chunk.DocumentID)
-			if err != nil {
-				return nil, err
-			}
-			docCache[chunk.DocumentID] = doc
-		}
-		doc := docCache[chunk.DocumentID]
-		agg.hit.Title = doc.Title
-		agg.hit.SourceURL = doc.SourceURL
-		agg.hit.Author = doc.Author
-		agg.hit.Metadata = anyMapToStringMap(doc.Metadata)
 	}
 
 	results := make([]KnowledgeSearchHit, 0, len(grouped))

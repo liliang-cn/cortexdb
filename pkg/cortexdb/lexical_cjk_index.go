@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/liliang-cn/cortexdb/v2/pkg/sqldialect"
 )
@@ -56,36 +57,47 @@ var (
 	}
 )
 
-type cjkBigramRuntime struct {
-	mu            sync.Mutex
-	msgReady      bool
-	chunksReady   bool
-	docTitleReady bool
+// ftsPendingGate decouples lock-free steady-state probes from init/drain locking
+// so concurrent readers never serialize once the index is initialized and clean.
+type ftsPendingGate struct {
+	ready atomic.Bool
+	mu    sync.Mutex
 }
 
-func (db *DB) cjkBigramIndexReady(ctx context.Context, spec cjkBigramSpec) bool {
-	if d := db.Dialect(); d != nil && d.Kind() == sqldialect.Postgres {
+type cjkBigramRuntime struct {
+	messages ftsPendingGate
+	chunks   ftsPendingGate
+	docTitle ftsPendingGate
+}
+
+func (db *DB) ensureFTSPendingReady(ctx context.Context, gate *ftsPendingGate, pendingTable string, initFn func(context.Context) error, drainFn func(context.Context) (int, error), batchSize int) bool {
+	if !gate.ready.Load() {
+		gate.mu.Lock()
+		if !gate.ready.Load() {
+			if err := initFn(ctx); err != nil {
+				gate.mu.Unlock()
+				return false
+			}
+			gate.ready.Store(true)
+		}
+		gate.mu.Unlock()
+	}
+
+	// Lock-free fast read-only probe: avoid taking the drain mutex or opening
+	// a write transaction on steady-state reads.
+	var probe int64
+	err := db.queryRow(ctx, `SELECT rid FROM `+pendingTable+` LIMIT 1`).Scan(&probe)
+	if err == sql.ErrNoRows {
+		return true
+	}
+	if err != nil {
 		return false
 	}
-	rt := &db.cjkBigrams
-	rt.mu.Lock()
-	defer rt.mu.Unlock()
 
-	isReady := (spec.name == "messages" && rt.msgReady) || (spec.name == "chunks" && rt.chunksReady)
-	if !isReady {
-		if err := db.initCJKBigramIndex(ctx, spec); err != nil {
-			return false
-		}
-		if spec.name == "messages" {
-			rt.msgReady = true
-		} else {
-			rt.chunksReady = true
-		}
-	}
-
-	// Fast read-only probe: avoid opening a write transaction on steady-state reads.
-	var probe int64
-	err := db.queryRow(ctx, `SELECT rid FROM `+spec.pending+` LIMIT 1`).Scan(&probe)
+	gate.mu.Lock()
+	defer gate.mu.Unlock()
+	// Re-probe under lock in case another goroutine finished draining.
+	err = db.queryRow(ctx, `SELECT rid FROM `+pendingTable+` LIMIT 1`).Scan(&probe)
 	if err == sql.ErrNoRows {
 		return true
 	}
@@ -94,14 +106,52 @@ func (db *DB) cjkBigramIndexReady(ctx context.Context, spec cjkBigramSpec) bool 
 	}
 
 	for {
-		n, err := db.drainCJKBigramPending(ctx, spec)
+		n, err := drainFn(ctx)
 		if err != nil {
 			return false
 		}
-		if n < cjkBigramBatch {
+		if n < batchSize {
 			return true
 		}
 	}
+}
+
+func (db *DB) cjkBigramIndexReady(ctx context.Context, spec cjkBigramSpec) bool {
+	if d := db.Dialect(); d != nil && d.Kind() == sqldialect.Postgres {
+		return false
+	}
+	gate := &db.cjkBigrams.chunks
+	if spec.name == "messages" {
+		gate = &db.cjkBigrams.messages
+	}
+	return db.ensureFTSPendingReady(
+		ctx,
+		gate,
+		spec.pending,
+		func(ctx context.Context) error { return db.initCJKBigramIndex(ctx, spec) },
+		func(ctx context.Context) (int, error) { return db.drainCJKBigramPending(ctx, spec) },
+		cjkBigramBatch,
+	)
+}
+
+func deletePendingRIDsTx(ctx context.Context, tx *sql.Tx, pendingTable string, rids []int64) error {
+	if len(rids) == 0 {
+		return nil
+	}
+	const chunkSize = 900
+	for start := 0; start < len(rids); start += chunkSize {
+		end := min(start+chunkSize, len(rids))
+		batch := rids[start:end]
+		placeholders := strings.TrimRight(strings.Repeat("?,", len(batch)), ",")
+		args := make([]any, len(batch))
+		for i, rid := range batch {
+			args[i] = rid
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM `+pendingTable+` WHERE rid IN (`+placeholders+`)`, args...); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (db *DB) initCJKBigramIndex(ctx context.Context, spec cjkBigramSpec) error {
@@ -173,20 +223,33 @@ func (db *DB) drainCJKBigramPending(ctx context.Context, spec cjkBigramSpec) (in
 			return err
 		}
 		count = len(batch)
-		for _, r := range batch {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM `+spec.fts+` WHERE rowid = ?`, r.rid); err != nil {
+		if count == 0 {
+			return nil
+		}
+		delStmt, err := tx.PrepareContext(ctx, `DELETE FROM `+spec.fts+` WHERE rowid = ?`)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = delStmt.Close() }()
+		insStmt, err := tx.PrepareContext(ctx, `INSERT INTO `+spec.fts+`(rowid, bigrams) VALUES (?, ?)`)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = insStmt.Close() }()
+
+		rids := make([]int64, len(batch))
+		for i, r := range batch {
+			rids[i] = r.rid
+			if _, err := delStmt.ExecContext(ctx, r.rid); err != nil {
 				return err
 			}
 			if bg := cjkContentBigrams(r.content); bg != "" {
-				if _, err := tx.ExecContext(ctx, `INSERT INTO `+spec.fts+`(rowid, bigrams) VALUES (?, ?)`, r.rid, bg); err != nil {
+				if _, err := insStmt.ExecContext(ctx, r.rid, bg); err != nil {
 					return err
 				}
 			}
-			if _, err := tx.ExecContext(ctx, `DELETE FROM `+spec.pending+` WHERE rid = ?`, r.rid); err != nil {
-				return err
-			}
 		}
-		return nil
+		return deletePendingRIDsTx(ctx, tx, spec.pending, rids)
 	})
 	return count, err
 }

@@ -429,18 +429,27 @@ func (db *DB) searchTextCJK(ctx context.Context, query string, opts TextSearchOp
 		collectionArgs = append(collectionArgs, opts.Collection)
 	}
 
-	if ids := chunkset.JSON(ctx); ids != "" {
+	idsFilter := chunkset.JSON(ctx)
+	if idsFilter != "" {
 		collectionClause += " AND " + chunkset.Predicate(db.Dialect().Kind(), "e.id")
-		collectionArgs = append(collectionArgs, ids)
+		collectionArgs = append(collectionArgs, idsFilter)
 	}
 	var corpusSize int
 	var avgLen float64
-	if err := db.queryRow(ctx, `
-		SELECT COUNT(*), COALESCE(AVG(LENGTH(e.content)), 0)
-		FROM embeddings e
-		LEFT JOIN collections c ON e.collection_id = c.id
-		WHERE 1 = 1`+collectionClause, collectionArgs...).Scan(&corpusSize, &avgLen); err != nil {
-		return nil, fmt.Errorf("measure chunks: %w", err)
+	if idsFilter == "" {
+		var err error
+		corpusSize, avgLen, err = db.chunkCorpusLenStats(ctx, opts.Collection)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		if err := db.queryRow(ctx, `
+			SELECT COUNT(*), COALESCE(AVG(LENGTH(e.content)), 0)
+			FROM embeddings e
+			LEFT JOIN collections c ON e.collection_id = c.id
+			WHERE 1 = 1`+collectionClause, collectionArgs...).Scan(&corpusSize, &avgLen); err != nil {
+			return nil, fmt.Errorf("measure chunks: %w", err)
+		}
 	}
 	if corpusSize == 0 {
 		return nil, nil

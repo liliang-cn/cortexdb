@@ -16,10 +16,11 @@ func resolveRetrievalPlan(input retrievalPlanInput) retrievalPlanResolution {
 	// Folded in before the filters are merged, so everything downstream sees one spelling.
 	if strings.TrimSpace(existingPlan.Collection) != "" {
 		if existingPlan.Filters == nil {
-			existingPlan.Filters = &RetrievalFilters{}
-		}
-		if strings.TrimSpace(existingPlan.Filters.Collection) == "" {
-			existingPlan.Filters.Collection = strings.TrimSpace(existingPlan.Collection)
+			existingPlan.Filters = &RetrievalFilters{Collection: strings.TrimSpace(existingPlan.Collection)}
+		} else if strings.TrimSpace(existingPlan.Filters.Collection) == "" {
+			copied := *existingPlan.Filters
+			copied.Collection = strings.TrimSpace(existingPlan.Collection)
+			existingPlan.Filters = &copied
 		}
 	}
 

@@ -178,12 +178,16 @@ func (db *DB) SaveMemory(ctx context.Context, req MemorySaveRequest) (*MemorySav
 	if err := db.markMemoriesSupersededAt(ctx, req.MemoryID, req.Supersedes, supersededAt); err != nil {
 		return nil, err
 	}
-	graphSync, err := db.saveMemoryGraphWithStats(ctx, req)
+	graphSync, resolvedRelations, err := db.saveMemoryGraphWithStats(ctx, req)
 	if err != nil {
 		return nil, err
 	}
 	if len(req.Supersedes) > 0 {
-		closed, preserved, linksWritten, err := db.closeSupersededMemoryEdges(ctx, req, req.Supersedes, supersededAt)
+		supReq := req
+		if len(resolvedRelations) > 0 {
+			supReq.Relations = resolvedRelations
+		}
+		closed, preserved, linksWritten, err := db.closeSupersededMemoryEdges(ctx, supReq, req.Supersedes, supersededAt)
 		if err != nil {
 			return nil, err
 		}
@@ -308,26 +312,27 @@ func (db *DB) GetMemory(ctx context.Context, req MemoryGetRequest) (*MemoryGetRe
 		if err != nil {
 			return nil, err
 		}
+		rowsByID, err := db.loadMemoryRowsBatch(ctx, ids)
+		if err != nil {
+			return nil, err
+		}
 		resp := &MemoryGetResponse{}
 		for _, id := range ids {
-			row, err := db.loadMemoryRow(ctx, id)
-			if errors.Is(err, core.ErrNotFound) {
+			record, ok := rowsByID[id]
+			if !ok {
 				resp.Missing = append(resp.Missing, id)
 				continue
 			}
-			if err != nil {
+			if permitted, err := db.memoryReadPermitted(ctx, record.SessionID); err != nil {
 				return nil, err
-			}
-			if ok, err := db.memoryReadPermitted(ctx, row.record.SessionID); err != nil {
-				return nil, err
-			} else if !ok {
+			} else if !permitted {
 				resp.Missing = append(resp.Missing, id)
 				continue
 			}
-			if err := db.fillCurrentID(ctx, &row.record); err != nil {
+			if err := db.fillCurrentID(ctx, &record); err != nil {
 				return nil, err
 			}
-			resp.Memories = append(resp.Memories, row.record)
+			resp.Memories = append(resp.Memories, record)
 		}
 		if len(resp.Memories) > 0 {
 			resp.Memory = resp.Memories[0]
@@ -960,6 +965,62 @@ func (db *DB) loadMemoryRow(ctx context.Context, memoryID string) (*memoryRow, e
 	return &row, nil
 }
 
+// loadMemoryRowsBatch loads multiple memory records in batched SQL queries,
+// omitting m.vector so recall and graph paths avoid reading vector blobs.
+func (db *DB) loadMemoryRowsBatch(ctx context.Context, ids []string) (map[string]MemoryRecord, error) {
+	unique := orderedUniqueNonEmptyStrings(ids)
+	out := make(map[string]MemoryRecord, len(unique))
+	if len(unique) == 0 {
+		return out, nil
+	}
+	for _, batch := range stringChunks(unique, 1) {
+		placeholders, args := sqlPlaceholders(batch)
+		rows, err := db.query(ctx, `
+			SELECT m.id, m.session_id, s.user_id, m.role, m.content, m.metadata, m.created_at
+			FROM messages m
+			JOIN sessions s ON s.id = m.session_id
+			WHERE m.id IN (`+placeholders+`)
+		`, args...)
+		if err != nil {
+			return nil, fmt.Errorf("load memories batch: %w", err)
+		}
+		for rows.Next() {
+			var record MemoryRecord
+			var metadataJSON []byte
+			var createdAt time.Time
+			if err := rows.Scan(
+				&record.ID,
+				&record.SessionID,
+				&record.UserID,
+				&record.Role,
+				&record.Content,
+				&metadataJSON,
+				&createdAt,
+			); err != nil {
+				slog.Warn("cortexdb: skipping unreadable memory row in batch", observability.LogArgs(ctx, "err", err)...)
+				continue
+			}
+			record.CreatedAt = createdAt
+			if len(metadataJSON) > 0 {
+				if err := json.Unmarshal(metadataJSON, &record.Metadata); err != nil {
+					slog.Warn("cortexdb: skipping memory row with corrupt metadata in batch", observability.LogArgs(ctx, "memory_id", record.ID, "err", err)...)
+					continue
+				}
+			}
+			applyMemoryMetadata(&record)
+			out[record.ID] = record
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("iterate memories batch: %w", err)
+		}
+		if err := rows.Close(); err != nil {
+			return nil, fmt.Errorf("close memories batch: %w", err)
+		}
+	}
+	return out, nil
+}
+
 // memoryLexicalPool is how many rows each keyword query may contribute before
 // rescoring, as a multiple of topK and at least memoryLexicalPoolMin. Wider
 // than topK on purpose: the rows are re-ranked by how much of the question
@@ -1232,7 +1293,7 @@ func memoryExpired(record MemoryRecord) bool {
 // saveMemoryGraph writes the entities and relations a caller attached to a
 // memory's memory:<id> node.
 func (db *DB) saveMemoryGraph(ctx context.Context, req MemorySaveRequest) error {
-	_, err := db.saveMemoryGraphWithStats(ctx, req)
+	_, _, err := db.saveMemoryGraphWithStats(ctx, req)
 	return err
 }
 
@@ -1367,22 +1428,30 @@ func (db *DB) searchMemoryGraph(ctx context.Context, bucketID string, entityName
 	if len(candidates) > candidateCap {
 		candidates = candidates[:candidateCap]
 	}
+	candIDs := make([]string, len(candidates))
+	for i, c := range candidates {
+		candIDs[i] = c.memoryID
+	}
+	rowsByID, err := db.loadMemoryRowsBatch(ctx, candIDs)
+	if err != nil {
+		return nil, fmt.Errorf("search memory graph load rows: %w", err)
+	}
 	now := time.Now().UTC()
 	hits := make([]MemorySearchHit, 0, len(candidates))
 	for _, c := range candidates {
-		row, err := db.loadMemoryRow(ctx, c.memoryID)
-		if err != nil {
+		record, ok := rowsByID[c.memoryID]
+		if !ok {
 			// A node can outlive its memory — the memory was deleted and the graph
 			// still remembers it. Skip it rather than failing the whole recall.
 			continue
 		}
-		if row.record.SessionID != bucketID || !db.memoryKept(ctx, row.record) {
+		if record.SessionID != bucketID || !db.memoryKept(ctx, record) {
 			continue
 		}
 		// Normalised so a memory mentioning every named entity scores 1.
 		hits = append(hits, MemorySearchHit{
-			Memory: row.record,
-			Score:  applyMemoryRecallBoosts(float64(c.mentions)/float64(len(nodeIDs)), row.record, now),
+			Memory: record,
+			Score:  applyMemoryRecallBoosts(float64(c.mentions)/float64(len(nodeIDs)), record, now),
 		})
 	}
 	sort.SliceStable(hits, func(i, j int) bool { return hits[i].Score > hits[j].Score })
@@ -1775,6 +1844,11 @@ func (db *DB) recordMemoryRecallsTimes(ctx context.Context, hits []MemorySearchH
 	// the search already returned sidesteps the column type entirely. Two
 	// concurrent recalls of the same memory can lose a count, which is the
 	// right trade for accounting that must never fail a search.
+	type recallUpdate struct {
+		id       string
+		metadata string
+	}
+	updates := make([]recallUpdate, 0, len(hits))
 	for _, hit := range hits {
 		metadata := make(map[string]any, len(hit.Memory.Metadata)+2)
 		for k, v := range hit.Memory.Metadata {
@@ -1787,10 +1861,37 @@ func (db *DB) recordMemoryRecallsTimes(ctx context.Context, hits []MemorySearchH
 		if err != nil {
 			continue
 		}
-		// Best-effort by design: usage accounting must never fail a search.
-		_, _ = db.exec(ctx,
-			`UPDATE messages SET metadata = ? WHERE id = ?`, string(encoded), hit.Memory.ID)
+		updates = append(updates, recallUpdate{id: hit.Memory.ID, metadata: string(encoded)})
 	}
+	if len(updates) == 0 {
+		return
+	}
+	// Best-effort by design: usage accounting must never fail a search.
+	if d := db.Dialect(); d != nil && d.Kind() == sqldialect.Postgres {
+		for _, u := range updates {
+			if _, err := db.exec(ctx, `UPDATE messages SET metadata = ? WHERE id = ?`, u.metadata, u.id); err != nil {
+				slog.Warn("cortexdb: failed to record memory recall count", observability.LogArgs(ctx, "memory_id", u.id, "err", err)...)
+			}
+		}
+		return
+	}
+	tx, err := db.SQL().BeginTx(ctx, nil)
+	if err != nil {
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.PrepareContext(ctx, db.Dialect().Rebind(`UPDATE messages SET metadata = ? WHERE id = ?`))
+	if err != nil {
+		return
+	}
+	defer func() { _ = stmt.Close() }()
+	for _, u := range updates {
+		if _, err := stmt.ExecContext(ctx, u.metadata, u.id); err != nil {
+			slog.Warn("cortexdb: failed to record memory recall count", observability.LogArgs(ctx, "memory_id", u.id, "err", err)...)
+			continue
+		}
+	}
+	_ = tx.Commit()
 }
 
 // memoryLexicalQuery builds the lexical lookup over stored messages, returning

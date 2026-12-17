@@ -3,6 +3,7 @@ package cortexdb
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"sync"
 	"time"
 )
@@ -73,6 +74,17 @@ func (db *DB) searchMemoryShared(ctx context.Context, req MemorySearchRequest) (
 		go func() {
 			cancel := flight.cancel
 			defer cancel()
+			defer func() {
+				if r := recover(); r != nil {
+					f.mu.Lock()
+					if f.running[key] == flight {
+						delete(f.running, key)
+					}
+					f.mu.Unlock()
+					flight.resp, flight.err = nil, fmt.Errorf("recall memory panic: %v", r)
+					close(flight.done)
+				}
+			}()
 			resp, err := db.searchMemoryWithChains(runCtx, req, false)
 			// Closed to newcomers before the recalls are counted, so every
 			// caller counted is one this answer reaches.

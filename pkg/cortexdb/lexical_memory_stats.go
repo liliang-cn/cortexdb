@@ -70,12 +70,12 @@ func (db *DB) memoryStatsCacheReady(ctx context.Context) bool {
 	return c.ready
 }
 
-func (db *DB) cachedMemoryStatsFor(ctx context.Context, bucketID string, patterns []string, count func(missing []string) (memoryBucketStats, error)) (memoryBucketStats, error) {
+func (db *DB) cachedMemoryStatsFor(ctx context.Context, bucketID string, patterns []string, count func(missing []string, needMeta bool) (memoryBucketStats, error)) (memoryBucketStats, error) {
 	if !db.memoryStatsCacheReady(ctx) {
-		return count(patterns)
+		return count(patterns, true)
 	}
 	var version, maxRowID int64
-	if err := db.queryRow(ctx, `SELECT (SELECT version FROM `+memoryStatsVersionTable+` WHERE id = 1), (SELECT COALESCE(MAX(rowid), 0) FROM messages)`).Scan(&version, &maxRowID); err != nil {
+	if err := db.queryRow(ctx, `SELECT (SELECT version FROM `+memoryStatsVersionTable+` WHERE id = 1), (SELECT COALESCE(MAX(rowid), 0) FROM messages WHERE session_id = ?)`, bucketID).Scan(&version, &maxRowID); err != nil {
 		return memoryBucketStats{}, fmt.Errorf("memory counts: read version: %w", err)
 	}
 
@@ -92,8 +92,10 @@ func (db *DB) cachedMemoryStatsFor(ctx context.Context, bucketID string, pattern
 			missing = append(missing, p)
 		}
 	}
-	if set.hasMeta && len(missing) == 0 {
-		stats := memoryBucketStats{n: set.n, avgLen: set.avgLen, df: make(map[string]int, len(patterns))}
+	haveMeta := set.hasMeta
+	knownN, knownAvgLen := set.n, set.avgLen
+	if haveMeta && len(missing) == 0 {
+		stats := memoryBucketStats{n: knownN, avgLen: knownAvgLen, df: make(map[string]int, len(patterns))}
 		for _, p := range patterns {
 			stats.df[p] = set.df[p]
 		}
@@ -103,17 +105,23 @@ func (db *DB) cachedMemoryStatsFor(ctx context.Context, bucketID string, pattern
 	}
 	c.mu.Unlock()
 
-	counted, err := count(missing)
+	counted, err := count(missing, !haveMeta)
 	if err != nil {
 		return memoryBucketStats{}, err
+	}
+	if haveMeta {
+		counted.n = knownN
+		counted.avgLen = knownAvgLen
 	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.buckets[bucketID] == set {
-		set.hasMeta = true
-		set.n = counted.n
-		set.avgLen = counted.avgLen
+		if !haveMeta {
+			set.hasMeta = true
+			set.n = counted.n
+			set.avgLen = counted.avgLen
+		}
 		for _, p := range missing {
 			set.df[p] = counted.df[p]
 		}
@@ -133,6 +141,10 @@ func (db *DB) cachedMemoryStatsFor(ctx context.Context, bucketID string, pattern
 // through messages_fts_cjk when every pattern qualifies and none is overly
 // common, avoiding a full bucket scan.
 func (db *DB) memoryStatsByTrigrams(ctx context.Context, bucketID string, patterns []string) (memoryBucketStats, bool, error) {
+	return db.memoryStatsByTrigramsWithMeta(ctx, bucketID, patterns, true)
+}
+
+func (db *DB) memoryStatsByTrigramsWithMeta(ctx context.Context, bucketID string, patterns []string, needMeta bool) (memoryBucketStats, bool, error) {
 	if d := db.Dialect(); (d != nil && d.Kind() == sqldialect.Postgres) || !trigramCountable(patterns) {
 		return memoryBucketStats{}, false, nil
 	}
@@ -163,22 +175,23 @@ func (db *DB) memoryStatsByTrigrams(ctx context.Context, bucketID string, patter
 
 	defer observability.Time(ctx, "memory-df-trigram")()
 
-	columns := []string{
-		`(SELECT COUNT(*) FROM messages WHERE session_id = ?)`,
-		`(SELECT COALESCE(AVG(LENGTH(content)), 0) FROM messages WHERE session_id = ?)`,
-	}
-	args := []any{bucketID, bucketID}
-	for _, p := range patterns {
-		columns = append(columns, `(SELECT COUNT(*) FROM messages m WHERE m.session_id = ? AND m.rowid IN (SELECT rowid FROM messages_fts_cjk WHERE content LIKE ?))`)
-		args = append(args, bucketID, "%"+p+"%")
-	}
-
+	var columns []string
+	var args []any
 	var n int64
 	var avgLen float64
 	counts := make([]int64, len(patterns))
 	dest := make([]any, 0, len(patterns)+2)
-	dest = append(dest, &n, &avgLen)
-	for i := range counts {
+	if needMeta {
+		columns = append(columns,
+			`(SELECT COUNT(*) FROM messages WHERE session_id = ?)`,
+			`(SELECT COALESCE(AVG(LENGTH(content)), 0) FROM messages WHERE session_id = ?)`,
+		)
+		args = append(args, bucketID, bucketID)
+		dest = append(dest, &n, &avgLen)
+	}
+	for i, p := range patterns {
+		columns = append(columns, `(SELECT COUNT(*) FROM messages m WHERE m.session_id = ? AND m.rowid IN (SELECT rowid FROM messages_fts_cjk WHERE content LIKE ?))`)
+		args = append(args, bucketID, "%"+p+"%")
 		dest = append(dest, &counts[i])
 	}
 	if err := db.queryRow(ctx, "SELECT "+strings.Join(columns, ", "), args...).Scan(dest...); err != nil {

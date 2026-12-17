@@ -13,31 +13,42 @@ import (
 
 // saveMemoryGraphWithStats writes the memory node, entities, and entity-to-entity
 // relations attached to a SaveMemory call, preserving multi-memory provenance
-// on shared open relations and returning observable mutation counts.
-func (db *DB) saveMemoryGraphWithStats(ctx context.Context, req MemorySaveRequest) (*MemoryGraphSyncStats, error) {
+// on shared open relations and returning observable mutation counts alongside
+// the temporally-resolved relations (with text-inferred valid_from/valid_to).
+func (db *DB) saveMemoryGraphWithStats(ctx context.Context, req MemorySaveRequest) (*MemoryGraphSyncStats, []ToolRelationInput, error) {
 	if len(req.Entities) == 0 && len(req.Relations) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	tools := db.GraphRAGTools()
 	nodeID := memoryGraphNodeID(req.MemoryID)
 	grade, _ := gradeOfSave(req)
 	if err := db.upsertMemoryNode(ctx, tools, nodeID, req.Content, grade); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	stats := &MemoryGraphSyncStats{}
+	mentionedEntityIDs := make(map[string]struct{}, len(req.Entities))
 	if len(req.Entities) > 0 {
 		entities := make([]ToolEntityInput, 0, len(req.Entities))
 		for _, entity := range req.Entities {
 			entity.ChunkIDs = appendUniqueString(entity.ChunkIDs, nodeID)
 			entities = append(entities, entity)
 		}
-		if _, err := tools.UpsertEntities(ctx, ToolUpsertEntitiesRequest{Entities: entities}); err != nil {
-			return nil, fmt.Errorf("save memory entities: %w", err)
+		entResp, err := tools.UpsertEntities(ctx, ToolUpsertEntitiesRequest{Entities: entities})
+		if err != nil {
+			return nil, nil, fmt.Errorf("save memory entities: %w", err)
 		}
 		stats.EntitiesLinked = len(entities)
+		if entResp != nil {
+			for _, eid := range entResp.EntityNodeIDs {
+				if eid != "" {
+					mentionedEntityIDs[eid] = struct{}{}
+				}
+			}
+		}
 	}
 
+	var resolvedRelations []ToolRelationInput
 	if len(req.Relations) > 0 {
 		relations := make([]ToolRelationInput, 0, len(req.Relations))
 		for _, rel := range req.Relations {
@@ -56,6 +67,9 @@ func (db *DB) saveMemoryGraphWithStats(ctx context.Context, req MemorySaveReques
 			}
 			relations = append(relations, rel)
 		}
+		// Snapshot the incoming explicit/inferred intervals before
+		// mergeExistingOpenMemoryRelationProvenance backdates corroborated edges.
+		resolvedRelations = append([]ToolRelationInput(nil), relations...)
 
 		// Preserve provenance (chunk_ids) and earliest valid_from from existing
 		// open edges when another memory corroborates the same relation.
@@ -75,13 +89,96 @@ func (db *DB) saveMemoryGraphWithStats(ctx context.Context, req MemorySaveReques
 		}
 		relResp, err := tools.UpsertRelations(ctx, ToolUpsertRelationsRequest{Relations: relations})
 		if err != nil {
-			return nil, fmt.Errorf("save memory relations: %w", err)
+			return nil, nil, fmt.Errorf("save memory relations: %w", err)
 		}
 		if relResp != nil {
 			stats.RelationsWritten = relResp.Written
 		}
+		// Ensure memory:<id> --mentions--> <endpointID> edges exist for all
+		// relation endpoints (including pre-existing entities omitted from req.Entities).
+		if err := db.linkMemoryRelationEndpointMentions(ctx, nodeID, relations, mentionedEntityIDs); err != nil {
+			return nil, nil, fmt.Errorf("link memory relation mentions: %w", err)
+		}
 	}
-	return stats, nil
+	return stats, resolvedRelations, nil
+}
+
+// linkMemoryRelationEndpointMentions writes memory:<id> --mentions--> <entityID>
+// edges for any existing relation endpoints not already linked via req.Entities.
+func (db *DB) linkMemoryRelationEndpointMentions(ctx context.Context, memoryNodeID string, relations []ToolRelationInput, alreadyMentioned map[string]struct{}) error {
+	if len(relations) == 0 {
+		return nil
+	}
+	byName := make(map[string]string, len(relations)*2)
+	for _, rel := range relations {
+		if strings.TrimSpace(rel.From) != "" {
+			byName[rel.From] = graphEntityNodeID(rel.From)
+		}
+		if strings.TrimSpace(rel.To) != "" {
+			byName[rel.To] = graphEntityNodeID(rel.To)
+		}
+	}
+	followed, _ := db.followEntityAliases(ctx, byName)
+	compiled, _ := db.activeCompiledOntology(ctx)
+
+	var candidateIDs []string
+	seen := make(map[string]struct{}, len(relations)*2)
+	addEndpoint := func(raw string) {
+		if strings.TrimSpace(raw) == "" {
+			return
+		}
+		epID, err := db.ontologyRelationEndpointNodeID(ctx, compiled, raw)
+		if err != nil || epID == "" {
+			return
+		}
+		epID = followAlias(followed, raw, epID)
+		if epID == "" {
+			return
+		}
+		if _, done := alreadyMentioned[epID]; done {
+			return
+		}
+		if _, dup := seen[epID]; dup {
+			return
+		}
+		seen[epID] = struct{}{}
+		candidateIDs = append(candidateIDs, epID)
+	}
+	for _, rel := range relations {
+		addEndpoint(rel.From)
+		addEndpoint(rel.To)
+	}
+	if len(candidateIDs) == 0 {
+		return nil
+	}
+	existingNodes, err := db.graph.GetNodesBatch(ctx, candidateIDs)
+	if err != nil {
+		return err
+	}
+	if len(existingNodes) == 0 {
+		return nil
+	}
+	mentionEdges := make([]*graph.GraphEdge, 0, len(existingNodes))
+	for _, n := range existingNodes {
+		if n == nil || n.ID == "" {
+			continue
+		}
+		mentionEdges = append(mentionEdges, &graph.GraphEdge{
+			ID:         fmt.Sprintf("edge:mention:%s:%s", memoryNodeID, n.ID),
+			FromNodeID: memoryNodeID,
+			ToNodeID:   n.ID,
+			EdgeType:   "mentions",
+			Weight:     1.0,
+		})
+	}
+	if len(mentionEdges) == 0 {
+		return nil
+	}
+	res, err := db.graph.UpsertEdgesBatch(ctx, mentionEdges)
+	if err != nil {
+		return err
+	}
+	return res.Err()
 }
 
 // mergeExistingOpenMemoryRelationProvenance loads existing open edges matching
@@ -213,68 +310,117 @@ func (db *DB) closeSupersededMemoryEdges(ctx context.Context, req MemorySaveRequ
 		oldNodeSet[nid] = struct{}{}
 	}
 
-	// Find live entity<->entity edges whose properties reference any superseded
-	// memory node ID in chunk_ids.
-	likeClauses := make([]string, 0, len(oldNodeIDs))
-	args := make([]any, 0, len(oldNodeIDs))
-	for _, nid := range oldNodeIDs {
-		likeClauses = append(likeClauses, `properties LIKE ?`)
-		args = append(args, `%"`+nid+`"%`)
-	}
-	query := db.Dialect().Rebind(`
-		SELECT id, from_node_id, to_node_id, COALESCE(edge_type, ''), weight, COALESCE(properties, '')
-		FROM graph_edges
-		WHERE ` + sqldialect.PrefixRangeClause(db.Dialect(), "from_node_id", EntityNodeIDPrefix) + `
-		  AND ` + sqldialect.PrefixRangeClause(db.Dialect(), "to_node_id", EntityNodeIDPrefix) + `
-		  AND (` + strings.Join(likeClauses, " OR ") + `)`)
-
-	rows, err := db.query(ctx, query, args...)
+	// Check which superseded memories have graph nodes first. A memory without
+	// a graph node never wrote memory-backed entity edges or mention links.
+	existingOldNodes, err := db.graph.GetNodesBatch(ctx, oldNodeIDs)
 	if err != nil {
-		return 0, 0, 0, fmt.Errorf("query superseded memory edges: %w", err)
+		return 0, 0, 0, fmt.Errorf("check superseded memory nodes: %w", err)
 	}
+	if len(existingOldNodes) == 0 {
+		return 0, 0, 0, nil
+	}
+
+	existingOldNodeIDs := make([]string, 0, len(existingOldNodes))
+	for _, n := range existingOldNodes {
+		if n != nil && n.ID != "" {
+			existingOldNodeIDs = append(existingOldNodeIDs, n.ID)
+		}
+	}
+	if len(existingOldNodeIDs) == 0 {
+		return 0, 0, 0, nil
+	}
+
+	// Scan live entity<->entity edges whose properties reference any superseded
+	// memory node ID in chunk_ids, chunked to stay well under SQLite's 999
+	// variable limit. Even when a memory has some `mentions` edges, legacy or
+	// externally-saved memories may have written relations referencing entities
+	// without corresponding `mentions` links, so we always scan across all
+	// existingOldNodeIDs (memories with no graph node already exited above).
+	const maxSupersedeLikeBatch = 500
 	type candidateEdge struct {
 		id, from, to, edgeType string
 		weight                 float64
 		props                  map[string]any
 	}
 	var candidates []candidateEdge
-	for rows.Next() {
-		var c candidateEdge
-		var raw string
-		if scanErr := rows.Scan(&c.id, &c.from, &c.to, &c.edgeType, &c.weight, &raw); scanErr != nil {
+	seenEdges := make(map[string]struct{})
+	d := db.Dialect()
+	for start := 0; start < len(existingOldNodeIDs); start += maxSupersedeLikeBatch {
+		end := min(start+maxSupersedeLikeBatch, len(existingOldNodeIDs))
+		batch := existingOldNodeIDs[start:end]
+		likeClauses := make([]string, 0, len(batch))
+		likeArgs := make([]any, 0, len(batch))
+		for _, nid := range batch {
+			likeClauses = append(likeClauses, `properties LIKE ?`)
+			likeArgs = append(likeArgs, `%"`+nid+`"%`)
+		}
+		querySQL := `
+			SELECT id, from_node_id, to_node_id, COALESCE(edge_type, ''), weight, COALESCE(properties, '')
+			FROM graph_edges
+			WHERE ` + sqldialect.PrefixRangeClause(d, "from_node_id", EntityNodeIDPrefix) + `
+			  AND ` + sqldialect.PrefixRangeClause(d, "to_node_id", EntityNodeIDPrefix) + `
+			  AND (` + strings.Join(likeClauses, " OR ") + `)`
+		rows, qErr := db.query(ctx, querySQL, likeArgs...)
+		if qErr != nil {
+			return 0, 0, 0, fmt.Errorf("query superseded memory edges: %w", qErr)
+		}
+		for rows.Next() {
+			var c candidateEdge
+			var raw string
+			if scanErr := rows.Scan(&c.id, &c.from, &c.to, &c.edgeType, &c.weight, &raw); scanErr != nil {
+				_ = rows.Close()
+				return 0, 0, 0, fmt.Errorf("scan superseded memory edge: %w", scanErr)
+			}
+			if _, dup := seenEdges[c.id]; dup {
+				continue
+			}
+			if raw == "" {
+				continue
+			}
+			var props map[string]any
+			if json.Unmarshal([]byte(raw), &props) != nil || props == nil {
+				continue
+			}
+			seenEdges[c.id] = struct{}{}
+			c.props = props
+			candidates = append(candidates, c)
+		}
+		if rErr := rows.Err(); rErr != nil {
 			_ = rows.Close()
-			return 0, 0, 0, fmt.Errorf("scan superseded memory edge: %w", scanErr)
+			return 0, 0, 0, rErr
 		}
-		if raw == "" {
-			continue
+		if cErr := rows.Close(); cErr != nil {
+			return 0, 0, 0, cErr
 		}
-		var props map[string]any
-		if json.Unmarshal([]byte(raw), &props) != nil || props == nil {
-			continue
-		}
-		c.props = props
-		candidates = append(candidates, c)
 	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return 0, 0, 0, err
-	}
-	_ = rows.Close()
 
-	// Cache active status of other supporting memories referenced by candidate edges.
-	otherMemoryActive := make(map[string]bool)
-	isOtherMemoryLive := func(memID string) bool {
-		if active, ok := otherMemoryActive[memID]; ok {
-			return active
+	// Batch-load all other supporting memories referenced by candidate edges
+	// instead of N+1 loadMemoryRow calls.
+	otherMemIDs := make([]string, 0)
+	otherMemSeen := make(map[string]struct{})
+	for _, c := range candidates {
+		for _, cid := range toStringSlice(c.props["chunk_ids"]) {
+			if _, isOld := oldNodeSet[cid]; isOld || cid == newNodeID {
+				continue
+			}
+			if otherMemID, isMem := memoryIDFromGraphNode(cid); isMem {
+				if _, seen := otherMemSeen[otherMemID]; !seen {
+					otherMemSeen[otherMemID] = struct{}{}
+					otherMemIDs = append(otherMemIDs, otherMemID)
+				}
+			}
 		}
-		row, loadErr := db.loadMemoryRow(ctx, memID)
-		if loadErr != nil {
-			otherMemoryActive[memID] = false
+	}
+	otherMemRows, err := db.loadMemoryRowsBatch(ctx, otherMemIDs)
+	if err != nil {
+		return 0, 0, 0, fmt.Errorf("load corroborating memories: %w", err)
+	}
+	isOtherMemoryLive := func(memID string) bool {
+		record, ok := otherMemRows[memID]
+		if !ok {
 			return false
 		}
-		live := !memorySupersededAsOf(row.record, supersededAt) && !memoryExpiredAsOf(row.record, supersededAt)
-		otherMemoryActive[memID] = live
-		return live
+		return !memorySupersededAsOf(record, supersededAt) && !memoryExpiredAsOf(record, supersededAt)
 	}
 
 	// Index incoming replacement start times by (fromID, normalizedEdgeType) so
@@ -391,11 +537,7 @@ func (db *DB) closeSupersededMemoryEdges(ctx context.Context, req MemorySaveRequ
 	}
 
 	// Write explicit memory:<new> --supersedes--> memory:<old> evolution edges
-	// whenever the superseded memory has a graph node.
-	existingOldNodes, err := db.graph.GetNodesBatch(ctx, oldNodeIDs)
-	if err != nil {
-		return closed, preserved, 0, fmt.Errorf("check superseded memory nodes: %w", err)
-	}
+	// for the existing superseded memory graph nodes loaded above.
 	if len(existingOldNodes) > 0 {
 		tools := db.GraphRAGTools()
 		if cur, getErr := db.graph.GetNode(ctx, newNodeID); getErr != nil || cur == nil {
