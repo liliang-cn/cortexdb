@@ -113,6 +113,11 @@ func (s *SQLiteStore) GetCollection(ctx context.Context, name string) (*Collecti
 		return nil, wrapError("get_collection", ErrStoreClosed)
 	}
 
+	return s.getCollectionLocked(ctx, name)
+}
+
+// getCollectionLocked retrieves a collection by name. Caller must hold s.mu.
+func (s *SQLiteStore) getCollectionLocked(ctx context.Context, name string) (*Collection, error) {
 	collection := &Collection{}
 	var metadataJSON sql.NullString
 	var description sql.NullString
@@ -214,8 +219,15 @@ func (s *SQLiteStore) ListCollections(ctx context.Context) ([]*Collection, error
 
 // DeleteCollection deletes a collection and all its embeddings
 func (s *SQLiteStore) DeleteCollection(ctx context.Context, name string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	locked := true
+	unlock := func() {
+		if locked {
+			locked = false
+			s.mu.RUnlock()
+		}
+	}
+	defer unlock()
 
 	if s.closed {
 		return wrapError("delete_collection", ErrStoreClosed)
@@ -226,10 +238,10 @@ func (s *SQLiteStore) DeleteCollection(ctx context.Context, name string) error {
 	if err != nil {
 		return wrapError("delete_collection", fmt.Errorf("failed to start transaction: %w", err))
 	}
+	committed := false
 	defer func() {
-		if err := tx.Rollback(); err != nil {
-			// Log error but don't override the main error
-			_ = err
+		if !committed {
+			_ = tx.Rollback()
 		}
 	}()
 
@@ -243,11 +255,18 @@ func (s *SQLiteStore) DeleteCollection(ctx context.Context, name string) error {
 		return wrapError("delete_collection", fmt.Errorf("failed to find collection: %w", err))
 	}
 
-	// Delete all embeddings in the collection
-	ids := s.idsToForget(ctx, tx, "SELECT id FROM embeddings WHERE collection_id = ?", collectionID)
-	_, err = tx.ExecContext(ctx, "DELETE FROM embeddings WHERE collection_id = ?", collectionID)
-	if err != nil {
-		return wrapError("delete_collection", fmt.Errorf("failed to delete embeddings: %w", err))
+	// Delete all embeddings in the collection, collecting IDs in one pass if needed.
+	var ids []string
+	if s.hasMemoryIndex() {
+		ids, err = deleteReturningIDs(ctx, tx, "DELETE FROM embeddings WHERE collection_id = ? RETURNING id", collectionID)
+		if err != nil {
+			return wrapError("delete_collection", fmt.Errorf("failed to delete embeddings: %w", err))
+		}
+	} else {
+		_, err = tx.ExecContext(ctx, "DELETE FROM embeddings WHERE collection_id = ?", collectionID)
+		if err != nil {
+			return wrapError("delete_collection", fmt.Errorf("failed to delete embeddings: %w", err))
+		}
 	}
 
 	// Delete the collection
@@ -256,11 +275,29 @@ func (s *SQLiteStore) DeleteCollection(ctx context.Context, name string) error {
 		return wrapError("delete_collection", fmt.Errorf("failed to delete collection: %w", err))
 	}
 
+	var syncInOrder func(func())
+	if len(ids) > 0 {
+		syncInOrder = s.ReserveIndexSync()
+		defer syncInOrder(nil)
+	}
+
 	// Commit transaction
 	if err := tx.Commit(); err != nil {
 		return wrapError("delete_collection", fmt.Errorf("failed to commit transaction: %w", err))
 	}
-	s.forgetIndexedIDs(ids)
+	committed = true
+
+	if syncInOrder != nil {
+		unlock()
+		syncInOrder(func() {
+			s.mu.RLock()
+			defer s.mu.RUnlock()
+			if s.closed {
+				return
+			}
+			s.forgetIndexedIDs(ids)
+		})
+	}
 
 	return nil
 }
@@ -274,8 +311,8 @@ func (s *SQLiteStore) GetCollectionStats(ctx context.Context, name string) (*Col
 		return nil, wrapError("get_collection_stats", ErrStoreClosed)
 	}
 
-	// First get collection info
-	collection, err := s.GetCollection(ctx, name)
+	// First get collection info without recursively acquiring s.mu.RLock().
+	collection, err := s.getCollectionLocked(ctx, name)
 	if err != nil {
 		return nil, err
 	}

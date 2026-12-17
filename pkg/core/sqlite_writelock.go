@@ -57,6 +57,15 @@ type writeTurn struct{ ch chan struct{} }
 func newWriteTurn() *writeTurn { return &writeTurn{ch: make(chan struct{}, 1)} }
 
 func (w *writeTurn) take(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Fast path: take an available turn without allocating a timer.
+	select {
+	case w.ch <- struct{}{}:
+		return nil
+	default:
+	}
 	t := time.NewTimer(writeTurnWait)
 	defer t.Stop()
 	select {
@@ -188,9 +197,13 @@ func (c *queuedConn) beginTx(ctx context.Context, opts driver.TxOptions) (driver
 // the same lock, and once it has returned nothing is interrupted. stop
 // returns ctx's error in place of the one an interrupted statement fails
 // with, as the driver did.
+func noopWatchStop(err error) error { return err }
+
+func noopRelease() {}
+
 func (c *queuedConn) watch(ctx context.Context) (context.Context, func(error) error) {
 	if c.handle == nil || ctx.Done() == nil {
-		return ctx, func(err error) error { return err }
+		return ctx, noopWatchStop
 	}
 	if err := ctx.Err(); err != nil {
 		return ctx, func(error) error { return err }
@@ -198,25 +211,26 @@ func (c *queuedConn) watch(ctx context.Context) (context.Context, func(error) er
 	h := *c.handle
 	var mu sync.Mutex
 	running, interrupted := true, false
-	finished := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-			mu.Lock()
-			if running {
-				sqlite3.Xsqlite3_interrupt(h.tls, h.db)
-				interrupted = true
-			}
-			mu.Unlock()
-		case <-finished:
+	stopAfter := context.AfterFunc(ctx, func() {
+		mu.Lock()
+		if running {
+			sqlite3.Xsqlite3_interrupt(h.tls, h.db)
+			interrupted = true
 		}
-	}()
+		mu.Unlock()
+	})
 	return context.Background(), func(err error) error {
+		if stopAfter() {
+			// Fast path: ctx did not cancel and the AfterFunc callback will never run.
+			return err
+		}
+		// Slow path: ctx cancelled and the AfterFunc callback has started or finished.
+		// Synchronize on mu so Xsqlite3_interrupt cannot run after stop returns.
 		mu.Lock()
 		running = false
+		wasInterrupted := interrupted
 		mu.Unlock()
-		close(finished)
-		if interrupted && err != nil {
+		if wasInterrupted && err != nil {
 			return ctx.Err()
 		}
 		return err
@@ -269,7 +283,7 @@ func (c *queuedConn) QueryContext(ctx context.Context, query string, args []driv
 // transaction, and returns what gives it back.
 func (c *queuedConn) turnFor(ctx context.Context, writes bool) (func(), error) {
 	if !writes || c.inTx {
-		return func() {}, nil
+		return noopRelease, nil
 	}
 	if err := c.turn.take(ctx); err != nil {
 		return nil, err

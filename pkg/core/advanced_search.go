@@ -60,13 +60,15 @@ func (s *SQLiteStore) SearchWithACL(ctx context.Context, query []float32, acl []
 // HybridSearch performs combined vector and keyword search using RRF fusion
 func (s *SQLiteStore) HybridSearch(ctx context.Context, vectorQuery []float32, textQuery string, opts HybridSearchOptions) ([]ScoredEmbedding, error) {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
+	closed := s.closed
+	s.mu.RUnlock()
 
-	if s.closed {
+	if closed {
 		return nil, wrapError("hybrid_search", ErrStoreClosed)
 	}
 
-	// 1. Vector Search (HNSW or Linear)
+	// 1. Vector Search (HNSW or Linear) — called outside s.mu.RLock() because
+	// s.Search acquires s.mu.RLock() internally, avoiding recursive RLock deadlock.
 	var vectorResults []ScoredEmbedding
 	var err error
 	if len(vectorQuery) > 0 {
@@ -74,6 +76,13 @@ func (s *SQLiteStore) HybridSearch(ctx context.Context, vectorQuery []float32, t
 		if err != nil {
 			return nil, fmt.Errorf("vector search failed: %w", err)
 		}
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if s.closed {
+		return nil, wrapError("hybrid_search", ErrStoreClosed)
 	}
 
 	// 2. Keyword Search (FTS5)
@@ -423,19 +432,28 @@ func (s *SQLiteStore) SearchWithNegatives(ctx context.Context, opts NegativeSear
 // SearchWithDiversity performs search with result diversification
 func (s *SQLiteStore) SearchWithDiversity(ctx context.Context, query []float32, opts DiversitySearchOptions) ([]ScoredEmbedding, error) {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
+	closed := s.closed
+	s.mu.RUnlock()
 
-	if s.closed {
+	if closed {
 		return nil, wrapError("search_diversity", ErrStoreClosed)
 	}
 
-	// Get initial candidates (more than needed for diversity)
+	// Get initial candidates (more than needed for diversity) outside s.mu.RLock()
+	// because s.Search acquires s.mu.RLock() internally.
 	searchOpts := opts.SearchOptions
 	searchOpts.TopK = opts.TopK * 3 // Get 3x candidates for diversity selection
 
 	candidates, err := s.Search(ctx, query, searchOpts)
 	if err != nil {
 		return nil, wrapError("search_diversity", err)
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if s.closed {
+		return nil, wrapError("search_diversity", ErrStoreClosed)
 	}
 
 	// Apply diversity method

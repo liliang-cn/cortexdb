@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/liliang-cn/cortexdb/v2/internal/encoding"
 )
@@ -23,6 +24,11 @@ func (s *SQLiteStore) UpsertBatchTx(ctx context.Context, tx *sql.Tx, embs []*Emb
 		return nil
 	}
 
+	colIDs, err := resolveCollectionIDsSQLite(ctx, tx, embs)
+	if err != nil {
+		return wrapError("upsert_batch_tx", fmt.Errorf("resolve collections: %w", err))
+	}
+
 	stmt, err := tx.PrepareContext(ctx, upsertEmbeddingSQL)
 	if err != nil {
 		return wrapError("upsert_batch_tx", fmt.Errorf("failed to prepare statement: %w", err))
@@ -38,9 +44,17 @@ func (s *SQLiteStore) UpsertBatchTx(ctx context.Context, tx *sql.Tx, embs []*Emb
 			return wrapError("upsert_batch_tx", fmt.Errorf("invalid embedding at index %d: %w", i, err))
 		}
 
-		collectionID, err := lookupCollectionIDTx(ctx, tx, emb)
-		if err != nil {
-			return wrapError("upsert_batch_tx", fmt.Errorf("resolve collection at index %d: %w", i, err))
+		collectionID := emb.CollectionID
+		if collectionID == 0 {
+			if emb.Collection != "" {
+				id, ok := colIDs[emb.Collection]
+				if !ok {
+					return wrapError("upsert_batch_tx", fmt.Errorf("resolve collection at index %d: collection %q not found", i, emb.Collection))
+				}
+				collectionID = id
+			} else {
+				collectionID = 1
+			}
 		}
 
 		vectorBytes, err := encoding.EncodeVector(emb.Vector)
@@ -86,46 +100,82 @@ func (s *SQLiteStore) SyncUpsertedEmbeddings(ctx context.Context, embs []*Embedd
 	// every search wait until the last vector of the document was indexed.
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-
-	if s.config.HNSW.Enabled && s.hnswIndex != nil {
-		for _, emb := range embs {
-			if emb == nil || emb.ID == "" {
-				continue
-			}
-			if err := s.hnswIndex.Upsert(emb.ID, emb.Vector); err != nil {
-				s.logger.Warn("failed to insert vector into HNSW index after transactional upsert", "id", emb.ID, "error", err)
-			}
-		}
+	if s.closed {
+		return
 	}
 
-	if s.config.IndexType == IndexTypeIVF && s.ivfIndex != nil && s.ivfIndex.Trained {
-		for _, emb := range embs {
-			if emb == nil || emb.ID == "" {
-				continue
-			}
-			if err := s.ivfIndex.Add(emb.ID, emb.Vector); err != nil {
-				s.logger.Warn("failed to add vector to IVF index after transactional upsert", "id", emb.ID, "error", err)
-			}
-		}
-	}
-
-	s.binaryAdd(ctx, embs...)
+	s.upsertIndexesLocked(ctx, embs...)
 }
 
-func lookupCollectionIDTx(ctx context.Context, tx *sql.Tx, emb *Embedding) (int, error) {
-	if emb.CollectionID != 0 {
-		return emb.CollectionID, nil
-	}
-	if emb.Collection == "" {
-		return 1, nil
-	}
-
+func lookupCollectionIDByNameSQLite(ctx context.Context, q queryRower, name string) (int, error) {
 	var collectionID int
-	if err := tx.QueryRowContext(ctx, `SELECT id FROM collections WHERE name = ?`, emb.Collection).Scan(&collectionID); err != nil {
+	if err := q.QueryRowContext(ctx, `SELECT id FROM collections WHERE name = ?`, name).Scan(&collectionID); err != nil {
 		if err == sql.ErrNoRows {
-			return 0, fmt.Errorf("collection %q not found", emb.Collection)
+			return 0, fmt.Errorf("collection %q not found", name)
 		}
 		return 0, err
 	}
 	return collectionID, nil
+}
+
+// resolveCollectionIDsSQLite pre-resolves every unique non-empty Collection name
+// referenced by embs (where CollectionID == 0) in chunked IN queries instead of
+// issuing one SELECT per row. Missing collections are omitted from the returned
+// map so callers preserve exact per-index validation ordering and errors.
+func resolveCollectionIDsSQLite(ctx context.Context, q queryer, embs []*Embedding) (map[string]int, error) {
+	var names []string
+	var seen map[string]struct{}
+	for _, emb := range embs {
+		if emb == nil || emb.CollectionID != 0 || emb.Collection == "" {
+			continue
+		}
+		if seen == nil {
+			seen = make(map[string]struct{})
+		}
+		if _, ok := seen[emb.Collection]; !ok {
+			seen[emb.Collection] = struct{}{}
+			names = append(names, emb.Collection)
+		}
+	}
+	if len(names) == 0 {
+		return nil, nil
+	}
+
+	resolved := make(map[string]int, len(names))
+	const chunkSize = 500
+	for start := 0; start < len(names); start += chunkSize {
+		end := start + chunkSize
+		if end > len(names) {
+			end = len(names)
+		}
+		chunk := names[start:end]
+		placeholders := make([]string, len(chunk))
+		args := make([]any, len(chunk))
+		for i, name := range chunk {
+			placeholders[i] = "?"
+			args[i] = name
+		}
+		query := "SELECT name, id FROM collections WHERE name IN (" + strings.Join(placeholders, ",") + ")"
+		rows, err := q.QueryContext(ctx, query, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var name string
+			var id int
+			if err := rows.Scan(&name, &id); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			resolved[name] = id
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+	}
+	return resolved, nil
 }

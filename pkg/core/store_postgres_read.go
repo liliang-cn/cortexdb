@@ -155,21 +155,12 @@ func (s *PostgresStore) UpsertBatchTx(ctx context.Context, tx *sql.Tx, embs []*E
 	}
 	vectorDim := s.config.VectorDim
 
-	stmt, err := tx.PrepareContext(ctx, `
-		INSERT INTO embeddings (id, collection_id, vector, content, doc_id, metadata, acl)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
-		ON CONFLICT (id) DO UPDATE SET
-			collection_id = EXCLUDED.collection_id,
-			vector        = EXCLUDED.vector,
-			content       = EXCLUDED.content,
-			doc_id        = EXCLUDED.doc_id,
-			metadata      = EXCLUDED.metadata,
-			acl           = EXCLUDED.acl`)
+	colIDs, err := pgResolveCollectionIDs(ctx, tx, embs)
 	if err != nil {
-		return wrapError("upsert_batch_tx", fmt.Errorf("failed to prepare statement: %w", err))
+		return wrapError("upsert_batch_tx", fmt.Errorf("resolve collections: %w", err))
 	}
-	defer stmt.Close()
 
+	rows := make([]pgUpsertRow, 0, len(embs))
 	for i, emb := range embs {
 		if emb == nil {
 			return wrapError("upsert_batch_tx", fmt.Errorf("invalid embedding at index %d: %w", i, encoding.ErrInvalidVector))
@@ -178,9 +169,17 @@ func (s *PostgresStore) UpsertBatchTx(ctx context.Context, tx *sql.Tx, embs []*E
 			return wrapError("upsert_batch_tx", fmt.Errorf("invalid embedding at index %d: %w", i, err))
 		}
 
-		collectionID, err := pgLookupCollectionIDTx(ctx, tx, emb)
-		if err != nil {
-			return wrapError("upsert_batch_tx", fmt.Errorf("resolve collection at index %d: %w", i, err))
+		collectionID := emb.CollectionID
+		if collectionID == 0 {
+			if emb.Collection != "" {
+				id, ok := colIDs[emb.Collection]
+				if !ok {
+					return wrapError("upsert_batch_tx", fmt.Errorf("resolve collection at index %d: collection %q not found", i, emb.Collection))
+				}
+				collectionID = id
+			} else {
+				collectionID = 1
+			}
 		}
 
 		meta, err := jsonOrNull(emb.Metadata)
@@ -192,23 +191,133 @@ func (s *PostgresStore) UpsertBatchTx(ctx context.Context, tx *sql.Tx, embs []*E
 			return wrapError("upsert_batch_tx", fmt.Errorf("failed to marshal ACL at index %d: %w", i, err))
 		}
 
-		if _, err := stmt.ExecContext(ctx, emb.ID, collectionID, PgVectorLiteral(emb.Vector),
-			emb.Content, nullIfEmpty(emb.DocID), meta, acl); err != nil {
-			return wrapError("upsert_batch_tx", fmt.Errorf("failed to insert embedding at index %d: %w", i, err))
-		}
+		rows = append(rows, pgUpsertRow{
+			id:           emb.ID,
+			collectionID: collectionID,
+			vector:       PgVectorLiteral(emb.Vector),
+			content:      emb.Content,
+			docID:        nullIfEmpty(emb.DocID),
+			meta:         meta,
+			acl:          acl,
+		})
+	}
+
+	if err := pgExecUpsertBatch(ctx, tx, rows); err != nil {
+		return wrapError("upsert_batch_tx", fmt.Errorf("failed to insert embeddings: %w", err))
 	}
 
 	return nil
 }
 
-// pgLookupCollectionIDTx resolves an embedding's collection the way
-// lookupCollectionIDTx does on SQLite: an explicit id wins, a name is looked
-// up, and nothing at all means the default collection.
-func pgLookupCollectionIDTx(ctx context.Context, tx *sql.Tx, emb *Embedding) (int, error) {
-	return pgLookupCollectionID(ctx, tx, emb)
+const pgUpsertBatchChunkSize = 500
+
+type pgUpsertRow struct {
+	id           string
+	collectionID int
+	vector       string
+	content      string
+	docID        any
+	meta         any
+	acl          any
 }
 
-// pgLookupCollectionID is the same on a plain handle.
+// pgResolveCollectionIDs resolves every unique non-empty Collection name in
+// embs (where CollectionID == 0) in a single PostgreSQL query. Missing names
+// are omitted from the returned map so callers preserve per-index validation.
+func pgResolveCollectionIDs(ctx context.Context, q queryer, embs []*Embedding) (map[string]int, error) {
+	var names []string
+	var seen map[string]struct{}
+	for _, emb := range embs {
+		if emb == nil || emb.CollectionID != 0 || emb.Collection == "" {
+			continue
+		}
+		if seen == nil {
+			seen = make(map[string]struct{})
+		}
+		if _, ok := seen[emb.Collection]; !ok {
+			seen[emb.Collection] = struct{}{}
+			names = append(names, emb.Collection)
+		}
+	}
+	if len(names) == 0 {
+		return nil, nil
+	}
+
+	rows, err := q.QueryContext(ctx, `SELECT name, id FROM collections WHERE name = ANY($1)`, pgTextArray(names))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	resolved := make(map[string]int, len(names))
+	for rows.Next() {
+		var name string
+		var id int
+		if err := rows.Scan(&name, &id); err != nil {
+			return nil, err
+		}
+		resolved[name] = id
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return resolved, nil
+}
+
+// pgExecUpsertBatch executes chunked multi-row INSERT ... ON CONFLICT DO UPDATE
+// statements. If a duplicate ID appears within a chunk, the current chunk is
+// flushed before the duplicate so PostgreSQL never raises
+// "ON CONFLICT DO UPDATE command cannot affect row a second time" and
+// last-write-wins ordering matches sequential single-row upserts.
+func pgExecUpsertBatch(ctx context.Context, tx *sql.Tx, rows []pgUpsertRow) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, min(len(rows), pgUpsertBatchChunkSize))
+	start := 0
+	for i := range rows {
+		_, dup := seen[rows[i].id]
+		if dup || i-start >= pgUpsertBatchChunkSize {
+			query, args := buildPgUpsertChunkSQL(rows[start:i])
+			if _, err := tx.ExecContext(ctx, query, args...); err != nil {
+				return err
+			}
+			clear(seen)
+			start = i
+		}
+		seen[rows[i].id] = struct{}{}
+	}
+	query, args := buildPgUpsertChunkSQL(rows[start:])
+	_, err := tx.ExecContext(ctx, query, args...)
+	return err
+}
+
+func buildPgUpsertChunkSQL(chunk []pgUpsertRow) (string, []any) {
+	var b strings.Builder
+	b.Grow(256 + len(chunk)*40)
+	b.WriteString(`INSERT INTO embeddings (id, collection_id, vector, content, doc_id, metadata, acl) VALUES `)
+	args := make([]any, 0, len(chunk)*7)
+	for i, r := range chunk {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		base := i * 7
+		fmt.Fprintf(&b, "($%d,$%d,$%d,$%d,$%d,$%d,$%d)",
+			base+1, base+2, base+3, base+4, base+5, base+6, base+7)
+		args = append(args, r.id, r.collectionID, r.vector, r.content, r.docID, r.meta, r.acl)
+	}
+	b.WriteString(` ON CONFLICT (id) DO UPDATE SET
+		collection_id = EXCLUDED.collection_id,
+		vector        = EXCLUDED.vector,
+		content       = EXCLUDED.content,
+		doc_id        = EXCLUDED.doc_id,
+		metadata      = EXCLUDED.metadata,
+		acl           = EXCLUDED.acl`)
+	return b.String(), args
+}
+
+// pgLookupCollectionID resolves an embedding's collection: an explicit id wins,
+// a name is looked up, and nothing at all means the default collection.
 //
 // Shared because it was not, and that was a real bug: Upsert and UpsertBatch
 // read only CollectionID and defaulted the rest to 1, so every chunk the

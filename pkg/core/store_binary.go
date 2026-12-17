@@ -68,14 +68,19 @@ func (s *SQLiteStore) reloadBinaryIndex(ctx context.Context, idx *index.BinaryIn
 			return fmt.Errorf("binary index: load vectors: %w", err)
 		}
 		defer rows.Close()
+		scratch := make([]float32, 0, idx.Dim())
+		var id string
+		var raw []byte
 		for rows.Next() {
-			var id string
-			var raw []byte
 			if err := rows.Scan(&id, &raw); err != nil {
 				return err
 			}
-			v, err := encoding.DecodeVector(raw)
-			if err != nil || len(v) != idx.Dim() {
+			v, err := encoding.DecodeVectorInto(scratch, raw)
+			if err != nil {
+				continue
+			}
+			scratch = v
+			if len(v) != idx.Dim() {
 				continue // another width is not searchable by this index
 			}
 			if err := yield(id, v); err != nil {

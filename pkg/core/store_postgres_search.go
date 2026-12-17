@@ -419,6 +419,7 @@ func (s *PostgresStore) runVectorSearch(
 	}
 	defer rows.Close()
 
+	compiledPost := compileFilter(post)
 	var out []ScoredEmbedding
 	for rows.Next() {
 		e, err := scanPgScored(rows)
@@ -428,7 +429,7 @@ func (s *PostgresStore) runVectorSearch(
 		if opts.Threshold > 0 && e.Score < opts.Threshold {
 			continue
 		}
-		if post != nil && !evaluateFilter(post, metadataAsAny(e.Metadata)) {
+		if compiledPost != nil && !compiledPost.evalStringMap(e.Metadata) {
 			continue
 		}
 		out = append(out, e)

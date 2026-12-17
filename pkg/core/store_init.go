@@ -156,10 +156,14 @@ func (s *SQLiteStore) createTables(ctx context.Context) error {
 	-- that carry metadata _expires_at; this is its expression, indexed.
 	CREATE INDEX IF NOT EXISTS idx_documents_expires_at ON documents ((CASE WHEN json_valid(metadata) = 1 THEN json_extract(metadata, '$._expires_at') ELSE NULL END));
 	CREATE INDEX IF NOT EXISTS idx_documents_review_status ON documents ((CASE WHEN json_valid(metadata) = 1 THEN json_extract(metadata, '$._review_status') ELSE NULL END));
+	CREATE INDEX IF NOT EXISTS idx_documents_author_created ON documents(author, created_at);
+	CREATE INDEX IF NOT EXISTS idx_documents_created_at ON documents(created_at);
 
+	DROP INDEX IF EXISTS idx_embeddings_doc_id;
+	DROP INDEX IF EXISTS idx_embeddings_collection_created;
 	CREATE INDEX IF NOT EXISTS idx_embeddings_collection_id ON embeddings(collection_id);
-	CREATE INDEX IF NOT EXISTS idx_embeddings_doc_id ON embeddings(doc_id);
 	CREATE INDEX IF NOT EXISTS idx_embeddings_created_at ON embeddings(created_at);
+	CREATE INDEX IF NOT EXISTS idx_embeddings_doc_created ON embeddings(doc_id, created_at);
 	CREATE INDEX IF NOT EXISTS idx_collections_name ON collections(name);
 
 	CREATE TABLE IF NOT EXISTS index_snapshots (
@@ -187,7 +191,9 @@ func (s *SQLiteStore) createTables(ctx context.Context) error {
 		FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
 	);
 
+	DROP INDEX IF EXISTS idx_messages_session_created;
 	CREATE INDEX IF NOT EXISTS idx_messages_session_id ON messages(session_id);
+	CREATE INDEX IF NOT EXISTS idx_messages_session_vector ON messages(session_id) WHERE vector IS NOT NULL;
 	CREATE INDEX IF NOT EXISTS idx_messages_created_at ON messages(created_at);
 	-- A recall hit lists the memories it superseded (pkg/cortexdb/
 	-- memory_supersession.go): the rows whose superseded_by names it. This is

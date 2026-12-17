@@ -1,6 +1,7 @@
 package core
 
 import (
+	"container/heap"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -299,6 +300,25 @@ func (s *SQLiteStore) KeywordSearchMessages(ctx context.Context, query, userID, 
 	return scanMessages(rows)
 }
 
+type msgCandidate struct {
+	id     string
+	vector []float32
+	score  float32
+}
+
+type msgCandidateMinHeap []msgCandidate
+
+func (h msgCandidateMinHeap) Len() int           { return len(h) }
+func (h msgCandidateMinHeap) Less(i, j int) bool { return h[i].score < h[j].score }
+func (h msgCandidateMinHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *msgCandidateMinHeap) Push(x any)        { *h = append(*h, x.(msgCandidate)) }
+func (h *msgCandidateMinHeap) Pop() any {
+	old := *h
+	x := old[len(old)-1]
+	*h = old[:len(old)-1]
+	return x
+}
+
 // SearchMessagesByUser performs semantic (vector similarity) search across all sessions for a user,
 // optionally excluding a specific session (e.g., current session already covered by short-term memory).
 func (s *SQLiteStore) SearchMessagesByUser(ctx context.Context, userID string, queryVec []float32, excludeSessionID string, limit int) ([]*Message, error) {
@@ -312,58 +332,155 @@ func (s *SQLiteStore) SearchMessagesByUser(ctx context.Context, userID string, q
 		limit = 10
 	}
 
-	q := `
-		SELECT m.id, m.session_id, m.role, m.content, m.vector, m.metadata, m.created_at
-		FROM messages m
-		JOIN sessions s ON s.id = m.session_id
-		WHERE s.user_id = ?
-		  AND (? = '' OR m.session_id != ?)
-		  AND m.vector IS NOT NULL
-	`
-	rows, err := s.db.QueryContext(ctx, q, userID, excludeSessionID, excludeSessionID)
+	// 1. Fetch the user's matching session IDs.
+	sessRows, err := s.db.QueryContext(ctx,
+		`SELECT id FROM sessions WHERE user_id = ? AND (? = '' OR id != ?)`,
+		userID, excludeSessionID, excludeSessionID)
 	if err != nil {
 		return nil, fmt.Errorf("search messages by user: %w", err)
 	}
-	defer rows.Close()
-
-	type scored struct {
-		msg   *Message
-		score float32
+	var sessionIDs []string
+	for sessRows.Next() {
+		var sid string
+		if err := sessRows.Scan(&sid); err != nil {
+			_ = sessRows.Close()
+			return nil, fmt.Errorf("search messages by user: %w", err)
+		}
+		sessionIDs = append(sessionIDs, sid)
 	}
-	var results []scored
+	if err := sessRows.Err(); err != nil {
+		_ = sessRows.Close()
+		return nil, fmt.Errorf("search messages by user: %w", err)
+	}
+	_ = sessRows.Close()
 
-	for rows.Next() {
-		var msg Message
-		var vBytes, metaJSON []byte
-		if err := rows.Scan(&msg.ID, &msg.SessionID, &msg.Role, &msg.Content, &vBytes, &metaJSON, &msg.CreatedAt); err != nil {
-			continue
-		}
-		if len(vBytes) == 0 {
-			continue
-		}
-		vec, err := encoding.DecodeVector(vBytes)
-		if err != nil {
-			continue
-		}
-		msg.Vector = vec
-		if len(metaJSON) > 0 {
-			_ = json.Unmarshal(metaJSON, &msg.Metadata)
-		}
-		results = append(results, scored{msg: &msg, score: float32(s.similarityFn(queryVec, vec))})
+	if len(sessionIDs) == 0 {
+		return []*Message{}, nil
 	}
 
-	// Sort descending by score
-	for i := 0; i < len(results); i++ {
-		for j := i + 1; j < len(results); j++ {
-			if results[j].score > results[i].score {
-				results[i], results[j] = results[j], results[i]
+	// 2. Score vectors using a bounded limit-sized min-heap (O(N log K) time, O(K) memory).
+	// For users with <= 64 sessions, reuse the per-session decoded vector cache
+	// (fast steady-state recall on large sessions). For users with many tiny
+	// sessions (> 64), avoid N per-session version queries and scan (id, vector)
+	// in a single SQL query with a reusable decode buffer.
+	const maxCachedUserSessions = 64
+	best := make(msgCandidateMinHeap, 0, min(limit, topKHeapStart))
+	if len(sessionIDs) <= maxCachedUserSessions {
+		for _, sid := range sessionIDs {
+			ids, vectors, err := s.sessionMessageVectors(ctx, sid)
+			if err != nil {
+				return nil, fmt.Errorf("search messages by user: %w", err)
+			}
+			for i, id := range ids {
+				score := float32(s.similarityFn(queryVec, vectors[i]))
+				if len(best) < limit {
+					heap.Push(&best, msgCandidate{id: id, vector: vectors[i], score: score})
+				} else if score > best[0].score {
+					best[0] = msgCandidate{id: id, vector: vectors[i], score: score}
+					heap.Fix(&best, 0)
+				}
 			}
 		}
+	} else {
+		rows, err := s.db.QueryContext(ctx, `
+			SELECT m.id, m.vector
+			FROM messages m
+			JOIN sessions s ON s.id = m.session_id
+			WHERE s.user_id = ?
+			  AND (? = '' OR m.session_id != ?)
+			  AND m.vector IS NOT NULL
+		`, userID, excludeSessionID, excludeSessionID)
+		if err != nil {
+			return nil, fmt.Errorf("search messages by user: %w", err)
+		}
+		scratch := make([]float32, 0, len(queryVec))
+		var id string
+		var vectorBytes []byte
+		for rows.Next() {
+			if err := rows.Scan(&id, &vectorBytes); err != nil {
+				_ = rows.Close()
+				return nil, fmt.Errorf("search messages by user: %w", err)
+			}
+			vec, err := encoding.DecodeVectorInto(scratch, vectorBytes)
+			if err != nil || len(vec) == 0 {
+				continue
+			}
+			scratch = vec
+			score := float32(s.similarityFn(queryVec, vec))
+			if len(best) < limit {
+				vecCopy := append([]float32(nil), vec...)
+				heap.Push(&best, msgCandidate{id: id, vector: vecCopy, score: score})
+			} else if score > best[0].score {
+				vecCopy := append([]float32(nil), vec...)
+				best[0] = msgCandidate{id: id, vector: vecCopy, score: score}
+				heap.Fix(&best, 0)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("search messages by user: %w", err)
+		}
+		_ = rows.Close()
 	}
 
-	out := make([]*Message, 0, limit)
-	for i := 0; i < len(results) && i < limit; i++ {
-		out = append(out, results[i].msg)
+	if len(best) == 0 {
+		return []*Message{}, nil
+	}
+
+	// Pop in ascending score order into reverse slots -> descending score order.
+	winners := make([]msgCandidate, len(best))
+	for i := len(winners) - 1; i >= 0; i-- {
+		winners[i] = heap.Pop(&best).(msgCandidate)
+	}
+
+	// 3. Batch-fetch full message rows only for the final top-K winners.
+	byID := make(map[string]*Message, len(winners))
+	const chunkSize = 500
+	for start := 0; start < len(winners); start += chunkSize {
+		end := start + chunkSize
+		if end > len(winners) {
+			end = len(winners)
+		}
+		chunk := winners[start:end]
+		placeholders := make([]string, len(chunk))
+		args := make([]any, len(chunk))
+		for i, w := range chunk {
+			placeholders[i] = "?"
+			args[i] = w.id
+		}
+		full, err := s.db.QueryContext(ctx,
+			`SELECT id, session_id, role, content, metadata, created_at FROM messages WHERE id IN (`+strings.Join(placeholders, ",")+`)`,
+			args...)
+		if err != nil {
+			return nil, fmt.Errorf("search messages by user: %w", err)
+		}
+		for full.Next() {
+			var msg Message
+			var metaJSON []byte
+			if err := full.Scan(&msg.ID, &msg.SessionID, &msg.Role, &msg.Content, &metaJSON, &msg.CreatedAt); err != nil {
+				_ = full.Close()
+				return nil, fmt.Errorf("search messages by user: %w", err)
+			}
+			if len(metaJSON) > 0 {
+				_ = json.Unmarshal(metaJSON, &msg.Metadata)
+			}
+			byID[msg.ID] = &msg
+		}
+		if err := full.Err(); err != nil {
+			_ = full.Close()
+			return nil, fmt.Errorf("search messages by user: %w", err)
+		}
+		_ = full.Close()
+	}
+
+	out := make([]*Message, 0, len(winners))
+	for _, w := range winners {
+		msg, ok := byID[w.id]
+		if !ok {
+			continue // deleted between passes
+		}
+		msg.Vector = append([]float32(nil), w.vector...) // preserve cache isolation
+		out = append(out, msg)
 	}
 	return out, nil
 }

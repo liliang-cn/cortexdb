@@ -123,7 +123,7 @@ func TestDocumentsInCollectionReadsOnlyTheNamedDocuments(t *testing.T) {
 	}
 	_ = rows.Close()
 	text := strings.Join(plan, "\n")
-	if !strings.Contains(text, "idx_embeddings_doc_id") || strings.Contains(text, "idx_embeddings_collection_id") {
+	if !strings.Contains(text, "idx_embeddings_doc_created") || strings.Contains(text, "idx_embeddings_collection_id") {
 		t.Errorf("the documents of a walk are not looked up by their index:\n%s", text)
 	}
 }

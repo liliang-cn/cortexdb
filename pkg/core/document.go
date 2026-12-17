@@ -95,38 +95,70 @@ func (s *SQLiteStore) GetDocument(ctx context.Context, id string) (*Document, er
 
 // DeleteDocument deletes a document and all its associated embeddings (chunks)
 func (s *SQLiteStore) DeleteDocument(ctx context.Context, id string) error {
-	s.mu.Lock() // Write lock needed for cascading deletes in HNSW
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	locked := true
+	unlock := func() {
+		if locked {
+			locked = false
+			s.mu.RUnlock()
+		}
+	}
+	defer unlock()
 
 	if s.closed {
 		return wrapError("delete_document", ErrStoreClosed)
 	}
 
-	// 1. Find all embedding IDs for this document to remove from HNSW index
-	// Note: SQLite FK CASCADE will handle the table rows, but we must manually update memory index
-	if s.hnswIndex != nil || s.ivfIndex != nil || s.currentBinaryIndex() != nil {
-		rows, err := s.db.QueryContext(ctx, "SELECT id FROM embeddings WHERE doc_id = ?", id)
-		if err == nil {
-			defer rows.Close()
-			for rows.Next() {
-				var embID string
-				if err := rows.Scan(&embID); err == nil {
-					if s.hnswIndex != nil {
-						_ = s.hnswIndex.Delete(embID)
-					}
-					if s.ivfIndex != nil {
-						_ = s.ivfIndex.Delete(embID)
-					}
-					s.binaryDelete(embID)
-				}
-			}
+	// Wrap embedding deletion (with RETURNING id when in-memory indexes exist)
+	// and document deletion in a single SQLite transaction so a concurrent
+	// Upsert cannot insert a chunk between reading IDs and deleting the document.
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return wrapError("delete_document", fmt.Errorf("failed to begin transaction: %w", err))
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
+	var ids []string
+	if s.hasMemoryIndex() {
+		ids, err = deleteReturningIDs(ctx, tx, "DELETE FROM embeddings WHERE doc_id = ? RETURNING id", id)
+		if err != nil {
+			return wrapError("delete_document", fmt.Errorf("failed to delete document embeddings: %w", err))
 		}
 	}
 
-	// 2. Delete document (Cascade will delete embeddings from DB)
-	_, err := s.db.ExecContext(ctx, "DELETE FROM documents WHERE id = ?", id)
+	// Delete document (FK CASCADE handles any remaining embeddings when no memory index is active).
+	_, err = tx.ExecContext(ctx, "DELETE FROM documents WHERE id = ?", id)
 	if err != nil {
 		return wrapError("delete_document", fmt.Errorf("failed to delete document: %w", err))
+	}
+
+	var syncInOrder func(func())
+	if len(ids) > 0 {
+		syncInOrder = s.ReserveIndexSync()
+		defer syncInOrder(nil)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return wrapError("delete_document", fmt.Errorf("failed to commit transaction: %w", err))
+	}
+	committed = true
+
+	// Remove deleted IDs from in-memory indexes in exact SQLite commit order.
+	if syncInOrder != nil {
+		unlock()
+		syncInOrder(func() {
+			s.mu.RLock()
+			defer s.mu.RUnlock()
+			if s.closed {
+				return
+			}
+			s.forgetIndexedIDs(ids)
+		})
 	}
 
 	return nil

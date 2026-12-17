@@ -32,9 +32,10 @@ const upsertEmbeddingSQL = `
 func (s *SQLiteStore) Upsert(ctx context.Context, emb *Embedding) error {
 	s.mu.RLock()
 	currentDim := s.config.VectorDim
+	closed := s.closed
 	s.mu.RUnlock()
 
-	if s.closed {
+	if closed {
 		return wrapError("upsert", ErrStoreClosed)
 	}
 
@@ -102,18 +103,29 @@ func (s *SQLiteStore) Upsert(ctx context.Context, emb *Embedding) error {
 
 	// Re-acquire read lock for database operations
 	s.mu.RLock()
-	defer s.mu.RUnlock()
+	locked := true
+	unlock := func() {
+		if locked {
+			locked = false
+			s.mu.RUnlock()
+		}
+	}
+	defer unlock()
 
-	// Determine collection ID
+	if s.closed {
+		return wrapError("upsert", ErrStoreClosed)
+	}
+
+	// Determine collection ID without recursively acquiring s.mu.RLock().
 	collectionID := emb.CollectionID
 	if collectionID == 0 {
 		// If no collection specified, use default or get by name
 		if emb.Collection != "" {
-			collection, err := s.GetCollection(ctx, emb.Collection)
+			id, err := lookupCollectionIDByNameSQLite(ctx, s.db, emb.Collection)
 			if err != nil {
 				return wrapError("upsert", fmt.Errorf("collection '%s' not found: %w", emb.Collection, err))
 			}
-			collectionID = collection.ID
+			collectionID = id
 		} else {
 			collectionID = 1 // Default collection
 		}
@@ -146,26 +158,47 @@ func (s *SQLiteStore) Upsert(ctx context.Context, emb *Embedding) error {
 		docID.Valid = true
 	}
 
-	_, err = s.db.ExecContext(ctx, upsertEmbeddingSQL, emb.ID, collectionID, vectorBytes, emb.Content, docID, metadataJSON, aclJSON)
+	if !s.hasMemoryIndex() {
+		_, err = s.db.ExecContext(ctx, upsertEmbeddingSQL, emb.ID, collectionID, vectorBytes, emb.Content, docID, metadataJSON, aclJSON)
+		if err != nil {
+			return wrapError("upsert", fmt.Errorf("failed to insert embedding: %w", err))
+		}
+		return nil
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return wrapError("upsert", fmt.Errorf("failed to begin transaction: %w", err))
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
+	_, err = tx.ExecContext(ctx, upsertEmbeddingSQL, emb.ID, collectionID, vectorBytes, emb.Content, docID, metadataJSON, aclJSON)
 	if err != nil {
 		return wrapError("upsert", fmt.Errorf("failed to insert embedding: %w", err))
 	}
 
-	// Update HNSW index if enabled
-	if s.config.HNSW.Enabled && s.hnswIndex != nil {
-		if err := s.hnswIndex.Upsert(emb.ID, emb.Vector); err != nil {
-			s.logger.Warn("failed to insert vector into HNSW index", "id", emb.ID, "error", err)
-		}
-	}
+	syncInOrder := s.ReserveIndexSync()
+	defer syncInOrder(nil)
 
-	// Update IVF index if enabled and trained
-	if s.config.IndexType == IndexTypeIVF && s.ivfIndex != nil && s.ivfIndex.Trained {
-		if err := s.ivfIndex.Add(emb.ID, emb.Vector); err != nil {
-			s.logger.Warn("failed to add vector to IVF index", "id", emb.ID, "error", err)
-		}
+	if err := tx.Commit(); err != nil {
+		return wrapError("upsert", fmt.Errorf("failed to commit transaction: %w", err))
 	}
+	committed = true
+	unlock()
 
-	s.binaryAdd(ctx, emb)
+	syncInOrder(func() {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		if s.closed {
+			return
+		}
+		s.upsertIndexesLocked(ctx, emb)
+	})
 
 	return nil
 }
@@ -173,7 +206,14 @@ func (s *SQLiteStore) Upsert(ctx context.Context, emb *Embedding) error {
 // UpsertBatch inserts or updates multiple embeddings in a transaction
 func (s *SQLiteStore) UpsertBatch(ctx context.Context, embs []*Embedding) error {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
+	locked := true
+	unlock := func() {
+		if locked {
+			locked = false
+			s.mu.RUnlock()
+		}
+	}
+	defer unlock()
 
 	if s.closed {
 		return wrapError("upsert_batch", ErrStoreClosed)
@@ -215,11 +255,21 @@ func (s *SQLiteStore) UpsertBatch(ctx context.Context, embs []*Embedding) error 
 	if err != nil {
 		return wrapError("upsert_batch", fmt.Errorf("failed to begin transaction: %w", err))
 	}
+	committed := false
 	defer func() {
-		if rollErr := tx.Rollback(); rollErr != nil {
-			s.logger.Warn("failed to rollback transaction during batch upsert", "error", rollErr)
+		if !committed {
+			if rollErr := tx.Rollback(); rollErr != nil {
+				s.logger.Warn("failed to rollback transaction during batch upsert", "error", rollErr)
+			}
 		}
 	}()
+
+	// Pre-resolve unique collection names once per batch on tx instead of
+	// issuing one SELECT per row (and avoiding recursive s.mu.RLock()).
+	colIDs, err := resolveCollectionIDsSQLite(ctx, tx, embs)
+	if err != nil {
+		return wrapError("upsert_batch", fmt.Errorf("failed to resolve collections: %w", err))
+	}
 
 	// Prepare statement
 	stmt, err := tx.PrepareContext(ctx, upsertEmbeddingSQL)
@@ -243,11 +293,11 @@ func (s *SQLiteStore) UpsertBatch(ctx context.Context, embs []*Embedding) error 
 		if collectionID == 0 {
 			// If no collection specified, use default or get by name
 			if emb.Collection != "" {
-				collection, err := s.GetCollection(ctx, emb.Collection)
-				if err != nil {
-					return wrapError("upsert_batch", fmt.Errorf("collection '%s' not found at index %d: %w", emb.Collection, i, err))
+				id, ok := colIDs[emb.Collection]
+				if !ok {
+					return wrapError("upsert_batch", fmt.Errorf("collection '%s' not found at index %d", emb.Collection, i))
 				}
-				collectionID = collection.ID
+				collectionID = id
 			} else {
 				collectionID = 1 // Default collection
 			}
@@ -285,42 +335,32 @@ func (s *SQLiteStore) UpsertBatch(ctx context.Context, embs []*Embedding) error 
 		}
 	}
 
+	hasMem := s.hasMemoryIndex()
+	var syncInOrder func(func())
+	if hasMem {
+		syncInOrder = s.ReserveIndexSync()
+		defer syncInOrder(nil)
+	}
+
 	// Commit transaction
 	if err := tx.Commit(); err != nil {
 		return wrapError("upsert_batch", fmt.Errorf("failed to commit transaction: %w", err))
 	}
+	committed = true
 
 	s.logger.Debug("batch upsert completed", "count", len(embs))
 
-	// Update HNSW index if enabled
-	if s.config.HNSW.Enabled && s.hnswIndex != nil {
-		var errorCount int
-		for _, emb := range embs {
-			if err := s.hnswIndex.Upsert(emb.ID, emb.Vector); err != nil {
-				s.logger.Warn("failed to insert vector into HNSW index during batch upsert", "id", emb.ID, "error", err)
-				errorCount++
+	if hasMem {
+		unlock()
+		syncInOrder(func() {
+			s.mu.RLock()
+			defer s.mu.RUnlock()
+			if s.closed {
+				return
 			}
-		}
-		if errorCount > 0 {
-			s.logger.Warn("some vectors failed to insert into HNSW index during batch upsert", "count", errorCount)
-		}
+			s.upsertIndexesLocked(ctx, embs...)
+		})
 	}
-
-	// Update IVF index if enabled and trained
-	if s.config.IndexType == IndexTypeIVF && s.ivfIndex != nil && s.ivfIndex.Trained {
-		var errorCount int
-		for _, emb := range embs {
-			if err := s.ivfIndex.Add(emb.ID, emb.Vector); err != nil {
-				s.logger.Warn("failed to add vector to IVF index during batch upsert", "id", emb.ID, "error", err)
-				errorCount++
-			}
-		}
-		if errorCount > 0 {
-			s.logger.Warn("some vectors failed to add to IVF index during batch upsert", "count", errorCount)
-		}
-	}
-
-	s.binaryAdd(ctx, embs...)
 
 	return nil
 }
@@ -331,9 +371,10 @@ func (s *SQLiteStore) UpsertBatch(ctx context.Context, embs []*Embedding) error 
 func (s *SQLiteStore) UpsertBatchWithAdapt(ctx context.Context, embs []*Embedding) error {
 	s.mu.RLock()
 	currentDim := s.config.VectorDim
+	closed := s.closed
 	s.mu.RUnlock()
 
-	if s.closed {
+	if closed {
 		return wrapError("upsert_batch_with_adapt", ErrStoreClosed)
 	}
 
@@ -377,7 +418,14 @@ func (s *SQLiteStore) UpsertBatchWithAdapt(ctx context.Context, embs []*Embeddin
 // Delete removes an embedding by ID
 func (s *SQLiteStore) Delete(ctx context.Context, id string) error {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
+	locked := true
+	unlock := func() {
+		if locked {
+			locked = false
+			s.mu.RUnlock()
+		}
+	}
+	defer unlock()
 
 	if s.closed {
 		return wrapError("delete", ErrStoreClosed)
@@ -387,7 +435,35 @@ func (s *SQLiteStore) Delete(ctx context.Context, id string) error {
 		return wrapError("delete", fmt.Errorf("ID cannot be empty"))
 	}
 
-	result, err := s.db.ExecContext(ctx, "DELETE FROM embeddings WHERE id = ?", id)
+	if !s.hasMemoryIndex() {
+		result, err := s.db.ExecContext(ctx, "DELETE FROM embeddings WHERE id = ?", id)
+		if err != nil {
+			return wrapError("delete", fmt.Errorf("failed to delete embedding: %w", err))
+		}
+
+		rowsAffected, err := result.RowsAffected()
+		if err != nil {
+			return wrapError("delete", fmt.Errorf("failed to get rows affected: %w", err))
+		}
+
+		if rowsAffected == 0 {
+			return wrapError("delete", ErrNotFound)
+		}
+		return nil
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return wrapError("delete", fmt.Errorf("failed to begin transaction: %w", err))
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
+	result, err := tx.ExecContext(ctx, "DELETE FROM embeddings WHERE id = ?", id)
 	if err != nil {
 		return wrapError("delete", fmt.Errorf("failed to delete embedding: %w", err))
 	}
@@ -401,21 +477,23 @@ func (s *SQLiteStore) Delete(ctx context.Context, id string) error {
 		return wrapError("delete", ErrNotFound)
 	}
 
-	// Update HNSW index if enabled
-	if s.config.HNSW.Enabled && s.hnswIndex != nil {
-		if err := s.hnswIndex.Delete(id); err != nil {
-			s.logger.Warn("failed to delete vector from HNSW index", "id", id, "error", err)
-		}
-	}
+	syncInOrder := s.ReserveIndexSync()
+	defer syncInOrder(nil)
 
-	// Update IVF index if enabled
-	if s.ivfIndex != nil {
-		if err := s.ivfIndex.Delete(id); err != nil {
-			s.logger.Warn("failed to delete vector from IVF index", "id", id, "error", err)
-		}
+	if err := tx.Commit(); err != nil {
+		return wrapError("delete", fmt.Errorf("failed to commit transaction: %w", err))
 	}
+	committed = true
+	unlock()
 
-	s.binaryDelete(id)
+	syncInOrder(func() {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		if s.closed {
+			return
+		}
+		s.forgetIndexedIDs([]string{id})
+	})
 
 	return nil
 }
@@ -423,7 +501,14 @@ func (s *SQLiteStore) Delete(ctx context.Context, id string) error {
 // DeleteByDocID removes all embeddings for a document
 func (s *SQLiteStore) DeleteByDocID(ctx context.Context, docID string) error {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
+	locked := true
+	unlock := func() {
+		if locked {
+			locked = false
+			s.mu.RUnlock()
+		}
+	}
+	defer unlock()
 
 	if s.closed {
 		return wrapError("delete_by_doc_id", ErrStoreClosed)
@@ -433,24 +518,67 @@ func (s *SQLiteStore) DeleteByDocID(ctx context.Context, docID string) error {
 		return wrapError("delete_by_doc_id", fmt.Errorf("doc ID cannot be empty"))
 	}
 
-	// The in-memory indexes answer with ids, so a deleted id left in one
-	// costs a result slot until the next rebuild; collect them before they
-	// are gone.
-	ids := s.idsToForget(ctx, s.db, "SELECT id FROM embeddings WHERE doc_id = ?", docID)
+	if !s.hasMemoryIndex() {
+		_, err := s.db.ExecContext(ctx, "DELETE FROM embeddings WHERE doc_id = ?", docID)
+		if err != nil {
+			return wrapError("delete_by_doc_id", fmt.Errorf("failed to delete embeddings: %w", err))
+		}
+		return nil
+	}
 
-	_, err := s.db.ExecContext(ctx, "DELETE FROM embeddings WHERE doc_id = ?", docID)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return wrapError("delete_by_doc_id", fmt.Errorf("failed to begin transaction: %w", err))
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
+	ids, err := deleteReturningIDs(ctx, tx, "DELETE FROM embeddings WHERE doc_id = ? RETURNING id", docID)
 	if err != nil {
 		return wrapError("delete_by_doc_id", fmt.Errorf("failed to delete embeddings: %w", err))
 	}
-	s.forgetIndexedIDs(ids)
+
+	var syncInOrder func(func())
+	if len(ids) > 0 {
+		syncInOrder = s.ReserveIndexSync()
+		defer syncInOrder(nil)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return wrapError("delete_by_doc_id", fmt.Errorf("failed to commit transaction: %w", err))
+	}
+	committed = true
+
+	if syncInOrder != nil {
+		unlock()
+		syncInOrder(func() {
+			s.mu.RLock()
+			defer s.mu.RUnlock()
+			if s.closed {
+				return
+			}
+			s.forgetIndexedIDs(ids)
+		})
+	}
 
 	return nil
 }
 
-// DeleteBatch removes multiple embeddings by their IDs in a single operation
+// DeleteBatch removes multiple embeddings by their IDs in a single transaction
 func (s *SQLiteStore) DeleteBatch(ctx context.Context, ids []string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	locked := true
+	unlock := func() {
+		if locked {
+			locked = false
+			s.mu.RUnlock()
+		}
+	}
+	defer unlock()
 
 	if s.closed {
 		return wrapError("delete_batch", ErrStoreClosed)
@@ -472,10 +600,21 @@ func (s *SQLiteStore) DeleteBatch(ctx context.Context, ids []string) error {
 		return nil
 	}
 
-	// 1. Delete from SQLite
+	// 1. Delete all chunks inside a single SQLite transaction.
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return wrapError("delete_batch", fmt.Errorf("failed to begin transaction: %w", err))
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
 	// Use chunks to avoid SQLite parameter limit (default 999)
 	totalRowsAffected := int64(0)
-	chunkSize := 500
+	const chunkSize = 500
 	for i := 0; i < len(validIDs); i += chunkSize {
 		end := i + chunkSize
 		if end > len(validIDs) {
@@ -491,7 +630,7 @@ func (s *SQLiteStore) DeleteBatch(ctx context.Context, ids []string) error {
 		}
 
 		query := fmt.Sprintf("DELETE FROM embeddings WHERE id IN (%s)", strings.Join(placeholders, ","))
-		result, err := s.db.ExecContext(ctx, query, args...)
+		result, err := tx.ExecContext(ctx, query, args...)
 		if err != nil {
 			return wrapError("delete_batch", fmt.Errorf("failed to delete chunk: %w", err))
 		}
@@ -508,23 +647,30 @@ func (s *SQLiteStore) DeleteBatch(ctx context.Context, ids []string) error {
 		return wrapError("delete_batch", ErrNotFound)
 	}
 
-	// 2. Delete from Memory Indexes
-	if s.hnswIndex != nil {
-		for _, id := range validIDs {
-			if err := s.hnswIndex.Delete(id); err != nil {
-				s.logger.Warn("failed to delete vector from HNSW index during batch delete", "id", id, "error", err)
-			}
-		}
+	hasMem := s.hasMemoryIndex()
+	var syncInOrder func(func())
+	if hasMem {
+		syncInOrder = s.ReserveIndexSync()
+		defer syncInOrder(nil)
 	}
 
-	if s.ivfIndex != nil {
-		for _, id := range validIDs {
-			if err := s.ivfIndex.Delete(id); err != nil {
-				s.logger.Warn("failed to delete vector from IVF index during batch delete", "id", id, "error", err)
-			}
-		}
+	if err := tx.Commit(); err != nil {
+		return wrapError("delete_batch", fmt.Errorf("failed to commit transaction: %w", err))
 	}
-	s.binaryDelete(validIDs...)
+	committed = true
+
+	// 2. Delete from Memory Indexes in exact SQLite commit order.
+	if hasMem {
+		unlock()
+		syncInOrder(func() {
+			s.mu.RLock()
+			defer s.mu.RUnlock()
+			if s.closed {
+				return
+			}
+			s.forgetIndexedIDs(validIDs)
+		})
+	}
 
 	s.logger.Debug("batch delete completed", "deleted", totalRowsAffected)
 
@@ -537,8 +683,15 @@ func (s *SQLiteStore) DeleteByFilter(ctx context.Context, filter *MetadataFilter
 		return wrapError("delete_by_filter", fmt.Errorf("filter cannot be empty"))
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	locked := true
+	unlock := func() {
+		if locked {
+			locked = false
+			s.mu.RUnlock()
+		}
+	}
+	defer unlock()
 
 	if s.closed {
 		return wrapError("delete_by_filter", ErrStoreClosed)
@@ -550,52 +703,63 @@ func (s *SQLiteStore) DeleteByFilter(ctx context.Context, filter *MetadataFilter
 		return wrapError("delete_by_filter", fmt.Errorf("failed to build filter"))
 	}
 
-	// First, get the IDs that will be deleted (for index cleanup)
-	idQuery := fmt.Sprintf("SELECT id FROM embeddings WHERE %s", whereClause)
-	rows, err := s.db.QueryContext(ctx, idQuery, params...)
-	if err != nil {
-		return wrapError("delete_by_filter", fmt.Errorf("failed to query embeddings: %w", err))
-	}
-
-	var idsToDelete []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err == nil {
-			idsToDelete = append(idsToDelete, id)
+	// Single-pass DELETE ... RETURNING id inside a transaction when in-memory
+	// indexes need cleanup; plain DELETE otherwise.
+	if !s.hasMemoryIndex() {
+		deleteQuery := fmt.Sprintf("DELETE FROM embeddings WHERE %s", whereClause)
+		res, err := s.db.ExecContext(ctx, deleteQuery, params...)
+		if err != nil {
+			return wrapError("delete_by_filter", fmt.Errorf("failed to delete embeddings: %w", err))
 		}
-	}
-	if closeErr := rows.Close(); closeErr != nil {
-		s.logger.Warn("failed to close rows during delete by filter", "error", closeErr)
-	}
-
-	if len(idsToDelete) == 0 {
-		return nil // Nothing to delete
+		if n, err := res.RowsAffected(); err == nil {
+			s.logger.Debug("delete by filter completed", "deleted", n)
+		}
+		return nil
 	}
 
-	// Now delete the embeddings
-	deleteQuery := fmt.Sprintf("DELETE FROM embeddings WHERE %s", whereClause)
-	_, err = s.db.ExecContext(ctx, deleteQuery, params...)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return wrapError("delete_by_filter", fmt.Errorf("failed to begin transaction: %w", err))
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
+	deleteQuery := fmt.Sprintf("DELETE FROM embeddings WHERE %s RETURNING id", whereClause)
+	idsToDelete, err := deleteReturningIDs(ctx, tx, deleteQuery, params...)
 	if err != nil {
 		return wrapError("delete_by_filter", fmt.Errorf("failed to delete embeddings: %w", err))
 	}
 
-	// Update Memory Indexes
-	if s.hnswIndex != nil {
-		for _, id := range idsToDelete {
-			if err := s.hnswIndex.Delete(id); err != nil {
-				s.logger.Warn("failed to delete vector from HNSW index during filter delete", "id", id, "error", err)
-			}
+	if len(idsToDelete) == 0 {
+		if err := tx.Commit(); err != nil {
+			return wrapError("delete_by_filter", fmt.Errorf("failed to commit transaction: %w", err))
 		}
+		committed = true
+		return nil // Nothing to delete
 	}
 
-	if s.ivfIndex != nil {
-		for _, id := range idsToDelete {
-			if err := s.ivfIndex.Delete(id); err != nil {
-				s.logger.Warn("failed to delete vector from IVF index during filter delete", "id", id, "error", err)
-			}
-		}
+	syncInOrder := s.ReserveIndexSync()
+	defer syncInOrder(nil)
+
+	if err := tx.Commit(); err != nil {
+		return wrapError("delete_by_filter", fmt.Errorf("failed to commit transaction: %w", err))
 	}
-	s.binaryDelete(idsToDelete...)
+	committed = true
+	unlock()
+
+	// Update Memory Indexes in exact SQLite commit order.
+	syncInOrder(func() {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		if s.closed {
+			return
+		}
+		s.forgetIndexedIDs(idsToDelete)
+	})
 
 	s.logger.Debug("delete by filter completed", "deleted", len(idsToDelete))
 
@@ -605,18 +769,66 @@ func (s *SQLiteStore) DeleteByFilter(ctx context.Context, filter *MetadataFilter
 // Clear removes all embeddings from the store
 func (s *SQLiteStore) Clear(ctx context.Context) error {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
+	locked := true
+	unlock := func() {
+		if locked {
+			locked = false
+			s.mu.RUnlock()
+		}
+	}
+	defer unlock()
 
 	if s.closed {
 		return wrapError("clear", ErrStoreClosed)
 	}
 
-	ids := s.idsToForget(ctx, s.db, "SELECT id FROM embeddings")
-	_, err := s.db.ExecContext(ctx, "DELETE FROM embeddings")
+	if !s.hasMemoryIndex() {
+		_, err := s.db.ExecContext(ctx, "DELETE FROM embeddings")
+		if err != nil {
+			return wrapError("clear", fmt.Errorf("failed to clear embeddings: %w", err))
+		}
+		s.logger.Info("cleared all embeddings")
+		return nil
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return wrapError("clear", fmt.Errorf("failed to begin transaction: %w", err))
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
+	ids, err := deleteReturningIDs(ctx, tx, "DELETE FROM embeddings RETURNING id")
 	if err != nil {
 		return wrapError("clear", fmt.Errorf("failed to clear embeddings: %w", err))
 	}
-	s.forgetIndexedIDs(ids)
+
+	var syncInOrder func(func())
+	if len(ids) > 0 {
+		syncInOrder = s.ReserveIndexSync()
+		defer syncInOrder(nil)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return wrapError("clear", fmt.Errorf("failed to commit transaction: %w", err))
+	}
+	committed = true
+
+	if syncInOrder != nil {
+		unlock()
+		syncInOrder(func() {
+			s.mu.RLock()
+			defer s.mu.RUnlock()
+			if s.closed {
+				return
+			}
+			s.forgetIndexedIDs(ids)
+		})
+	}
 
 	s.logger.Info("cleared all embeddings")
 
@@ -626,7 +838,14 @@ func (s *SQLiteStore) Clear(ctx context.Context) error {
 // ClearByDocID removes all embeddings for specific document IDs
 func (s *SQLiteStore) ClearByDocID(ctx context.Context, docIDs []string) error {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
+	locked := true
+	unlock := func() {
+		if locked {
+			locked = false
+			s.mu.RUnlock()
+		}
+	}
+	defer unlock()
 
 	if s.closed {
 		return wrapError("clear_by_doc_id", ErrStoreClosed)
@@ -641,41 +860,71 @@ func (s *SQLiteStore) ClearByDocID(ctx context.Context, docIDs []string) error {
 	if err != nil {
 		return wrapError("clear_by_doc_id", fmt.Errorf("failed to begin transaction: %w", err))
 	}
+	committed := false
 	defer func() {
-		if rollErr := tx.Rollback(); rollErr != nil {
-			s.logger.Warn("failed to rollback transaction during clear by doc ID", "error", rollErr)
+		if !committed {
+			if rollErr := tx.Rollback(); rollErr != nil {
+				s.logger.Warn("failed to rollback transaction during clear by doc ID", "error", rollErr)
+			}
 		}
 	}()
 
-	// Prepare statement for deletion
-	stmt, err := tx.PrepareContext(ctx, "DELETE FROM embeddings WHERE doc_id = ?")
-	if err != nil {
-		return wrapError("clear_by_doc_id", fmt.Errorf("failed to prepare statement: %w", err))
-	}
-	defer func() {
-		if closeErr := stmt.Close(); closeErr != nil {
-			s.logger.Warn("failed to close statement during clear by doc ID", "error", closeErr)
-		}
-	}()
-
-	// Execute deletion for each doc ID
 	var ids []string
-	for _, docID := range docIDs {
-		if docID == "" {
-			continue // Skip empty doc IDs
+	if s.hasMemoryIndex() {
+		for _, docID := range docIDs {
+			if docID == "" {
+				continue // Skip empty doc IDs
+			}
+			deletedIDs, err := deleteReturningIDs(ctx, tx, "DELETE FROM embeddings WHERE doc_id = ? RETURNING id", docID)
+			if err != nil {
+				return wrapError("clear_by_doc_id", fmt.Errorf("failed to delete embeddings for doc_id %s: %w", docID, err))
+			}
+			ids = append(ids, deletedIDs...)
 		}
-		ids = append(ids, s.idsToForget(ctx, tx, "SELECT id FROM embeddings WHERE doc_id = ?", docID)...)
-		_, err = stmt.ExecContext(ctx, docID)
+	} else {
+		stmt, err := tx.PrepareContext(ctx, "DELETE FROM embeddings WHERE doc_id = ?")
 		if err != nil {
-			return wrapError("clear_by_doc_id", fmt.Errorf("failed to delete embeddings for doc_id %s: %w", docID, err))
+			return wrapError("clear_by_doc_id", fmt.Errorf("failed to prepare statement: %w", err))
 		}
+		defer func() {
+			if closeErr := stmt.Close(); closeErr != nil {
+				s.logger.Warn("failed to close statement during clear by doc ID", "error", closeErr)
+			}
+		}()
+
+		for _, docID := range docIDs {
+			if docID == "" {
+				continue // Skip empty doc IDs
+			}
+			if _, err := stmt.ExecContext(ctx, docID); err != nil {
+				return wrapError("clear_by_doc_id", fmt.Errorf("failed to delete embeddings for doc_id %s: %w", docID, err))
+			}
+		}
+	}
+
+	var syncInOrder func(func())
+	if len(ids) > 0 {
+		syncInOrder = s.ReserveIndexSync()
+		defer syncInOrder(nil)
 	}
 
 	// Commit transaction
 	if err := tx.Commit(); err != nil {
 		return wrapError("clear_by_doc_id", fmt.Errorf("failed to commit transaction: %w", err))
 	}
-	s.forgetIndexedIDs(ids)
+	committed = true
+
+	if syncInOrder != nil {
+		unlock()
+		syncInOrder(func() {
+			s.mu.RLock()
+			defer s.mu.RUnlock()
+			if s.closed {
+				return
+			}
+			s.forgetIndexedIDs(ids)
+		})
+	}
 
 	s.logger.Debug("cleared embeddings by doc IDs", "count", len(docIDs))
 

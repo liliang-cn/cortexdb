@@ -260,7 +260,8 @@ func (s *PostgresStore) Upsert(ctx context.Context, emb *Embedding) error {
 }
 
 // UpsertBatch writes in one transaction: a half-written batch would leave the
-// caller with no way to know which half.
+// caller with no way to know which half. Unique collection names are resolved
+// once per batch and inserts are issued as chunked multi-row VALUES statements.
 func (s *PostgresStore) UpsertBatch(ctx context.Context, embs []*Embedding) error {
 	if len(embs) == 0 {
 		return nil
@@ -271,6 +272,12 @@ func (s *PostgresStore) UpsertBatch(ctx context.Context, embs []*Embedding) erro
 	}
 	defer tx.Rollback()
 
+	colIDs, err := pgResolveCollectionIDs(ctx, tx, embs)
+	if err != nil {
+		return err
+	}
+
+	rows := make([]pgUpsertRow, 0, len(embs))
 	for _, emb := range embs {
 		if emb == nil || emb.ID == "" || len(emb.Vector) == 0 {
 			return fmt.Errorf("invalid embedding in batch")
@@ -283,24 +290,30 @@ func (s *PostgresStore) UpsertBatch(ctx context.Context, embs []*Embedding) erro
 		if err != nil {
 			return err
 		}
-		collection, err := pgLookupCollectionID(ctx, tx, emb)
-		if err != nil {
-			return err
+		collection := emb.CollectionID
+		if collection == 0 {
+			if emb.Collection != "" {
+				id, ok := colIDs[emb.Collection]
+				if !ok {
+					return fmt.Errorf("collection %q not found", emb.Collection)
+				}
+				collection = id
+			} else {
+				collection = 1
+			}
 		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO embeddings (id, collection_id, vector, content, doc_id, metadata, acl)
-			VALUES ($1, $2, $3, $4, $5, $6, $7)
-			ON CONFLICT (id) DO UPDATE SET
-				collection_id = EXCLUDED.collection_id,
-				vector        = EXCLUDED.vector,
-				content       = EXCLUDED.content,
-				doc_id        = EXCLUDED.doc_id,
-				metadata      = EXCLUDED.metadata,
-				acl           = EXCLUDED.acl`,
-			emb.ID, collection, PgVectorLiteral(emb.Vector), emb.Content,
-			nullIfEmpty(emb.DocID), meta, acl); err != nil {
-			return err
-		}
+		rows = append(rows, pgUpsertRow{
+			id:           emb.ID,
+			collectionID: collection,
+			vector:       PgVectorLiteral(emb.Vector),
+			content:      emb.Content,
+			docID:        nullIfEmpty(emb.DocID),
+			meta:         meta,
+			acl:          acl,
+		})
+	}
+	if err := pgExecUpsertBatch(ctx, tx, rows); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

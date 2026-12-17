@@ -17,7 +17,42 @@ func (s *SQLiteStore) SyncDeletedEmbeddingIDs(_ context.Context, ids []string) {
 	// and every new search wait behind it.
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	if s.closed {
+		return
+	}
 	s.forgetIndexedIDs(ids)
+}
+
+// upsertIndexesLocked updates all enabled in-memory indexes for committed
+// embeddings. Caller must hold s.mu (read or write).
+func (s *SQLiteStore) upsertIndexesLocked(ctx context.Context, embs ...*Embedding) {
+	if len(embs) == 0 {
+		return
+	}
+
+	if s.config.HNSW.Enabled && s.hnswIndex != nil {
+		for _, emb := range embs {
+			if emb == nil || emb.ID == "" {
+				continue
+			}
+			if err := s.hnswIndex.Upsert(emb.ID, emb.Vector); err != nil {
+				s.logger.Warn("failed to insert vector into HNSW index", "id", emb.ID, "error", err)
+			}
+		}
+	}
+
+	if s.config.IndexType == IndexTypeIVF && s.ivfIndex != nil && s.ivfIndex.Trained {
+		for _, emb := range embs {
+			if emb == nil || emb.ID == "" {
+				continue
+			}
+			if err := s.ivfIndex.Add(emb.ID, emb.Vector); err != nil {
+				s.logger.Warn("failed to add vector to IVF index", "id", emb.ID, "error", err)
+			}
+		}
+	}
+
+	s.binaryAdd(ctx, embs...)
 }
 
 // forgetIndexedIDs drops ids from every in-memory index. Each index locks
@@ -31,7 +66,9 @@ func (s *SQLiteStore) forgetIndexedIDs(ids []string) {
 			if id == "" {
 				continue
 			}
-			_ = s.hnswIndex.Delete(id)
+			if err := s.hnswIndex.Delete(id); err != nil {
+				s.logger.Warn("failed to delete vector from HNSW index", "id", id, "error", err)
+			}
 		}
 	}
 	if s.ivfIndex != nil {
@@ -39,45 +76,52 @@ func (s *SQLiteStore) forgetIndexedIDs(ids []string) {
 			if id == "" {
 				continue
 			}
-			_ = s.ivfIndex.Delete(id)
+			if err := s.ivfIndex.Delete(id); err != nil {
+				s.logger.Warn("failed to delete vector from IVF index", "id", id, "error", err)
+			}
 		}
 	}
 	s.binaryDelete(ids...)
 }
 
-// hasMemoryIndex reports whether any index lives in memory beside the table,
-// so a delete has ids to tell it about.
+// hasMemoryIndex reports whether any index lives in memory beside the table
+// (including binary search before its first lazy insert), so a delete always
+// collects ids to drop and serializes index syncs with upserts.
 func (s *SQLiteStore) hasMemoryIndex() bool {
-	return s.hnswIndex != nil || s.ivfIndex != nil || s.currentBinaryIndex() != nil
+	return s.hnswIndex != nil || s.ivfIndex != nil || s.binaryEnabled() || s.currentBinaryIndex() != nil
+}
+
+// deleteReturningIDs runs a DELETE ... RETURNING id statement inside tx and
+// returns every deleted ID. Any scan, iteration, or close error is returned so
+// the caller rolls back tx rather than leaving committed deletes out of
+// in-memory indexes.
+func deleteReturningIDs(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	return ids, nil
 }
 
 // queryer is what both *sql.DB and *sql.Tx answer.
 type queryer interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
-}
-
-// idsToForget lists the embedding ids a delete is about to remove, for the
-// in-memory indexes to drop after it. A delete by document, collection or
-// everything used to leave its ids in the HNSW index: searches spent result
-// slots on rows that no longer existed, and every snapshot kept them.
-func (s *SQLiteStore) idsToForget(ctx context.Context, q queryer, query string, args ...any) []string {
-	if !s.hasMemoryIndex() {
-		return nil
-	}
-	rows, err := q.QueryContext(ctx, query, args...)
-	if err != nil {
-		s.logger.Warn("failed to list ids for index removal", "error", err)
-		return nil
-	}
-	defer func() { _ = rows.Close() }()
-	var ids []string
-	for rows.Next() {
-		var id string
-		if rows.Scan(&id) == nil {
-			ids = append(ids, id)
-		}
-	}
-	return ids
 }
 
 // ReserveIndexSync takes the next place in the order the in-memory indexes

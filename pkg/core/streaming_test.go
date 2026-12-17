@@ -565,3 +565,59 @@ func TestStreamingWithProgress(t *testing.T) {
 
 	t.Logf("Received %d progress updates", len(progressUpdates))
 }
+
+// A row that does not scan is skipped. A page of nothing else used to look like
+// the end of the table.
+func TestStreamSearchPagesPastRowsItCannotScan(t *testing.T) {
+	for _, tc := range []struct {
+		name, damage string
+		want         int
+	}{
+		{"null metadata", `UPDATE embeddings SET metadata = NULL WHERE id BETWEEN 'e10' AND 'e14'`, 30},
+		{"collection id that is no number", `UPDATE embeddings SET collection_id = 'x' WHERE id BETWEEN 'e10' AND 'e14'`, 25},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			config := DefaultConfig()
+			config.Path = t.TempDir() + "/stream.db"
+			config.VectorDim = 4
+			store, err := NewWithConfig(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = store.Close() }()
+			if err := store.Init(ctx); err != nil {
+				t.Fatal(err)
+			}
+			for i := range 30 {
+				if err := store.Upsert(ctx, &Embedding{ID: fmt.Sprintf("e%02d", i), Vector: []float32{1, 0, 0, float32(i)}, Content: "c"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			conn, err := store.db.Conn(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, stmt := range []string{`PRAGMA foreign_keys = OFF`, tc.damage, `PRAGMA foreign_keys = ON`} {
+				if _, err := conn.ExecContext(ctx, stmt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_ = conn.Close()
+
+			stream, err := store.StreamSearch(ctx, []float32{1, 0, 0, 1}, StreamingOptions{
+				SearchOptions: SearchOptions{TopK: 30}, BatchSize: 5, MaxLatency: 10 * time.Second,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := 0
+			for range stream {
+				got++
+			}
+			if got != tc.want {
+				t.Fatalf("streamed %d rows, want %d", got, tc.want)
+			}
+		})
+	}
+}

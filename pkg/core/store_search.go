@@ -17,9 +17,10 @@ import (
 func (s *SQLiteStore) Search(ctx context.Context, query []float32, opts SearchOptions) ([]ScoredEmbedding, error) {
 	s.mu.RLock()
 	storeDim := s.config.VectorDim
+	closed := s.closed
 	s.mu.RUnlock()
 
-	if s.closed {
+	if closed {
 		return nil, wrapError("search", ErrStoreClosed)
 	}
 
@@ -37,6 +38,10 @@ func (s *SQLiteStore) Search(ctx context.Context, query []float32, opts SearchOp
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+
+	if s.closed {
+		return nil, wrapError("search", ErrStoreClosed)
+	}
 
 	if err := s.validateSearchInput(query, opts); err != nil {
 		return nil, wrapError("search", err)
@@ -73,9 +78,17 @@ func (s *SQLiteStore) Search(ctx context.Context, query []float32, opts SearchOp
 // best TopK as it goes. Collecting all rows first and sorting them, as
 // fetchCandidates + scoreCandidates do, holds the whole table — vectors,
 // content and metadata — in memory for the length of one query.
+//
+// When QueryText is empty and no metadata Filter is set, it runs a two-phase
+// scan: phase 1 reads only (id, vector), decoding into a single reusable
+// scratch []float32 buffer while maintaining a bounded top-K heap; phase 2
+// batch-fetches full rows only for the final TopK winners.
 func (s *SQLiteStore) searchLinearTopK(ctx context.Context, query []float32, opts SearchOptions) ([]ScoredEmbedding, error) {
 	if opts.TopK <= 0 {
 		opts.TopK = 10
+	}
+	if opts.QueryText == "" && len(opts.Filter) == 0 {
+		return s.searchLinearTwoPhase(ctx, query, opts)
 	}
 	querySQL, args := s.buildSearchQuery(opts)
 	if ids := chunkset.JSON(ctx); ids != "" {
@@ -123,6 +136,117 @@ func (s *SQLiteStore) searchLinearTopK(ctx context.Context, query []float32, opt
 	return out, nil
 }
 
+// searchLinearTwoPhase scans only (id, vector) with a reusable decode buffer,
+// retains a bounded top-K heap of (id, score), and batch-fetches full rows for
+// only the final TopK winners.
+func (s *SQLiteStore) searchLinearTwoPhase(ctx context.Context, query []float32, opts SearchOptions) ([]ScoredEmbedding, error) {
+	querySQL := "SELECT e.id, e.vector FROM embeddings e"
+	var args []any
+	var conditions []string
+	if opts.Collection != "" {
+		conditions = append(conditions, "e.collection_id = (SELECT id FROM collections WHERE name = ?)")
+		args = append(args, opts.Collection)
+	}
+	ids := chunkset.JSON(ctx)
+	if ids != "" {
+		conditions = append(conditions, "e.id IN (SELECT value FROM json_each(?))")
+		args = append(args, ids)
+	}
+	if len(conditions) > 0 {
+		querySQL += " WHERE " + strings.Join(conditions, " AND ")
+	}
+	if ids != "" {
+		querySQL += " ORDER BY e.id"
+	}
+
+	rows, err := s.db.QueryContext(ctx, querySQL, args...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query embeddings: %w", err)
+	}
+
+	best := make(scoredIDMinHeap, 0, min(opts.TopK, topKHeapStart))
+	scratch := make([]float32, 0, len(query))
+	var id string
+	var vectorBytes []byte
+	for rows.Next() {
+		if err := rows.Scan(&id, &vectorBytes); err != nil {
+			s.logger.Warn("failed to scan embedding during linear search", "error", err)
+			continue
+		}
+		vec, err := encoding.DecodeVectorInto(scratch, vectorBytes)
+		if err != nil {
+			s.logger.Warn("failed to decode vector during linear search", "error", err)
+			continue
+		}
+		scratch = vec
+		score := s.similarityFn(query, vec)
+		if opts.Threshold > 0 && score < opts.Threshold {
+			continue
+		}
+		if len(best) < opts.TopK {
+			heap.Push(&best, scoredID{id: id, score: score})
+		} else if score > best[0].score {
+			best[0] = scoredID{id: id, score: score}
+			heap.Fix(&best, 0)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, fmt.Errorf("error iterating rows: %w", err)
+	}
+	_ = rows.Close()
+
+	if len(best) == 0 {
+		return []ScoredEmbedding{}, nil
+	}
+
+	winners := make([]scoredID, len(best))
+	winnerIDs := make([]string, len(best))
+	for i := len(winners) - 1; i >= 0; i-- {
+		w := heap.Pop(&best).(scoredID)
+		winners[i] = w
+		winnerIDs[i] = w.id
+	}
+
+	fetched, err := s.fetchEmbeddingsByIDs(ctx, winnerIDs)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]ScoredEmbedding, len(fetched))
+	for _, emb := range fetched {
+		byID[emb.ID] = emb
+	}
+
+	out := make([]ScoredEmbedding, 0, len(winners))
+	for _, w := range winners {
+		emb, ok := byID[w.id]
+		if !ok {
+			continue // deleted between scan and fetch
+		}
+		emb.Score = w.score
+		out = append(out, emb)
+	}
+	return out, nil
+}
+
+type scoredID struct {
+	id    string
+	score float64
+}
+
+type scoredIDMinHeap []scoredID
+
+func (h scoredIDMinHeap) Len() int           { return len(h) }
+func (h scoredIDMinHeap) Less(i, j int) bool { return h[i].score < h[j].score }
+func (h scoredIDMinHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *scoredIDMinHeap) Push(x any)        { *h = append(*h, x.(scoredID)) }
+func (h *scoredIDMinHeap) Pop() any {
+	old := *h
+	x := old[len(old)-1]
+	*h = old[:len(old)-1]
+	return x
+}
+
 // topKHeapStart is the room a scan sets aside before it reads a row.
 const topKHeapStart = 64
 
@@ -145,9 +269,10 @@ func (h *scoredMinHeap) Pop() any {
 func (s *SQLiteStore) SearchWithFilter(ctx context.Context, query []float32, opts SearchOptions, metadataFilters map[string]interface{}) ([]ScoredEmbedding, error) {
 	s.mu.RLock()
 	storeDim := s.config.VectorDim
+	closed := s.closed
 	s.mu.RUnlock()
 
-	if s.closed {
+	if closed {
 		return nil, wrapError("searchWithFilter", ErrStoreClosed)
 	}
 
@@ -165,6 +290,10 @@ func (s *SQLiteStore) SearchWithFilter(ctx context.Context, query []float32, opt
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+
+	if s.closed {
+		return nil, wrapError("searchWithFilter", ErrStoreClosed)
+	}
 
 	if err := s.validateSearchInput(query, opts); err != nil {
 		return nil, wrapError("searchWithFilter", err)
@@ -356,49 +485,59 @@ func (s *SQLiteStore) processCandidates(query []float32, candidates []ScoredEmbe
 	return results, nil
 }
 
-// fetchEmbeddingsByIDs fetches embeddings by their IDs
+// fetchEmbeddingsByIDs fetches embeddings by their IDs in SQLite-safe chunks.
 func (s *SQLiteStore) fetchEmbeddingsByIDs(ctx context.Context, ids []string) ([]ScoredEmbedding, error) {
 	if len(ids) == 0 {
 		return []ScoredEmbedding{}, nil
 	}
 
-	// Build IN clause for SQL query
-	placeholders := make([]string, len(ids))
-	args := make([]interface{}, len(ids))
-	for i, id := range ids {
-		placeholders[i] = "?"
-		args[i] = id
-	}
+	candidates := make([]ScoredEmbedding, 0, len(ids))
+	const chunkSize = 500
+	for start := 0; start < len(ids); start += chunkSize {
+		end := start + chunkSize
+		if end > len(ids) {
+			end = len(ids)
+		}
+		chunk := ids[start:end]
 
-	query := fmt.Sprintf(
-		"SELECT e.id, e.collection_id, c.name, e.vector, e.content, e.doc_id, e.metadata "+
-			"FROM embeddings e "+
-			"LEFT JOIN collections c ON e.collection_id = c.id "+
-			"WHERE e.id IN (%s)",
-		strings.Join(placeholders, ","),
-	)
+		// Build IN clause for SQL query
+		placeholders := make([]string, len(chunk))
+		args := make([]interface{}, len(chunk))
+		for i, id := range chunk {
+			placeholders[i] = "?"
+			args[i] = id
+		}
 
-	rows, err := s.db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("failed to query embeddings by IDs: %w", err)
-	}
-	defer func() {
+		query := fmt.Sprintf(
+			"SELECT e.id, e.collection_id, c.name, e.vector, e.content, e.doc_id, e.metadata "+
+				"FROM embeddings e "+
+				"LEFT JOIN collections c ON e.collection_id = c.id "+
+				"WHERE e.id IN (%s)",
+			strings.Join(placeholders, ","),
+		)
+
+		rows, err := s.db.QueryContext(ctx, query, args...)
+		if err != nil {
+			return nil, fmt.Errorf("failed to query embeddings by IDs: %w", err)
+		}
+		for rows.Next() {
+			candidate, err := s.scanEmbedding(rows)
+			if err != nil {
+				s.logger.Warn("failed to scan embedding during fetch by IDs", "error", err)
+				continue // Skip invalid embeddings
+			}
+			candidates = append(candidates, candidate)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
 		if closeErr := rows.Close(); closeErr != nil {
 			s.logger.Warn("failed to close rows during fetch embeddings by IDs", "error", closeErr)
 		}
-	}()
-
-	var candidates []ScoredEmbedding
-	for rows.Next() {
-		candidate, err := s.scanEmbedding(rows)
-		if err != nil {
-			s.logger.Warn("failed to scan embedding during fetch by IDs", "error", err)
-			continue // Skip invalid embeddings
-		}
-		candidates = append(candidates, candidate)
 	}
 
-	return candidates, rows.Err()
+	return candidates, nil
 }
 
 // validateSearchInput validates search input parameters
