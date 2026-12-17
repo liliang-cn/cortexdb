@@ -63,6 +63,30 @@ func (g *GraphStore) HybridSearch(ctx context.Context, query *HybridQuery) ([]*H
 		}
 	}
 
+	// Batch-fetch any result nodes not already in nodeCache to avoid N+1 GetNode calls.
+	var missingIDs []string
+	for nodeID := range vectorResults {
+		if _, ok := nodeCache[nodeID]; !ok {
+			missingIDs = append(missingIDs, nodeID)
+		}
+	}
+	for nodeID := range graphResults {
+		if _, ok := nodeCache[nodeID]; !ok {
+			if _, inVec := vectorResults[nodeID]; !inVec {
+				missingIDs = append(missingIDs, nodeID)
+			}
+		}
+	}
+	if len(missingIDs) > 0 {
+		fetched, err := g.getNodesByIDs(ctx, missingIDs)
+		if err != nil {
+			return nil, fmt.Errorf("failed to batch fetch nodes: %w", err)
+		}
+		for id, n := range fetched {
+			nodeCache[id] = n
+		}
+	}
+
 	// Phase 3: Combine scores
 	nodeScores := make(map[string]*HybridResult)
 
@@ -70,12 +94,7 @@ func (g *GraphStore) HybridSearch(ctx context.Context, query *HybridQuery) ([]*H
 	for nodeID, vectorScore := range vectorResults {
 		node, ok := nodeCache[nodeID]
 		if !ok {
-			var err error
-			node, err = g.GetNode(ctx, nodeID)
-			if err != nil {
-				continue
-			}
-			nodeCache[nodeID] = node
+			continue
 		}
 
 		result := &HybridResult{
@@ -104,12 +123,7 @@ func (g *GraphStore) HybridSearch(ctx context.Context, query *HybridQuery) ([]*H
 		if _, exists := nodeScores[nodeID]; !exists {
 			node, ok := nodeCache[nodeID]
 			if !ok {
-				var err error
-				node, err = g.GetNode(ctx, nodeID)
-				if err != nil {
-					continue
-				}
-				nodeCache[nodeID] = node
+				continue
 			}
 
 			result := &HybridResult{
@@ -212,20 +226,70 @@ func (g *GraphStore) SimilarityInGraph(ctx context.Context, nodeID string, opts 
 		return []*HybridResult{}, nil
 	}
 
-	// Get all nodes
-	allNodes, err := g.GetAllNodes(ctx, nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get nodes: %w", err)
+	simFn := g.store.GetSimilarityFunc()
+	var candidates []*GraphNode
+	if opts.TopK > 0 && !ReadOptionsFrom(ctx).IsAsOf() && isCosineSimilarity(simFn) {
+		if g.vecCap.Enabled && mirrorable(node.Vector, g.vecCap.Dimensions) {
+			limit := opts.TopK*5 + 1
+			if limit < 50 {
+				limit = 50
+			}
+			nodes, err := g.pgVectorCandidates(ctx, &HybridQuery{Vector: node.Vector, TopK: opts.TopK + 1}, limit)
+			if err != nil {
+				return nil, fmt.Errorf("failed to get nodes: %w", err)
+			}
+			if len(nodes) > 0 {
+				candidates = nodes
+			}
+		} else if hnswIdx := g.ensureNodeHNSW(ctx, len(node.Vector)); hnswIdx != nil {
+			hnswDim := hnswIdx.index.Dimensions()
+			if hnswDim == 0 || hnswDim == len(node.Vector) {
+				if hnswIdx.index.Count() == 0 {
+					return []*HybridResult{}, nil
+				}
+				limit := opts.TopK*5 + 1
+				if limit < 50 {
+					limit = 50
+				}
+				hits := hnswIdx.index.Search(node.Vector, limit)
+				candIDs := make([]string, 0, len(hits))
+				for _, h := range hits {
+					if h.nodeID == nodeID {
+						continue
+					}
+					candIDs = append(candIDs, h.nodeID)
+				}
+				nodesByID, err := g.getNodesByIDs(ctx, candIDs)
+				if err != nil {
+					return nil, fmt.Errorf("failed to get nodes: %w", err)
+				}
+				candidates = make([]*GraphNode, 0, len(candIDs))
+				for _, cid := range candIDs {
+					if n, ok := nodesByID[cid]; ok {
+						candidates = append(candidates, n)
+					}
+				}
+			}
+		}
+	}
+	if candidates == nil {
+		// Fallback: full table scan when TopK is uncapped, AsOf, non-cosine metric,
+		// dimension mismatch, or no vector index is available.
+		allNodes, err := g.GetAllNodes(ctx, nil)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get nodes: %w", err)
+		}
+		candidates = allNodes
 	}
 
 	// Calculate similarity scores
-	results := make([]*HybridResult, 0, len(allNodes))
-	for _, otherNode := range allNodes {
+	results := make([]*HybridResult, 0, len(candidates))
+	for _, otherNode := range candidates {
 		if otherNode.ID == nodeID || !hasVector(otherNode) {
 			continue // Skip self, and nodes similarity cannot compare
 		}
 
-		score := g.store.GetSimilarityFunc()(node.Vector, otherNode.Vector)
+		score := simFn(node.Vector, otherNode.Vector)
 
 		if opts.Threshold == 0 || score >= opts.Threshold {
 			results = append(results, &HybridResult{
@@ -328,65 +392,91 @@ func (gd *graphDistance) proximity() float64 {
 	return tw / float64(gd.distance+1)
 }
 
+// isCosineSimilarity reports whether simFn behaves like cosine similarity.
+// Because core.SimilarityFunc is a bare function value with no metric tag,
+// we probe scale invariance and angular values across 4 small stack vectors
+// so DotProduct, EuclideanDist, and custom non-cosine metrics never route
+// through cosine-only HNSW or pgvector indexes.
+func isCosineSimilarity(simFn core.SimilarityFunc) bool {
+	if simFn == nil {
+		return false
+	}
+	const eps = 1e-6
+	a := [2]float32{1, 0}
+	b := [2]float32{2, 0}
+	c := [2]float32{0, 1}
+	d := [2]float32{-2, 0}
+	e := [2]float32{1, 1}
+	return math.Abs(simFn(a[:], b[:])-1.0) <= eps &&
+		math.Abs(simFn(a[:], c[:])-0.0) <= eps &&
+		math.Abs(simFn(a[:], d[:])+1.0) <= eps &&
+		math.Abs(simFn(e[:], b[:])-math.Sqrt2/2) <= eps
+}
+
 func (g *GraphStore) vectorCandidates(ctx context.Context, query *HybridQuery) ([]*GraphNode, error) {
-	// In-database first when it is available: the alternative below this is
-	// GetAllNodes, which reads the whole table into memory and scores it in
-	// Go. That is the difference this backend exists to make.
+	// In-database first when it is available and the similarity metric is cosine:
+	// the alternative below this is GetAllNodes, which reads the whole table into
+	// memory and scores it in Go.
 	// Only for a query the table can compare: pgvector refuses a vector of
 	// another width than its column, which failed every search of a store
 	// whose embedder is not the width the table was made at.
-	if g.vecCap.Enabled && mirrorable(query.Vector, g.vecCap.Dimensions) {
-		limit := query.TopK * 5
-		if limit < 50 {
-			limit = 50
-		}
-		nodes, err := g.pgVectorCandidates(ctx, query, limit)
-		if err != nil {
-			return nil, err
-		}
-		if len(nodes) > 0 {
-			return nodes, nil
-		}
-	}
-
-	if query.TopK > 0 && len(query.Vector) > 0 {
-		if hnswIdx := g.ensureNodeHNSW(ctx, len(query.Vector)); hnswIdx != nil {
-			if hnswIdx.index.Count() == 0 {
-				return []*GraphNode{}, nil
+	if isCosineSimilarity(g.store.GetSimilarityFunc()) {
+		if g.vecCap.Enabled && mirrorable(query.Vector, g.vecCap.Dimensions) {
+			limit := query.TopK * 5
+			if limit < 50 {
+				limit = 50
 			}
-			hasTypeFilter := query.GraphFilter != nil && len(query.GraphFilter.NodeTypes) > 0
-			candidateLimit := query.TopK * 5
-			if hasTypeFilter {
-				candidateLimit = query.TopK * 10
-			}
-			if candidateLimit < 50 {
-				candidateLimit = 50
-			}
-
-			candidates := hnswIdx.index.Search(query.Vector, candidateLimit)
-			nodeIDs := make([]string, 0, len(candidates))
-			for _, candidate := range candidates {
-				nodeIDs = append(nodeIDs, candidate.nodeID)
-			}
-
-			nodesByID, err := g.getNodesByIDs(ctx, nodeIDs)
+			nodes, err := g.pgVectorCandidates(ctx, query, limit)
 			if err != nil {
 				return nil, err
 			}
-
-			nodes := make([]*GraphNode, 0, len(candidates))
-			for _, candidate := range candidates {
-				node, ok := nodesByID[candidate.nodeID]
-				if !ok {
-					continue
-				}
-				if hasTypeFilter && !contains(query.GraphFilter.NodeTypes, node.NodeType) {
-					continue
-				}
-				nodes = append(nodes, node)
-			}
-			if !hasTypeFilter || len(nodes) >= query.TopK || len(candidates) < candidateLimit {
+			if len(nodes) > 0 {
 				return nodes, nil
+			}
+		}
+
+		if query.TopK > 0 && len(query.Vector) > 0 {
+			if hnswIdx := g.ensureNodeHNSW(ctx, len(query.Vector)); hnswIdx != nil {
+				hnswDim := hnswIdx.index.Dimensions()
+				if hnswDim == 0 || hnswDim == len(query.Vector) {
+					if hnswIdx.index.Count() == 0 {
+						return []*GraphNode{}, nil
+					}
+					hasTypeFilter := query.GraphFilter != nil && len(query.GraphFilter.NodeTypes) > 0
+					candidateLimit := query.TopK * 5
+					if hasTypeFilter {
+						candidateLimit = query.TopK * 10
+					}
+					if candidateLimit < 50 {
+						candidateLimit = 50
+					}
+
+					candidates := hnswIdx.index.Search(query.Vector, candidateLimit)
+					nodeIDs := make([]string, 0, len(candidates))
+					for _, candidate := range candidates {
+						nodeIDs = append(nodeIDs, candidate.nodeID)
+					}
+
+					nodesByID, err := g.getNodesByIDs(ctx, nodeIDs)
+					if err != nil {
+						return nil, err
+					}
+
+					nodes := make([]*GraphNode, 0, len(candidates))
+					for _, candidate := range candidates {
+						node, ok := nodesByID[candidate.nodeID]
+						if !ok {
+							continue
+						}
+						if hasTypeFilter && !contains(query.GraphFilter.NodeTypes, node.NodeType) {
+							continue
+						}
+						nodes = append(nodes, node)
+					}
+					if !hasTypeFilter || len(nodes) >= query.TopK || len(candidates) < candidateLimit {
+						return nodes, nil
+					}
+				}
 			}
 		}
 	}
@@ -425,6 +515,40 @@ func (g *GraphStore) collectGraphDistances(ctx context.Context, startNodeID stri
 		return g.filterGraphDistancesByNodeType(ctx, graphResults, filter)
 	}
 
+	if !ReadOptionsFrom(ctx).IsAsOf() {
+		seen := map[string]bool{startNodeID: true}
+		graphResults[startNodeID] = &graphDistance{distance: 0, weight: 1.0}
+		frontier := []string{startNodeID}
+		for depth := 0; depth < maxDepth && len(frontier) > 0; depth++ {
+			byNode, err := g.fetchWalkEdgesByNode(ctx, frontier, "out")
+			if err != nil {
+				return nil, err
+			}
+			var nextFrontier []string
+			for _, u := range frontier {
+				uWeight := graphResults[u].weight
+				for _, edge := range byNode[u] {
+					if filter != nil && len(filter.EdgeTypes) > 0 && !contains(filter.EdgeTypes, edge.edgeType) {
+						continue
+					}
+					if seen[edge.toNodeID] {
+						continue
+					}
+					seen[edge.toNodeID] = true
+					graphResults[edge.toNodeID] = &graphDistance{
+						distance: depth + 1,
+						weight:   uWeight * edge.weight,
+					}
+					if depth+1 < maxDepth {
+						nextFrontier = append(nextFrontier, edge.toNodeID)
+					}
+				}
+			}
+			frontier = nextFrontier
+		}
+		return g.filterGraphDistancesByNodeType(ctx, graphResults, filter)
+	}
+
 	for len(queue) > 0 {
 		current := queue[0]
 		queue = queue[1:]
@@ -441,6 +565,10 @@ func (g *GraphStore) collectGraphDistances(ctx context.Context, startNodeID stri
 		graphResults[current.nodeID] = &graphDistance{
 			distance: current.distance,
 			weight:   current.weight,
+		}
+
+		if current.distance >= maxDepth {
+			continue
 		}
 
 		edges, err := g.GetEdges(ctx, current.nodeID, "out")

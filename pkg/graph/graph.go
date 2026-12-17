@@ -9,7 +9,6 @@ import (
 	"github.com/liliang-cn/cortexdb/v2/pkg/core"
 	"github.com/liliang-cn/cortexdb/v2/pkg/sqldialect"
 	"log"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -167,12 +166,22 @@ type GraphStore struct {
 	// See pkg/sqldialect: placeholders, the blob type, and what "this column
 	// already exists" sounds like.
 	dialect          sqldialect.Dialect
+	hnswBuildMu      sync.Mutex
 	hnswMu           sync.Mutex
 	hnswIndex        *HNSWGraphIndex // HNSW index for fast vector search (explicit or lazy)
 	hnswExplicit     bool            // true when EnableHNSWIndex was explicitly called
 	hnswDim          int             // vector dimension currently held by hnswIndex
 	hnswVersionReady bool            // true once graph_node_vector_version triggers are installed
-	hnswState        nodeVectorState // (version, maxRowID) when hnswIndex was synced
+	hnswVersion      int64           // last logged change the lazy hnswIndex holds
+	hnswBuildHook    func()          // test-only hook invoked after buildNodeHNSW before installing
+	// In-memory cache of merged built-in + kg_namespaces rows, keyed on
+	// kg_namespaces_version on SQLite and invalidated on schema resets.
+	nsMu      sync.RWMutex
+	nsCached  bool
+	nsGen     uint64
+	nsVersion int64
+	nsSlice   []Namespace
+	nsByPref  map[string]string
 	// Guards one-time creation of the graph schema. A mutex plus a flag rather
 	// than sync.Once, because Once latches on panic-free completion even when
 	// the work failed: a single cancelled context would otherwise leave this
@@ -323,6 +332,7 @@ func (g *GraphStore) InitGraphSchema(ctx context.Context) error {
 
 // createGraphSchema issues the DDL. Callers must hold schemaMu.
 func (g *GraphStore) createGraphSchema(ctx context.Context) error {
+	g.invalidateNamespaces()
 	blob := g.dialect.BlobType()
 	entityRange := sqldialect.PrefixRangeClause(g.dialect, "id", "entity:")
 	schema := fmt.Sprintf(`
@@ -414,14 +424,20 @@ func (g *GraphStore) createGraphSchema(ctx context.Context) error {
 		created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 	);
 
-	CREATE INDEX IF NOT EXISTS idx_kg_triples_subject ON kg_triples(subject_kind, subject_value);
-	CREATE INDEX IF NOT EXISTS idx_kg_triples_predicate ON kg_triples(predicate_value);
+	DROP INDEX IF EXISTS idx_kg_triples_subject;
+	DROP INDEX IF EXISTS idx_kg_triples_predicate;
 	CREATE INDEX IF NOT EXISTS idx_kg_triples_object ON kg_triples(object_kind, object_value);
+	CREATE INDEX IF NOT EXISTS idx_kg_triples_spo ON kg_triples(subject_kind, subject_value, predicate_value);
+	CREATE INDEX IF NOT EXISTS idx_kg_triples_pos ON kg_triples(predicate_value, object_kind, object_value);
 	CREATE INDEX IF NOT EXISTS idx_kg_triples_graph ON kg_triples(graph_kind, graph_value);
 	CREATE INDEX IF NOT EXISTS idx_kg_triples_inferred ON kg_triples(inferred);
 	`, blob, entityRange)
 
 	if _, err := g.db.ExecContext(ctx, schema); err != nil {
+		return err
+	}
+
+	if err := g.createNamespaceVersionSchema(ctx); err != nil {
 		return err
 	}
 
@@ -914,63 +930,70 @@ func (g *GraphStore) getNodesByIDs(ctx context.Context, nodeIDs []string) (map[s
 		return map[string]*GraphNode{}, nil
 	}
 
-	placeholders := make([]string, len(nodeIDs))
-	args := make([]interface{}, len(nodeIDs))
-	for i, nodeID := range nodeIDs {
-		placeholders[i] = "?"
-		args[i] = nodeID
-	}
-
 	src, srcArgs := g.nodeSource(ctx)
-	query := fmt.Sprintf(`
-	SELECT id, vector, content, node_type, properties, created_at, updated_at`+temporalSelect+`
-	FROM `+src+` AS n
-	WHERE id IN (%s)
-	`, strings.Join(placeholders, ","))
-
-	rows, err := g.query(ctx, query, append(srcArgs, args...)...)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-
 	nodes := make(map[string]*GraphNode, len(nodeIDs))
-	for rows.Next() {
-		var node GraphNode
-		var vectorBytes []byte
-		var propertiesJSON sql.NullString
-		var tt temporalScan
 
-		err := rows.Scan(
-			&node.ID,
-			&vectorBytes,
-			&node.Content,
-			&node.NodeType,
-			&propertiesJSON,
-			&node.CreatedAt,
-			&node.UpdatedAt,
-			&tt.validFrom, &tt.validTo, &tt.recordedAt, &tt.retractedAt,
-		)
+	for _, chunk := range idChunks(nodeIDs) {
+		holes, args := placeholderList(chunk)
+		query := `
+	SELECT id, vector, content, node_type, properties, created_at, updated_at` + temporalSelect + `
+	FROM ` + src + ` AS n
+	WHERE id IN (` + holes + `)
+	`
+		qargs := make([]any, 0, len(srcArgs)+len(args))
+		qargs = append(qargs, srcArgs...)
+		qargs = append(qargs, args...)
+
+		rows, err := g.query(ctx, query, qargs...)
 		if err != nil {
 			return nil, err
 		}
-		tt.applyNode(&node)
 
-		node.Vector, err = encoding.DecodeVector(vectorBytes)
-		if err != nil {
-			return nil, fmt.Errorf("failed to decode vector: %w", err)
-		}
+		for rows.Next() {
+			var node GraphNode
+			var vectorBytes []byte
+			var propertiesJSON sql.NullString
+			var tt temporalScan
 
-		if propertiesJSON.Valid && propertiesJSON.String != "" {
-			err = json.Unmarshal([]byte(propertiesJSON.String), &node.Properties)
+			err := rows.Scan(
+				&node.ID,
+				&vectorBytes,
+				&node.Content,
+				&node.NodeType,
+				&propertiesJSON,
+				&node.CreatedAt,
+				&node.UpdatedAt,
+				&tt.validFrom, &tt.validTo, &tt.recordedAt, &tt.retractedAt,
+			)
 			if err != nil {
-				return nil, fmt.Errorf("failed to decode properties: %w", err)
+				_ = rows.Close()
+				return nil, err
 			}
-		}
+			tt.applyNode(&node)
 
-		nodeCopy := node
-		nodes[node.ID] = &nodeCopy
+			node.Vector, err = encoding.DecodeVector(vectorBytes)
+			if err != nil {
+				_ = rows.Close()
+				return nil, fmt.Errorf("failed to decode vector: %w", err)
+			}
+
+			if propertiesJSON.Valid && propertiesJSON.String != "" {
+				err = json.Unmarshal([]byte(propertiesJSON.String), &node.Properties)
+				if err != nil {
+					_ = rows.Close()
+					return nil, fmt.Errorf("failed to decode properties: %w", err)
+				}
+			}
+
+			nodeCopy := node
+			nodes[node.ID] = &nodeCopy
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
 	}
 
-	return nodes, rows.Err()
+	return nodes, nil
 }

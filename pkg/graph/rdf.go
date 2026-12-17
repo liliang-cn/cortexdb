@@ -16,7 +16,24 @@ import (
 	"unicode"
 
 	"github.com/liliang-cn/cortexdb/v2/internal/encoding"
+	"github.com/liliang-cn/cortexdb/v2/pkg/sqldialect"
 )
+
+const kgNamespacesVersionTable = "kg_namespaces_version"
+
+var kgNamespacesVersionSchema = []string{
+	`CREATE TABLE IF NOT EXISTS ` + kgNamespacesVersionTable + ` (id INTEGER PRIMARY KEY, version INTEGER NOT NULL)`,
+	`INSERT OR IGNORE INTO ` + kgNamespacesVersionTable + ` (id, version) VALUES (1, 0)`,
+	`CREATE TRIGGER IF NOT EXISTS kg_namespaces_version_ai AFTER INSERT ON kg_namespaces BEGIN
+		UPDATE ` + kgNamespacesVersionTable + ` SET version = version + 1 WHERE id = 1;
+	END`,
+	`CREATE TRIGGER IF NOT EXISTS kg_namespaces_version_au AFTER UPDATE ON kg_namespaces BEGIN
+		UPDATE ` + kgNamespacesVersionTable + ` SET version = version + 1 WHERE id = 1;
+	END`,
+	`CREATE TRIGGER IF NOT EXISTS kg_namespaces_version_ad AFTER DELETE ON kg_namespaces BEGIN
+		UPDATE ` + kgNamespacesVersionTable + ` SET version = version + 1 WHERE id = 1;
+	END`,
+}
 
 const (
 	// RDFTermIRI represents an IRI/resource term.
@@ -217,6 +234,9 @@ func (g *GraphStore) UpsertNamespace(ctx context.Context, ns Namespace) error {
 		VALUES (?, ?)
 		ON CONFLICT(prefix) DO UPDATE SET uri = excluded.uri
 	`, ns.Prefix, ns.URI)
+	if err == nil {
+		g.invalidateNamespaces()
+	}
 	return err
 }
 
@@ -230,14 +250,76 @@ func (g *GraphStore) DeleteNamespace(ctx context.Context, prefix string) error {
 		return fmt.Errorf("namespace prefix is required")
 	}
 	_, err := g.exec(ctx, `DELETE FROM kg_namespaces WHERE prefix = ?`, prefix)
+	if err == nil {
+		g.invalidateNamespaces()
+	}
 	return err
 }
 
-// ListNamespaces returns built-in and user-defined namespaces.
-func (g *GraphStore) ListNamespaces(ctx context.Context) ([]Namespace, error) {
-	if err := g.InitGraphSchema(ctx); err != nil {
-		return nil, err
+func (g *GraphStore) createNamespaceVersionSchema(ctx context.Context) error {
+	if g.dialect != nil && g.dialect.Kind() == sqldialect.Postgres {
+		return nil
 	}
+	for _, stmt := range kgNamespacesVersionSchema {
+		if _, err := g.db.ExecContext(ctx, stmt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (g *GraphStore) readNamespaceVersion(ctx context.Context) (int64, bool) {
+	var version int64
+	if err := g.queryRow(ctx, `SELECT version FROM `+kgNamespacesVersionTable+` WHERE id = 1`).Scan(&version); err != nil {
+		return 0, false
+	}
+	return version, true
+}
+
+func (g *GraphStore) invalidateNamespaces() {
+	g.nsMu.Lock()
+	g.nsCached = false
+	g.nsGen++
+	g.nsVersion = 0
+	g.nsSlice = nil
+	g.nsByPref = nil
+	g.nsMu.Unlock()
+}
+
+// cachedNamespaces returns immutable snapshots of built-in and user-defined
+// namespaces. On SQLite the cache is keyed on the trigger-maintained
+// kg_namespaces_version table so writes from other handles or processes are
+// observed immediately. On PostgreSQL (and inside explicit read transactions)
+// the database is queried directly.
+func (g *GraphStore) cachedNamespaces(ctx context.Context) ([]Namespace, map[string]string, error) {
+	if err := g.InitGraphSchema(ctx); err != nil {
+		return nil, nil, err
+	}
+	inTx := readTxFrom(ctx) != nil
+	isPostgres := g.dialect != nil && g.dialect.Kind() == sqldialect.Postgres
+	useCache := !inTx && !isPostgres
+
+	var (
+		gen        uint64
+		preVersion int64
+		verOK      bool
+	)
+	if useCache {
+		preVersion, verOK = g.readNamespaceVersion(ctx)
+		if verOK {
+			g.nsMu.RLock()
+			if g.nsCached && g.nsVersion == preVersion {
+				nsSlice, nsMap := g.nsSlice, g.nsByPref
+				g.nsMu.RUnlock()
+				return nsSlice, nsMap, nil
+			}
+			gen = g.nsGen
+			g.nsMu.RUnlock()
+		} else {
+			useCache = false
+		}
+	}
+
 	merged := make(map[string]string, len(builtinNamespaces))
 	for prefix, uri := range builtinNamespaces {
 		merged[prefix] = uri
@@ -245,19 +327,19 @@ func (g *GraphStore) ListNamespaces(ctx context.Context) ([]Namespace, error) {
 
 	rows, err := g.query(ctx, `SELECT prefix, uri FROM kg_namespaces`)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer func() { _ = rows.Close() }()
 
 	for rows.Next() {
 		var ns Namespace
 		if err := rows.Scan(&ns.Prefix, &ns.URI); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		merged[ns.Prefix] = ns.URI
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	namespaces := make([]Namespace, 0, len(merged))
@@ -267,21 +349,47 @@ func (g *GraphStore) ListNamespaces(ctx context.Context) ([]Namespace, error) {
 	sort.Slice(namespaces, func(i, j int) bool {
 		return namespaces[i].Prefix < namespaces[j].Prefix
 	})
-	return namespaces, nil
+
+	if useCache && verOK {
+		g.nsMu.Lock()
+		if g.nsGen == gen && (!g.nsCached || preVersion >= g.nsVersion) {
+			g.nsSlice = namespaces
+			g.nsByPref = merged
+			g.nsVersion = preVersion
+			g.nsCached = true
+		}
+		g.nsMu.Unlock()
+	}
+	return namespaces, merged, nil
+}
+
+// ListNamespaces returns built-in and user-defined namespaces.
+func (g *GraphStore) ListNamespaces(ctx context.Context) ([]Namespace, error) {
+	namespaces, _, err := g.cachedNamespaces(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Namespace, len(namespaces))
+	copy(out, namespaces)
+	return out, nil
 }
 
 // ExpandIRI expands a compact IRI using registered namespaces when possible.
 func (g *GraphStore) ExpandIRI(ctx context.Context, value string) (string, error) {
 	value = strings.TrimSpace(strings.Trim(value, "<>"))
-	if value == "" {
-		return "", nil
+	if value == "" || looksLikeAbsoluteIRI(value) {
+		return value, nil
+	}
+	colon := strings.IndexByte(value, ':')
+	if colon <= 0 || strings.Contains(value[:colon], "/") {
+		return value, nil
 	}
 
-	namespaces, err := g.ListNamespaces(ctx)
+	_, nsMap, err := g.cachedNamespaces(ctx)
 	if err != nil {
 		return "", err
 	}
-	return expandIRIWithNamespaces(value, namespaces), nil
+	return expandIRIWithNamespaceMap(value, nsMap), nil
 }
 
 // CompactIRI compacts an IRI using the longest matching namespace prefix when available.
@@ -290,7 +398,7 @@ func (g *GraphStore) CompactIRI(ctx context.Context, value string) (string, erro
 	if value == "" {
 		return "", nil
 	}
-	namespaces, err := g.ListNamespaces(ctx)
+	namespaces, _, err := g.cachedNamespaces(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -309,7 +417,7 @@ func (g *GraphStore) UpsertTriple(ctx context.Context, triple *RDFTriple) error 
 		return err
 	}
 
-	namespaces, err := g.ListNamespaces(ctx)
+	namespaces, _, err := g.cachedNamespaces(ctx)
 	if err != nil {
 		return err
 	}
@@ -353,7 +461,7 @@ func (g *GraphStore) UpsertTriplesBatch(ctx context.Context, triples []*RDFTripl
 		return nil, err
 	}
 
-	namespaces, err := g.ListNamespaces(ctx)
+	namespaces, _, err := g.cachedNamespaces(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -484,8 +592,17 @@ func (g *GraphStore) findStoredTriples(ctx context.Context, pattern TriplePatter
 	args := make([]any, 0, 12)
 	args = append(args, srcArgs...)
 
+	var namespaces []Namespace
+	if patternNeedsNamespaces(pattern) {
+		var err error
+		namespaces, _, err = g.cachedNamespaces(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	if pattern.Subject != nil {
-		subject, err := g.normalizeTerm(ctx, *pattern.Subject, rdfPositionSubject)
+		subject, err := normalizeTermWithNamespaces(*pattern.Subject, rdfPositionSubject, namespaces)
 		if err != nil {
 			return nil, err
 		}
@@ -493,7 +610,7 @@ func (g *GraphStore) findStoredTriples(ctx context.Context, pattern TriplePatter
 		args = append(args, subject.Kind, subject.Value)
 	}
 	if pattern.Predicate != nil {
-		predicate, err := g.normalizeTerm(ctx, *pattern.Predicate, rdfPositionPredicate)
+		predicate, err := normalizeTermWithNamespaces(*pattern.Predicate, rdfPositionPredicate, namespaces)
 		if err != nil {
 			return nil, err
 		}
@@ -501,7 +618,7 @@ func (g *GraphStore) findStoredTriples(ctx context.Context, pattern TriplePatter
 		args = append(args, predicate.Value)
 	}
 	if pattern.Object != nil {
-		object, err := g.normalizeTerm(ctx, *pattern.Object, rdfPositionObject)
+		object, err := normalizeTermWithNamespaces(*pattern.Object, rdfPositionObject, namespaces)
 		if err != nil {
 			return nil, err
 		}
@@ -526,7 +643,7 @@ func (g *GraphStore) findStoredTriples(ctx context.Context, pattern TriplePatter
 		args = append(args, conditionArgs...)
 	}
 	if pattern.Graph != nil {
-		graphTerm, err := g.normalizeTerm(ctx, *pattern.Graph, rdfPositionGraph)
+		graphTerm, err := normalizeTermWithNamespaces(*pattern.Graph, rdfPositionGraph, namespaces)
 		if err != nil {
 			return nil, err
 		}
@@ -730,7 +847,7 @@ func (g *GraphStore) ImportRDF(ctx context.Context, reader io.Reader, format RDF
 }
 
 func (g *GraphStore) exportTurtle(ctx context.Context, writer io.Writer, triples []RDFTriple) error {
-	namespaces, err := g.ListNamespaces(ctx)
+	namespaces, _, err := g.cachedNamespaces(ctx)
 	if err != nil {
 		return err
 	}
@@ -818,7 +935,7 @@ const (
 )
 
 func (g *GraphStore) normalizeTriple(ctx context.Context, triple RDFTriple) (RDFTriple, error) {
-	namespaces, err := g.ListNamespaces(ctx)
+	namespaces, _, err := g.cachedNamespaces(ctx)
 	if err != nil {
 		return RDFTriple{}, err
 	}
@@ -860,11 +977,50 @@ func (g *GraphStore) normalizeTripleWithNamespaces(triple RDFTriple, namespaces 
 }
 
 func (g *GraphStore) normalizeTerm(ctx context.Context, term RDFTerm, position rdfPosition) (RDFTerm, error) {
-	namespaces, err := g.ListNamespaces(ctx)
-	if err != nil {
-		return RDFTerm{}, err
+	var namespaces []Namespace
+	if termNeedsNamespaces(&term) {
+		var err error
+		namespaces, _, err = g.cachedNamespaces(ctx)
+		if err != nil {
+			return RDFTerm{}, err
+		}
 	}
 	return normalizeTermWithNamespaces(term, position, namespaces)
+}
+
+func patternNeedsNamespaces(pattern TriplePattern) bool {
+	return termNeedsNamespaces(pattern.Subject) ||
+		termNeedsNamespaces(pattern.Predicate) ||
+		termNeedsNamespaces(pattern.Object) ||
+		termNeedsNamespaces(pattern.Graph)
+}
+
+func termNeedsNamespaces(term *RDFTerm) bool {
+	if term == nil {
+		return false
+	}
+	kind := strings.TrimSpace(term.Kind)
+	switch kind {
+	case RDFTermTriple:
+		return true
+	case RDFTermBlankNode:
+		return false
+	case RDFTermLiteral:
+		dt := strings.TrimSpace(strings.Trim(term.Datatype, "<>"))
+		if dt == "" || looksLikeAbsoluteIRI(dt) {
+			return false
+		}
+		colon := strings.IndexByte(dt, ':')
+		return colon > 0 && !strings.Contains(dt[:colon], "/")
+	default:
+		// RDFTermIRI or empty (defaulted to IRI for predicate).
+		v := strings.TrimSpace(strings.Trim(term.Value, "<>"))
+		if v == "" || looksLikeAbsoluteIRI(v) {
+			return false
+		}
+		colon := strings.IndexByte(v, ':')
+		return colon > 0 && !strings.Contains(v[:colon], "/")
+	}
 }
 
 func normalizeTermWithNamespaces(term RDFTerm, position rdfPosition, namespaces []Namespace) (RDFTerm, error) {
@@ -1135,7 +1291,7 @@ func (g *GraphStore) rdfVectorDim() int {
 }
 
 func (g *GraphStore) rdfTermLabel(ctx context.Context, term RDFTerm) string {
-	namespaces, err := g.ListNamespaces(ctx)
+	namespaces, _, err := g.cachedNamespaces(ctx)
 	if err != nil {
 		switch term.Kind {
 		case RDFTermBlankNode:
@@ -1341,6 +1497,25 @@ func looksLikeAbsoluteIRI(value string) bool {
 		}
 	}
 	return false
+}
+
+func expandIRIWithNamespaceMap(value string, namespaces map[string]string) string {
+	value = strings.TrimSpace(strings.Trim(value, "<>"))
+	if value == "" || looksLikeAbsoluteIRI(value) {
+		return value
+	}
+	colon := strings.IndexByte(value, ':')
+	if colon <= 0 {
+		return value
+	}
+	prefix := value[:colon]
+	if strings.Contains(prefix, "/") {
+		return value
+	}
+	if uri, ok := namespaces[prefix]; ok {
+		return uri + value[colon+1:]
+	}
+	return value
 }
 
 func expandIRIWithNamespaces(value string, namespaces []Namespace) string {

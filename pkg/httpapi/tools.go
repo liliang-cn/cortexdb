@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/liliang-cn/cortexdb/v2/pkg/cortexdb"
 )
@@ -22,8 +23,22 @@ type toolListResponse struct {
 // it already is — so a caller can read /v1/tools and construct a valid call to
 // anything in it without a second document.
 func listTools(tools *cortexdb.GraphRAGToolbox) http.HandlerFunc {
+	var (
+		once    sync.Once
+		payload []byte
+		encErr  error
+	)
 	return func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, toolListResponse{Tools: tools.Definitions()})
+		once.Do(func() {
+			payload, encErr = json.Marshal(toolListResponse{Tools: tools.Definitions()})
+		})
+		if encErr != nil {
+			writeError(w, http.StatusInternalServerError, "encode response: "+encErr.Error())
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(payload)
 	}
 }
 

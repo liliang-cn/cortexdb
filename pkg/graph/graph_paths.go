@@ -232,8 +232,7 @@ func (g *GraphStore) SearchPaths(ctx context.Context, seeds []string, opts PathS
 	}
 	open := len(seeds) == 1
 
-	adj := newAdjacencyCache(g, direction)
-	adj.admit = opts.Admit
+	adj := newAdjacencyCache(ctx, g, direction, opts.Admit)
 	bookkeepingNodes := map[string]bool{}
 	if !opts.IncludeBookkeeping {
 		// Intermediate nodes of a bookkeeping type are skipped; the node
@@ -405,6 +404,35 @@ func (g *GraphStore) SearchPaths(ctx context.Context, seeds []string, opts PathS
 	if len(paths) > opts.MaxPaths {
 		paths = paths[:opts.MaxPaths]
 	}
+	if adj.lightweight && len(paths) > 0 {
+		edgeIDSet := make(map[string]struct{})
+		var edgeIDs []string
+		for _, sp := range paths {
+			for _, e := range sp.Edges {
+				if _, ok := edgeIDSet[e.ID]; !ok {
+					edgeIDSet[e.ID] = struct{}{}
+					edgeIDs = append(edgeIDs, e.ID)
+				}
+			}
+		}
+		if len(edgeIDs) > 0 {
+			hydrated, err := g.GetEdgesBatch(ctx, edgeIDs)
+			if err != nil {
+				return nil, err
+			}
+			byID := make(map[string]*GraphEdge, len(hydrated))
+			for _, e := range hydrated {
+				byID[e.ID] = e
+			}
+			for _, sp := range paths {
+				for i, e := range sp.Edges {
+					if full, ok := byID[e.ID]; ok {
+						sp.Edges[i] = full
+					}
+				}
+			}
+		}
+	}
 	if order == PathOrderReliabilityAsc && len(paths) > 1 {
 		for i, j := 0, len(paths)-1; i < j; i, j = i+1, j-1 {
 			paths[i], paths[j] = paths[j], paths[i]
@@ -429,6 +457,17 @@ func computePathFlowResources(ctx context.Context, seeds []string, opts PathSear
 	}
 	expansions := 0
 	for hop := 1; hop <= opts.MaxDepth && len(frontier) > 0; hop++ {
+		if adj.lightweight {
+			batchIDs := make([]string, 0, len(frontier))
+			for u, flow := range frontier {
+				if flow >= threshold {
+					batchIDs = append(batchIDs, u)
+				}
+			}
+			if err := adj.prefetch(ctx, batchIDs); err != nil {
+				return nil, nil, err
+			}
+		}
 		nextFrontier := make(map[string]float64)
 		for u, flow := range frontier {
 			if flow < threshold {
@@ -601,9 +640,21 @@ func (g *GraphStore) weightedNeighbors(ctx context.Context, startID string, maxD
 		return supportAt(support[st].weight, support[st].edges, best[st].typeWeight) > 0
 	}
 	frontier := []state{{startID, 0}}
-	adj := newAdjacencyCache(g, direction)
-	adj.admit = admit
+	adj := newAdjacencyCache(ctx, g, direction, admit)
+	// A count StepFilter may inspect full edge payloads (e.g. Properties / chunk_ids).
+	if count != nil {
+		adj.lightweight = false
+	}
 	for depth := 0; depth < maxDepth && len(frontier) > 0; depth++ {
+		if adj.lightweight {
+			batchIDs := make([]string, 0, len(frontier))
+			for _, st := range frontier {
+				batchIDs = append(batchIDs, st.node)
+			}
+			if err := adj.prefetch(ctx, batchIDs); err != nil {
+				return nil, err
+			}
+		}
 		nextFrontier := map[state]bool{}
 		for _, st := range frontier {
 			cur := best[st]
@@ -724,19 +775,76 @@ func sameWeight(a, b float64) bool {
 // What it caches is what admit lets through, so the filter is asked once per
 // node too.
 type adjacencyCache struct {
-	g         *GraphStore
-	direction string
-	admit     StepFilter
-	byNode    map[string][]*GraphEdge
+	g           *GraphStore
+	direction   string
+	admit       StepFilter
+	lightweight bool
+	byNode      map[string][]*GraphEdge
 }
 
-func newAdjacencyCache(g *GraphStore, direction string) *adjacencyCache {
-	return &adjacencyCache{g: g, direction: direction, byNode: map[string][]*GraphEdge{}}
+func newAdjacencyCache(ctx context.Context, g *GraphStore, direction string, admit StepFilter) *adjacencyCache {
+	return &adjacencyCache{
+		g:           g,
+		direction:   direction,
+		admit:       admit,
+		lightweight: admit == nil && !ReadOptionsFrom(ctx).IsAsOf(),
+		byNode:      map[string][]*GraphEdge{},
+	}
+}
+
+func (a *adjacencyCache) prefetch(ctx context.Context, nodeIDs []string) error {
+	if !a.lightweight || len(nodeIDs) == 0 {
+		return nil
+	}
+	var missing []string
+	seen := make(map[string]struct{}, len(nodeIDs))
+	for _, id := range nodeIDs {
+		if _, cached := a.byNode[id]; cached {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		missing = append(missing, id)
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	byNode, err := a.g.fetchWalkEdgesByNode(ctx, missing, a.direction)
+	if err != nil {
+		return err
+	}
+	for _, id := range missing {
+		ws := byNode[id]
+		if len(ws) == 0 {
+			a.byNode[id] = nil
+			continue
+		}
+		es := make([]*GraphEdge, len(ws))
+		for i, w := range ws {
+			es[i] = &GraphEdge{
+				ID:         w.id,
+				FromNodeID: w.fromNodeID,
+				ToNodeID:   w.toNodeID,
+				EdgeType:   w.edgeType,
+				Weight:     w.weight,
+			}
+		}
+		a.byNode[id] = es
+	}
+	return nil
 }
 
 func (a *adjacencyCache) edges(ctx context.Context, nodeID string) ([]*GraphEdge, error) {
 	if edges, ok := a.byNode[nodeID]; ok {
 		return edges, nil
+	}
+	if a.lightweight {
+		if err := a.prefetch(ctx, []string{nodeID}); err != nil {
+			return nil, err
+		}
+		return a.byNode[nodeID], nil
 	}
 	edges, err := a.g.GetEdges(ctx, nodeID, a.direction)
 	if err != nil {

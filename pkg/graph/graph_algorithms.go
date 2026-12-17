@@ -233,39 +233,45 @@ func (g *GraphStore) PredictEdges(ctx context.Context, nodeID string, topK int) 
 	}
 
 	// 3. Vector similarity candidates (only when target node has a vector).
+	simFn := g.store.GetSimilarityFunc()
 	candVecs := make(map[string][]float32)
 	if hasVector(node) {
 		vecLimit := max(topK*8, 128) + len(existingConnections) + 1
 		usedIndex := false
 
-		if g.vecCap.Enabled && mirrorable(node.Vector, g.vecCap.Dimensions) {
-			nodes, err := g.pgVectorCandidates(ctx, &HybridQuery{Vector: node.Vector, TopK: vecLimit}, vecLimit)
-			if err != nil {
-				return nil, fmt.Errorf("vector candidates: %w", err)
-			}
-			for _, n := range nodes {
-				if n == nil || n.ID == nodeID || existingConnections[n.ID] {
-					continue
+		if isCosineSimilarity(simFn) {
+			if g.vecCap.Enabled && mirrorable(node.Vector, g.vecCap.Dimensions) {
+				nodes, err := g.pgVectorCandidates(ctx, &HybridQuery{Vector: node.Vector, TopK: vecLimit}, vecLimit)
+				if err != nil {
+					return nil, fmt.Errorf("vector candidates: %w", err)
 				}
-				candidateIDs[n.ID] = struct{}{}
-				if hasVector(n) {
-					candVecs[n.ID] = n.Vector
+				for _, n := range nodes {
+					if n == nil || n.ID == nodeID || existingConnections[n.ID] {
+						continue
+					}
+					candidateIDs[n.ID] = struct{}{}
+					if hasVector(n) {
+						candVecs[n.ID] = n.Vector
+					}
+				}
+				usedIndex = true
+			} else if hnswIdx := g.ensureNodeHNSW(ctx, len(node.Vector)); hnswIdx != nil {
+				hnswDim := hnswIdx.index.Dimensions()
+				if hnswDim == 0 || hnswDim == len(node.Vector) {
+					for _, hit := range hnswIdx.index.Search(node.Vector, vecLimit) {
+						if hit.nodeID == nodeID || existingConnections[hit.nodeID] {
+							continue
+						}
+						candidateIDs[hit.nodeID] = struct{}{}
+					}
+					for cid := range candidateIDs {
+						if vec, ok := hnswIdx.index.Vector(cid); ok {
+							candVecs[cid] = vec
+						}
+					}
+					usedIndex = true
 				}
 			}
-			usedIndex = true
-		} else if hnswIdx := g.ensureNodeHNSW(ctx, len(node.Vector)); hnswIdx != nil {
-			for _, hit := range hnswIdx.index.Search(node.Vector, vecLimit) {
-				if hit.nodeID == nodeID || existingConnections[hit.nodeID] {
-					continue
-				}
-				candidateIDs[hit.nodeID] = struct{}{}
-			}
-			for cid := range candidateIDs {
-				if vec, ok := hnswIdx.index.Vector(cid); ok {
-					candVecs[cid] = vec
-				}
-			}
-			usedIndex = true
 		}
 
 		if !usedIndex {
@@ -320,7 +326,6 @@ func (g *GraphStore) PredictEdges(ctx context.Context, nodeID string, topK int) 
 		}
 	}
 
-	simFn := g.store.GetSimilarityFunc()
 	predictions := make([]EdgePrediction, 0)
 	for cid := range candidateIDs {
 		var similarity float64
@@ -499,58 +504,79 @@ func (g *GraphStore) GetGraphStatistics(ctx context.Context) (*GraphStatistics, 
 		stats.Density = float64(stats.EdgeCount) / maxEdges
 	}
 
-	// 2. Connected Components (BFS)
-	// Need topology for this
-	edgeRows, err := g.query(ctx, "SELECT from_node_id, to_node_id FROM graph_edges")
-	if err != nil {
-		return nil, err
-	}
-
-	adj := make(map[string][]string)
-	for edgeRows.Next() {
-		var u, v string
-		edgeRows.Scan(&u, &v)
-		adj[u] = append(adj[u], v)
-		adj[v] = append(adj[v], u) // Undirected traversal
-	}
-	edgeRows.Close()
-
-	// Get all IDs for traversal
+	// 2. Connected Components via streaming Union-Find (DSU) — avoids
+	// materializing a 2x undirected adjacency list in memory.
 	idRows, err := g.query(ctx, "SELECT id FROM graph_nodes")
 	if err != nil {
 		return nil, err
 	}
-	var allIDs []string
+	nodeIdx := make(map[string]int, stats.NodeCount)
 	for idRows.Next() {
 		var id string
-		idRows.Scan(&id)
-		allIDs = append(allIDs, id)
+		if err := idRows.Scan(&id); err != nil {
+			_ = idRows.Close()
+			return nil, err
+		}
+		nodeIdx[id] = len(nodeIdx)
 	}
-	idRows.Close()
+	if err := idRows.Err(); err != nil {
+		_ = idRows.Close()
+		return nil, err
+	}
+	_ = idRows.Close()
 
-	visited := make(map[string]bool)
-	components := 0
+	n := len(nodeIdx)
+	parent := make([]int, n)
+	rank := make([]uint8, n)
+	for i := range parent {
+		parent[i] = i
+	}
+	find := func(x int) int {
+		root := x
+		for parent[root] != root {
+			root = parent[root]
+		}
+		for parent[x] != root {
+			next := parent[x]
+			parent[x] = root
+			x = next
+		}
+		return root
+	}
 
-	for _, id := range allIDs {
-		if !visited[id] {
-			components++
-			// BFS
-			queue := []string{id}
-			visited[id] = true
-
-			for len(queue) > 0 {
-				curr := queue[0]
-				queue = queue[1:]
-
-				for _, neighbor := range adj[curr] {
-					if !visited[neighbor] {
-						visited[neighbor] = true
-						queue = append(queue, neighbor)
-					}
-				}
+	edgeRows, err := g.query(ctx, "SELECT from_node_id, to_node_id FROM graph_edges")
+	if err != nil {
+		return nil, err
+	}
+	components := n
+	for edgeRows.Next() {
+		var uID, vID string
+		if err := edgeRows.Scan(&uID, &vID); err != nil {
+			_ = edgeRows.Close()
+			return nil, err
+		}
+		u, ok1 := nodeIdx[uID]
+		v, ok2 := nodeIdx[vID]
+		if !ok1 || !ok2 {
+			continue
+		}
+		ru, rv := find(u), find(v)
+		if ru != rv {
+			if rank[ru] < rank[rv] {
+				ru, rv = rv, ru
 			}
+			parent[rv] = ru
+			if rank[ru] == rank[rv] {
+				rank[ru]++
+			}
+			components--
 		}
 	}
+	if err := edgeRows.Err(); err != nil {
+		_ = edgeRows.Close()
+		return nil, err
+	}
+	_ = edgeRows.Close()
 
 	stats.ConnectedComponents = components
 

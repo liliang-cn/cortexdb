@@ -37,3 +37,23 @@ func TestOverRESTAReadOnlyKeyCannotRunASPARQLUpdate(t *testing.T) {
 	}
 	wantStatus(t, srv, http.MethodPost, "/v1/graph/sparql", "r", `{"query":"ASK { <urn:a> <urn:p> ?o }"}`, http.StatusOK)
 }
+
+// Regression test for Self #6:
+// An unconfined ReadWrite key sending a >4 MiB body to POST /v1/graph/sparql
+// (or POST /v1/tools/knowledge_graph_query) must receive HTTP 413 Request Entity
+// Too Large, rather than having peekString drain r.Body and swallow *http.MaxBytesError.
+func TestOverRESTLargeSPARQLBodyReturns413(t *testing.T) {
+	ks, err := authz.NewKeySet([]authz.Key{
+		{ID: "operator", Secret: "op", Clearance: authz.ReadWrite},
+		{ID: "reader", Secret: "r", Clearance: authz.ReadOnly},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := newPolicyServer(t, Options{Keys: ks})
+
+	oversized := `{"query":"SELECT ?s WHERE { ?s ?p \"` + strings.Repeat("a", maxRequestBytes+1024) + `\" }"}`
+	wantStatus(t, srv, http.MethodPost, "/v1/graph/sparql", "op", oversized, http.StatusRequestEntityTooLarge)
+	wantStatus(t, srv, http.MethodPost, "/v1/tools/knowledge_graph_query", "op", oversized, http.StatusRequestEntityTooLarge)
+	wantStatus(t, srv, http.MethodPost, "/v1/graph/sparql", "r", oversized, http.StatusRequestEntityTooLarge)
+}

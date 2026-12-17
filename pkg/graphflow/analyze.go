@@ -87,44 +87,43 @@ func Analyze(ctx context.Context, db *cortexdb.DB, req AnalyzeRequest) (*Analysi
 }
 
 func loadGraphflowSubgraph(ctx context.Context, store *graph.GraphStore) ([]*graph.GraphNode, []*graph.GraphEdge, error) {
-	nodes, err := store.GetAllNodes(ctx, nil)
+	nodes, err := store.ListNodes(ctx, nil)
 	if err != nil {
 		return nil, nil, err
 	}
 	filteredNodes := make([]*graph.GraphNode, 0)
-	nodeSet := make(map[string]struct{})
+	filteredIDs := make([]string, 0)
 	for _, node := range nodes {
 		if node == nil {
 			continue
 		}
 		if marker, ok := node.Properties[graphflowMarker].(bool); ok && marker {
 			filteredNodes = append(filteredNodes, node)
-			nodeSet[node.ID] = struct{}{}
+			filteredIDs = append(filteredIDs, node.ID)
 		}
 	}
 
-	edgesByID := make(map[string]*graph.GraphEdge)
-	for _, node := range filteredNodes {
-		outgoing, err := store.GetEdges(ctx, node.ID, "out")
-		if err != nil {
-			return nil, nil, err
-		}
-		for _, edge := range outgoing {
-			if edge == nil {
-				continue
-			}
-			if marker, ok := edge.Properties[graphflowMarker].(bool); !ok || !marker {
-				continue
-			}
-			if _, ok := nodeSet[edge.ToNodeID]; !ok {
-				continue
-			}
-			edgesByID[edge.ID] = edge
-		}
+	if len(filteredIDs) == 0 {
+		return filteredNodes, []*graph.GraphEdge{}, nil
 	}
 
-	filteredEdges := make([]*graph.GraphEdge, 0, len(edgesByID))
-	for _, edge := range edgesByID {
+	subgraphEdges, err := store.SubgraphEdges(ctx, filteredIDs)
+	if err != nil {
+		return nil, nil, err
+	}
+	filteredEdges := make([]*graph.GraphEdge, 0, len(subgraphEdges))
+	seen := make(map[string]struct{}, len(subgraphEdges))
+	for _, edge := range subgraphEdges {
+		if edge == nil {
+			continue
+		}
+		if marker, ok := edge.Properties[graphflowMarker].(bool); !ok || !marker {
+			continue
+		}
+		if _, dup := seen[edge.ID]; dup {
+			continue
+		}
+		seen[edge.ID] = struct{}{}
 		filteredEdges = append(filteredEdges, edge)
 	}
 	sort.Slice(filteredEdges, func(i, j int) bool { return filteredEdges[i].ID < filteredEdges[j].ID })

@@ -334,3 +334,38 @@ func TestResolveEntitiesRejectsACrossTypeGroupFromTheLLM(t *testing.T) {
 		t.Errorf("merged = %d (%v), want the cross-type group refused", report.EntitiesMerged, report.Groups)
 	}
 }
+
+func TestJaroWinklerUpperBoundEmptyAndSafetyMargin(t *testing.T) {
+	if got := jaroWinklerUpperBound(nil, nil); got != 1 {
+		t.Fatalf("jaroWinklerUpperBound(nil, nil) = %v, want 1", got)
+	}
+	if got := jaroWinklerUpperBound([]rune{}, []rune{}); got != 1 {
+		t.Fatalf("jaroWinklerUpperBound([], []) = %v, want 1", got)
+	}
+	if got := jaroWinklerUpperBound([]rune("a"), nil); got != 0 {
+		t.Fatalf("jaroWinklerUpperBound(\"a\", nil) = %v, want 0", got)
+	}
+	if got := jaroWinklerUpperBound(nil, []rune("a")); got != 0 {
+		t.Fatalf("jaroWinklerUpperBound(nil, \"a\") = %v, want 0", got)
+	}
+
+	// Verify upper bound is never strictly less than exact jaroWinklerRunes across lengths & prefixes.
+	alphabet := []rune("abcdefghij")
+	for la := 1; la <= 15; la++ {
+		for lb := 1; lb <= 15; lb++ {
+			ra := make([]rune, la)
+			rb := make([]rune, lb)
+			for i := range ra {
+				ra[i] = alphabet[i%len(alphabet)]
+			}
+			for i := range rb {
+				rb[i] = alphabet[i%len(alphabet)]
+			}
+			ub := jaroWinklerUpperBound(ra, rb)
+			exact := jaroWinklerRunes(ra, rb)
+			if ub < exact {
+				t.Fatalf("la=%d lb=%d: upper bound %.17g < exact %.17g", la, lb, ub, exact)
+			}
+		}
+	}
+}
