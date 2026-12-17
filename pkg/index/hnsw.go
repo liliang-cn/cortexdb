@@ -3,14 +3,12 @@ package index
 
 import (
 	"bytes"
-	"container/heap"
-	"encoding/gob"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"math/rand"
 	"reflect"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -27,13 +25,48 @@ type cosineCoder interface {
 	CosineDistanceTo(query []float32, encoded []byte) (float32, bool)
 }
 
+// cosineNormCoder is a Quantizer that measures cosine distance on a code using
+// a precomputed query L2 norm.
+type cosineNormCoder interface {
+	CosineDistanceToWithNorm(query []float32, queryNorm float32, encoded []byte) (float32, bool)
+}
+
 // decoderInto is a Quantizer that can decode into a caller's buffer.
 type decoderInto interface {
 	DecodeInto(dst []float32, encoded []byte) error
 }
 
-// decodeBufs holds the scratch vectors quantized distances decode into.
+// decodeBufs holds the scratch vectors quantized distances and linkBack decode into.
 var decodeBufs = sync.Pool{New: func() any { b := make([]float32, 0, 1024); return &b }}
+
+type hnswDistKind uint8
+
+const (
+	distCustom hnswDistKind = iota
+	distCosine
+	distEuclidean
+	distDot
+
+	// noEntryIdx marks the absence of a resolved dense entry-point index.
+	noEntryIdx uint32 = math.MaxUint32
+)
+
+func classifyDistFunc(fn func(a, b []float32) float32) hnswDistKind {
+	if fn == nil {
+		return distCustom
+	}
+	ptr := reflect.ValueOf(fn).Pointer()
+	switch ptr {
+	case reflect.ValueOf(CosineDistance).Pointer():
+		return distCosine
+	case reflect.ValueOf(EuclideanDistance).Pointer():
+		return distEuclidean
+	case reflect.ValueOf(DotProductDistance).Pointer():
+		return distDot
+	default:
+		return distCustom
+	}
+}
 
 // HNSWNode represents a node in the HNSW graph
 type HNSWNode struct {
@@ -43,6 +76,12 @@ type HNSWNode struct {
 	Level     int
 	Neighbors [][]string // Neighbors at each level
 	Deleted   bool
+
+	// Internal dense graph state kept in sync with the exported fields above.
+	// Unexported so legacy gob snapshots ignore them cleanly.
+	idx     uint32     // dense index in HNSW.idxToNode
+	invNorm float32    // cached 1 / ||Vector||_2 (0 for zero/absent vectors)
+	nbrIdx  [][]uint32 // dense neighbor indices parallel to Neighbors
 }
 
 // HNSW implements Hierarchical Navigable Small World index
@@ -75,9 +114,20 @@ type HNSW struct {
 	// snapshots can tell whether the one it holds is current.
 	mutations atomic.Uint64
 
-	// cosineCodes is the quantizer, when it can measure this graph's
-	// distance on codes directly: set only when DistFunc is CosineDistance.
-	cosineCodes cosineCoder
+	// Dense internal structures for zero-map-lookup traversal.
+	idxToNode     []*HNSWNode
+	entryIdx      uint32
+	trackedMapLen int
+	trackedEntry  string
+	levelCounts   []int
+	levelScanHint []uint32
+	firstLiveIdx  uint32
+
+	// Fast-path dispatch flags derived from DistFunc and Quantizer.
+	distKind      hnswDistKind
+	cosineCodes   cosineCoder
+	cosineNormCod cosineNormCoder
+	decoder       decoderInto
 }
 
 // Mutations reports how many times the graph has been changed since it was
@@ -94,7 +144,9 @@ func NewHNSW(M, efConstruction int, distFunc func(a, b []float32) float32) *HNSW
 		ML:             levelMultiplier(M),
 		Seed:           seed,
 		Nodes:          make(map[string]*HNSWNode),
+		entryIdx:       noEntryIdx,
 		DistFunc:       distFunc,
+		distKind:       classifyDistFunc(distFunc),
 		rng:            rand.New(rand.NewSource(seed)),
 	}
 }
@@ -104,159 +156,199 @@ func (h *HNSW) SetQuantizer(q Quantizer) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.Quantizer = q
+	h.distKind = classifyDistFunc(h.DistFunc)
 	h.cosineCodes = nil
-	if cc, ok := q.(cosineCoder); ok && h.DistFunc != nil &&
-		reflect.ValueOf(h.DistFunc).Pointer() == reflect.ValueOf(CosineDistance).Pointer() {
-		h.cosineCodes = cc
+	h.cosineNormCod = nil
+	h.decoder = nil
+	if q == nil {
+		return
+	}
+	if dec, ok := q.(decoderInto); ok {
+		h.decoder = dec
+	}
+	if h.distKind == distCosine {
+		if cnc, ok := q.(cosineNormCoder); ok {
+			h.cosineNormCod = cnc
+		}
+		if cc, ok := q.(cosineCoder); ok {
+			h.cosineCodes = cc
+		}
 	}
 }
 
-// calculateDistance computes distance between query and node, handling quantization
-func (h *HNSW) calculateDistance(query []float32, node *HNSWNode) float32 {
+// needsSyncRLocked reports whether external code directly mutated h.Nodes or
+// h.EntryPoint (as whitebox tests do when constructing synthetic graphs).
+// The caller must hold at least h.mu.RLock.
+func (h *HNSW) needsSyncRLocked() bool {
+	if len(h.Nodes) != h.trackedMapLen {
+		return true
+	}
+	if h.EntryPoint != h.trackedEntry {
+		return true
+	}
+	if h.entryIdx != noEntryIdx {
+		if int(h.entryIdx) >= len(h.idxToNode) {
+			return true
+		}
+		ep := h.idxToNode[h.entryIdx]
+		if ep == nil || ep.ID != h.EntryPoint {
+			return true
+		}
+	}
+	return false
+}
+
+// buildLevelCounts computes per-level live node counts and fresh circular scan
+// cursors for idxToNode.
+func buildLevelCounts(idxToNode []*HNSWNode) ([]int, []uint32) {
+	maxLvl := -1
+	for _, node := range idxToNode {
+		if node != nil && !node.Deleted && node.Level > maxLvl {
+			maxLvl = node.Level
+		}
+	}
+	if maxLvl < 0 {
+		return nil, nil
+	}
+	counts := make([]int, maxLvl+1)
+	for _, node := range idxToNode {
+		if node != nil && !node.Deleted && node.Level >= 0 {
+			counts[node.Level]++
+		}
+	}
+	return counts, make([]uint32, maxLvl+1)
+}
+
+func (h *HNSW) addLiveLevelLocked(level int) {
+	if level < 0 {
+		return
+	}
+	if level >= len(h.levelCounts) {
+		newCounts := make([]int, level+1)
+		copy(newCounts, h.levelCounts)
+		h.levelCounts = newCounts
+		newHints := make([]uint32, level+1)
+		copy(newHints, h.levelScanHint)
+		h.levelScanHint = newHints
+	}
+	h.levelCounts[level]++
+}
+
+func (h *HNSW) removeLiveLevelLocked(level int) {
+	if level >= 0 && level < len(h.levelCounts) && h.levelCounts[level] > 0 {
+		h.levelCounts[level]--
+	}
+}
+
+// rebuildDenseLocked rebuilds the dense index structures from the exported
+// h.Nodes map and h.EntryPoint. The caller must hold h.mu.Lock.
+func (h *HNSW) rebuildDenseLocked() {
+	n := len(h.Nodes)
+	idxToNode := make([]*HNSWNode, 0, n)
+	idToIdx := make(map[string]uint32, n)
+	for id, node := range h.Nodes {
+		if node == nil {
+			continue
+		}
+		idx := uint32(len(idxToNode))
+		node.idx = idx
+		node.invNorm = invNormFromNorm(vectorNorm(node.Vector))
+		idxToNode = append(idxToNode, node)
+		idToIdx[id] = idx
+	}
+	for _, node := range idxToNode {
+		node.nbrIdx = make([][]uint32, len(node.Neighbors))
+		for layer, links := range node.Neighbors {
+			dense := make([]uint32, 0, len(links))
+			for _, to := range links {
+				if targetIdx, ok := idToIdx[to]; ok {
+					dense = append(dense, targetIdx)
+				}
+			}
+			node.nbrIdx[layer] = dense
+		}
+	}
+	h.idxToNode = idxToNode
+	h.entryIdx = noEntryIdx
+	if h.EntryPoint != "" {
+		if epIdx, ok := idToIdx[h.EntryPoint]; ok {
+			h.entryIdx = epIdx
+		}
+	}
+	h.trackedEntry = h.EntryPoint
+	h.trackedMapLen = len(h.Nodes)
+	h.levelCounts, h.levelScanHint = buildLevelCounts(idxToNode)
+	h.firstLiveIdx = 0
+}
+
+// distToNode computes the search-order distance between query and node.
+// When h.distKind == distEuclidean, it returns squared L2 distance (strictly
+// monotonic with Euclidean distance) to avoid per-edge math.Sqrt; Search takes
+// math.Sqrt once on the final top-k results.
+func (h *HNSW) distToNode(query []float32, qNorm, qInvNorm float32, node *HNSWNode) float32 {
 	if node.Vector != nil {
-		return h.DistFunc(query, node.Vector)
+		switch h.distKind {
+		case distCosine:
+			return cosineDistanceWithInvNorm(query, qInvNorm, node.Vector, node.invNorm)
+		case distEuclidean:
+			return squaredL2Distance(query, node.Vector)
+		case distDot:
+			if !comparableDims(query, node.Vector) {
+				return float32(math.Inf(1))
+			}
+			return -dotProduct(query, node.Vector)
+		default:
+			return h.DistFunc(query, node.Vector)
+		}
 	}
 
 	if node.Quantized != nil && h.Quantizer != nil {
-		// Dequantize on the fly: this saves memory at the cost of CPU. A
-		// quantizer that can decode into a buffer gets a pooled one, so a
-		// distance costs no allocation; building or searching a quantized
-		// graph computes hundreds of millions of them.
+		if h.cosineNormCod != nil {
+			if d, ok := h.cosineNormCod.CosineDistanceToWithNorm(query, qNorm, node.Quantized); ok {
+				return d
+			}
+		}
 		if h.cosineCodes != nil {
 			if d, ok := h.cosineCodes.CosineDistanceTo(query, node.Quantized); ok {
 				return d
 			}
 		}
-		if into, ok := h.Quantizer.(decoderInto); ok {
+		if h.decoder != nil {
 			buf := decodeBufs.Get().(*[]float32)
 			if cap(*buf) < len(query) {
 				*buf = make([]float32, len(query))
 			}
 			vec := (*buf)[:len(query)]
-			var dist float32 = math.MaxFloat32
-			if into.DecodeInto(vec, node.Quantized) == nil {
-				dist = h.DistFunc(query, vec)
+			dist := float32(math.MaxFloat32)
+			if h.decoder.DecodeInto(vec, node.Quantized) == nil {
+				dist = h.distToDecoded(query, qNorm, vec)
 			}
 			decodeBufs.Put(buf)
 			return dist
 		}
 		vec, err := h.Quantizer.Decode(node.Quantized)
 		if err == nil {
-			return h.DistFunc(query, vec)
+			return h.distToDecoded(query, qNorm, vec)
 		}
 	}
 
-	// Fallback or error case (shouldn't happen if managed correctly)
 	return math.MaxFloat32
 }
 
-// Save serializes the index to a writer
-func (h *HNSW) Save(w io.Writer) error {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-
-	enc := gob.NewEncoder(w)
-
-	// Encode parameters
-	if err := enc.Encode(h.M); err != nil {
-		return err
-	}
-	if err := enc.Encode(h.EfConstruction); err != nil {
-		return err
-	}
-	if err := enc.Encode(h.EntryPoint); err != nil {
-		return err
-	}
-
-	// Encode nodes count
-	if err := enc.Encode(len(h.Nodes)); err != nil {
-		return err
-	}
-
-	// Encode nodes
-	for _, node := range h.Nodes {
-		if err := enc.Encode(node); err != nil {
-			return err
+func (h *HNSW) distToDecoded(query []float32, qNorm float32, vec []float32) float32 {
+	switch h.distKind {
+	case distCosine:
+		return cosineDistanceWithQueryNorm(query, qNorm, vec)
+	case distEuclidean:
+		return squaredL2Distance(query, vec)
+	case distDot:
+		if !comparableDims(query, vec) {
+			return float32(math.Inf(1))
 		}
+		return -dotProduct(query, vec)
+	default:
+		return h.DistFunc(query, vec)
 	}
-
-	// Note: We don't save the Quantizer itself here because it's an interface
-	// and might require specific type handling. The store should handle Quantizer persistence.
-
-	return nil
-}
-
-// Load deserializes the index from a reader. The snapshot is decoded and
-// checked before anything is replaced, so a truncated or inconsistent one
-// leaves the index as it was: a caller that falls back to rebuilding from its
-// own data must not inherit half a graph.
-func (h *HNSW) Load(r io.Reader) error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-
-	dec := gob.NewDecoder(r)
-
-	// Decode parameters
-	var m, efConstruction int
-	var entryPoint string
-	if err := dec.Decode(&m); err != nil {
-		return err
-	}
-	if err := dec.Decode(&efConstruction); err != nil {
-		return err
-	}
-	if err := dec.Decode(&entryPoint); err != nil {
-		return err
-	}
-
-	// Decode nodes count
-	var count int
-	if err := dec.Decode(&count); err != nil {
-		return err
-	}
-	if count < 0 {
-		return fmt.Errorf("HNSW snapshot has a negative node count %d", count)
-	}
-
-	// Decode nodes. count is only a hint for the map: it comes from the
-	// stream and is not trusted for an allocation.
-	nodes := make(map[string]*HNSWNode, min(count, 1<<16))
-	for i := 0; i < count; i++ {
-		var node HNSWNode
-		if err := dec.Decode(&node); err != nil {
-			return err
-		}
-		nodes[node.ID] = &node
-	}
-
-	// A walk starts at the entry point and follows links, so both must name
-	// nodes that exist.
-	if entryPoint != "" && nodes[entryPoint] == nil {
-		return fmt.Errorf("HNSW snapshot entry point %q is not among its nodes", entryPoint)
-	}
-	for id, node := range nodes {
-		for layer, links := range node.Neighbors {
-			for _, to := range links {
-				if nodes[to] == nil {
-					return fmt.Errorf("HNSW snapshot node %q links to missing node %q on layer %d", id, to, layer)
-				}
-			}
-		}
-	}
-
-	h.M = m
-	h.MaxM = m * 2
-	h.ML = 1.0 / math.Log(2.0)
-	h.EfConstruction = efConstruction
-	h.EntryPoint = entryPoint
-	h.Nodes = nodes
-	// The dimension is not in the snapshot, so it is read off the nodes. Left
-	// at zero, the first insert after a load decided it: one 64-d lexical
-	// vector written first, and every 768-d write for the life of the process
-	// was refused, logged at Warn, and absent from the next snapshot.
-	h.Dim = loadedDim(nodes)
-
-	return nil
 }
 
 // loadedDim is the one dimension the live float vectors of nodes share, or 0
@@ -291,17 +383,6 @@ func levelMultiplier(m int) float64 {
 const maxNodeLevel = 16
 
 // selectLevel draws a new node's level as floor(-ln(U) * mL).
-//
-// It used to promote with probability 1/2 per level whatever M was, which is
-// mL = 1/ln 2 instead of 1/ln M. With M = 16 that built about ten layers for a
-// thousand nodes where the paper's rule builds two or three, each upper layer a
-// handful of nodes wired to one another: greedy descent entered the bottom layer
-// far from the query, and a vector searched for by its own coordinates was
-// occasionally not found at all (CI, v2.114.0: vec_0 returned vec_378 at
-// distance 8.0). The ML field held the same wrong constant and was never read.
-//
-// The multiplier comes from M rather than the stored ML, so an index saved with
-// the old value builds its new nodes correctly.
 func (h *HNSW) selectLevel() int {
 	u := h.rng.Float64()
 	if u <= 0 {
@@ -316,54 +397,85 @@ func (h *HNSW) selectLevel() int {
 
 // liveNodeExistsLocked reports whether id is held by a node that has not been
 // deleted. A soft-deleted node does not count: it is dropped here, so the id
-// can be inserted again, the way a store re-upserts a row it deleted. The
-// caller must hold h.mu.
-//
-// Dropping it reads the nodes it linked to, not every node of the index: each
-// of them loses its link back. A link that only went one way, from a node the
-// dropped one did not link to, stays. It names the id, so it resolves to the
-// node the insert is about to place: a link to a live node, measured like any
-// other the next time its owner's list is pruned. The search that places the
-// node can walk such a link into the node itself, so the insert leaves it out
-// of what that search finds (closestOtherLocked, closestOthers).
-func (h *HNSW) liveNodeExistsLocked(id string) bool {
-	node, exists := h.Nodes[id]
-	if !exists {
-		return false
+// can be inserted again, the way a store re-upserts a row it deleted. When a
+// soft-deleted node is dropped, its dense index is returned for immediate reuse
+// by the replacement node with the same id, so any lingering one-way links in
+// other nodes' nbrIdx continue resolving to the new node without a graph scan.
+// The caller must hold h.mu.
+func (h *HNSW) liveNodeExistsLocked(id string) (exists bool, reusedIdx uint32, hasReused bool) {
+	node, ok := h.Nodes[id]
+	if !ok {
+		return false, 0, false
 	}
 	if !node.Deleted {
-		return true
+		return true, 0, false
 	}
+	reusedIdx = node.idx
 	delete(h.Nodes, id)
-	if h.EntryPoint == id {
-		h.EntryPoint = h.highestLiveLocked()
+	h.trackedMapLen--
+	if int(reusedIdx) < len(h.idxToNode) && h.idxToNode[reusedIdx] == node {
+		h.idxToNode[reusedIdx] = nil
 	}
-	for layer, links := range node.Neighbors {
-		for _, to := range links {
-			h.dropConnection(to, id, layer)
+	if h.EntryPoint == id {
+		h.EntryPoint, h.entryIdx = h.highestLiveLocked()
+		h.trackedEntry = h.EntryPoint
+	}
+	for layer, links := range node.nbrIdx {
+		for _, toIdx := range links {
+			h.dropConnectionIdx(toIdx, reusedIdx, id, layer)
 		}
 	}
-	return false
+	return false, reusedIdx, true
 }
 
-// highestLiveLocked is the live node on the highest layer, or "" when every
-// node is deleted. It is where a walk starts once the entry point is gone:
-// Delete leaves the entry point on the last node of an index it empties, and
-// the nodes written after that are live around it. Dropping that node with
-// no other entry point made the next insert the first node of an empty
-// index, linked to nothing, with every live node out of reach behind it.
+// highestLiveLocked returns a live node on the highest populated layer, or
+// ("", noEntryIdx) when every node is deleted. Using per-level live counts,
+// a leading-tombstone watermark, and per-level circular scan cursors keeps
+// repeated entry-point deletions O(1) amortized instead of O(N) per delete.
 // The caller must hold h.mu.
-func (h *HNSW) highestLiveLocked() string {
-	highest := ""
-	for id, node := range h.Nodes {
-		if node.Deleted {
+func (h *HNSW) highestLiveLocked() (string, uint32) {
+	n := len(h.idxToNode)
+	if n == 0 {
+		return "", noEntryIdx
+	}
+	for int(h.firstLiveIdx) < n {
+		node := h.idxToNode[h.firstLiveIdx]
+		if node != nil && !node.Deleted {
+			break
+		}
+		h.firstLiveIdx++
+	}
+	lo := int(h.firstLiveIdx)
+	if lo >= n {
+		return "", noEntryIdx
+	}
+	span := n - lo
+	for lvl := len(h.levelCounts) - 1; lvl >= 0; lvl-- {
+		if h.levelCounts[lvl] <= 0 {
 			continue
 		}
-		if highest == "" || node.Level > h.Nodes[highest].Level {
-			highest = id
+		start := int(h.levelScanHint[lvl])
+		if start < lo || start >= n {
+			start = lo
 		}
+		for k := 0; k < span; k++ {
+			i := start + k
+			if i >= n {
+				i -= span
+			}
+			node := h.idxToNode[i]
+			if node != nil && !node.Deleted && node.Level == lvl {
+				next := i + 1
+				if next >= n {
+					next = lo
+				}
+				h.levelScanHint[lvl] = uint32(next)
+				return node.ID, node.idx
+			}
+		}
+		h.levelCounts[lvl] = 0
 	}
-	return highest
+	return "", noEntryIdx
 }
 
 // droppedLevelLocked is the level of the deleted node id names, which the
@@ -377,16 +489,33 @@ func (h *HNSW) droppedLevelLocked(id string) int {
 	return -1
 }
 
-// dropConnection removes the link from→to on a layer, if it is there.
-func (h *HNSW) dropConnection(from, to string, layer int) {
-	fromNode, exists := h.Nodes[from]
-	if !exists || layer >= len(fromNode.Neighbors) {
+// dropConnectionIdx removes the link fromIdx→toIdx (and toID) on a layer, if present.
+func (h *HNSW) dropConnectionIdx(fromIdx, toIdx uint32, toID string, layer int) {
+	if int(fromIdx) >= len(h.idxToNode) {
 		return
 	}
-	links := fromNode.Neighbors[layer]
-	for i, neighbor := range links {
-		if neighbor == to {
-			fromNode.Neighbors[layer] = append(links[:i], links[i+1:]...)
+	fromNode := h.idxToNode[fromIdx]
+	if fromNode == nil || layer >= len(fromNode.nbrIdx) {
+		return
+	}
+	dense := fromNode.nbrIdx[layer]
+	for i, nb := range dense {
+		if nb == toIdx {
+			fromNode.nbrIdx[layer] = append(dense[:i], dense[i+1:]...)
+			// Remove matching string ID from exported Neighbors[layer].
+			if layer < len(fromNode.Neighbors) {
+				strLinks := fromNode.Neighbors[layer]
+				if i < len(strLinks) && strLinks[i] == toID {
+					fromNode.Neighbors[layer] = append(strLinks[:i], strLinks[i+1:]...)
+				} else {
+					for j, s := range strLinks {
+						if s == toID {
+							fromNode.Neighbors[layer] = append(strLinks[:j], strLinks[j+1:]...)
+							break
+						}
+					}
+				}
+			}
 			return
 		}
 	}
@@ -397,23 +526,22 @@ func (h *HNSW) dropConnection(from, to string, layer int) {
 func (h *HNSW) Insert(id string, vector []float32) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.needsSyncRLocked() {
+		h.rebuildDenseLocked()
+	}
 	h.mutations.Add(1)
 	return h.insertLocked(id, vector, false)
 }
 
-// Upsert adds a vector, or replaces the one a live node already holds under
-// id. This is what a store means when it writes a row with INSERT OR REPLACE:
-// re-embedding a chunk, or rewriting it with new content, keeps its id and
-// changes its vector. Insert refuses a live id, and every store write path
-// used to call it, so the index kept the old vector — a 64-d lexical one, on a
-// live brain whose rows had all been re-embedded at 768-d — while the table
-// held the new one, and the snapshot carried the old one forward from there.
-//
+// Upsert adds a vector, or replaces the one a live node already holds under id.
 // Writing the vector a node already holds changes nothing and costs no
 // mutation, so an idempotent re-upsert does not make the snapshot stale.
 func (h *HNSW) Upsert(id string, vector []float32) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.needsSyncRLocked() {
+		h.rebuildDenseLocked()
+	}
 	if node, ok := h.Nodes[id]; ok && !node.Deleted && h.holdsLocked(node, vector) {
 		return nil
 	}
@@ -448,10 +576,6 @@ func (h *HNSW) insertLocked(id string, vector []float32, replace bool) error {
 	if len(vector) == 0 {
 		return fmt.Errorf("vector for node %s is empty", id)
 	}
-	// One graph can only hold one dimensionality: neighbour selection compares the new
-	// vector against existing ones, so admitting a different size corrupts every
-	// distance it takes part in. Callers log and skip, which keeps a store that holds
-	// several embedding sizes usable instead of failing the write.
 	if h.Dim == 0 {
 		h.Dim = len(vector)
 	} else if len(vector) != h.Dim {
@@ -470,335 +594,508 @@ func (h *HNSW) insertLocked(id string, vector []float32, replace bool) error {
 	// Last of the checks: it drops a deleted node, which must only happen
 	// when the insert goes ahead.
 	level := h.droppedLevelLocked(id)
-	if h.liveNodeExistsLocked(id) {
+	exists, reusedIdx, hasReused := h.liveNodeExistsLocked(id)
+	if exists {
 		return fmt.Errorf("node %s already exists", id)
 	}
 
-	// Prepare node data
+	s := searchScratchPool.Get().(*searchScratch)
+	defer searchScratchPool.Put(s)
+
+	h.placeNodeLocked(id, vector, level, reusedIdx, hasReused, s)
+	return nil
+}
+
+// placeNodeLocked constructs and wires a new node into the graph. The caller
+// must hold h.mu and have validated id/vector and dropped any tombstone for id.
+func (h *HNSW) placeNodeLocked(id string, vector []float32, level int, reusedIdx uint32, hasReused bool, s *searchScratch) {
 	var quantized []byte
-	var storedVector []float32 = vector
+	storedVector := vector
 
 	if h.Quantizer != nil {
 		var err error
 		quantized, err = h.Quantizer.Encode(vector)
 		if err == nil {
-			// If quantization successful, we can choose to drop the raw vector to save memory
-			// However, HNSW construction needs accurate distances.
-			// Ideally, we keep vector during construction if we are building incrementally,
-			// or we accept the accuracy loss.
-			// Let's drop it to fulfill the "memory efficiency" requirement.
 			storedVector = nil
 		}
 	}
 
-	// Create new node
 	if level < 0 {
 		level = h.selectLevel()
 	}
+
+	var qNorm, qInvNorm float32
+	if h.distKind == distCosine {
+		qNorm = vectorNorm(vector)
+		qInvNorm = invNormFromNorm(qNorm)
+	}
+
+	var nodeInvNorm float32
+	if storedVector != nil {
+		if h.distKind == distCosine {
+			nodeInvNorm = qInvNorm
+		} else {
+			nodeInvNorm = invNormFromNorm(vectorNorm(storedVector))
+		}
+	}
+
 	node := &HNSWNode{
 		ID:        id,
 		Vector:    storedVector,
 		Quantized: quantized,
 		Level:     level,
 		Neighbors: make([][]string, level+1),
+		invNorm:   nodeInvNorm,
+		nbrIdx:    make([][]uint32, level+1),
 	}
-
-	// Initialize neighbor lists
 	for i := 0; i <= level; i++ {
-		node.Neighbors[i] = make([]string, 0)
+		node.Neighbors[i] = []string{}
 	}
 
+	var nodeIdx uint32
+	if hasReused && int(reusedIdx) < len(h.idxToNode) && h.idxToNode[reusedIdx] == nil {
+		nodeIdx = reusedIdx
+		h.idxToNode[nodeIdx] = node
+	} else {
+		nodeIdx = uint32(len(h.idxToNode))
+		h.idxToNode = append(h.idxToNode, node)
+	}
+	node.idx = nodeIdx
 	h.Nodes[id] = node
+	h.trackedMapLen++
+	h.addLiveLevelLocked(level)
+	if nodeIdx < h.firstLiveIdx {
+		h.firstLiveIdx = nodeIdx
+	}
 
-	// If this is the first node, set as entry point
-	if h.EntryPoint == "" {
+	// If this is the first node (or no valid entry point exists), set as entry point.
+	if h.EntryPoint == "" || h.entryIdx == noEntryIdx || int(h.entryIdx) >= len(h.idxToNode) || h.idxToNode[h.entryIdx] == nil {
 		h.EntryPoint = id
-		return nil
+		h.entryIdx = nodeIdx
+		h.trackedEntry = id
+		return
 	}
 
-	// Search for closest points at all levels
-	currNearest := []string{h.EntryPoint}
+	entryNode := h.idxToNode[h.entryIdx]
+	currIdx := h.entryIdx
+	currDist := h.distToNode(vector, qNorm, qInvNorm, entryNode)
 
-	// Search from top layer to target layer
-	entryNode := h.Nodes[h.EntryPoint]
+	// Greedy descent from top layer down to level+1.
 	for lc := entryNode.Level; lc > level; lc-- {
-		currNearest = h.closestOtherLocked(vector, currNearest, id, lc)
+		nextIdx, nextDist := h.searchLayerGreedy(vector, qNorm, qInvNorm, currIdx, currDist, lc)
+		if nextIdx == nodeIdx {
+			// A lingering one-way link led into the node being placed; fall back to
+			// ef=2 search on this layer from currIdx and pick the closest other node.
+			var epBuf [1]uint32
+			epBuf[0] = currIdx
+			cands := h.searchLayerScratch(s, vector, qNorm, qInvNorm, epBuf[:1], 2, lc, false)
+			foundOther := false
+			for _, c := range cands {
+				if c.idx != nodeIdx {
+					currIdx = c.idx
+					currDist = c.dist
+					foundOther = true
+					break
+				}
+			}
+			if !foundOther {
+				currIdx = nextIdx
+				currDist = nextDist
+			}
+		} else {
+			currIdx = nextIdx
+			currDist = nextDist
+		}
 	}
 
-	// Insert into all layers from level to 0
+	// Insert into all layers from min(level, entryNode.Level) — actually from level
+	// down to 0, matching the original HNSW wiring.
+	var epBuf [1]uint32
+	epBuf[0] = currIdx
+	currNearest := epBuf[:1]
+
 	for lc := level; lc >= 0; lc-- {
 		m := h.M
 		if lc == 0 {
 			m = h.MaxM
 		}
 
-		candidates := h.searchLayer(vector, currNearest, h.EfConstruction, lc)
-		neighbors := closestOthers(candidates, id, m)
-
-		// Add bidirectional links
-		node.Neighbors[lc] = neighbors
-		for _, neighbor := range neighbors {
-			h.linkBack(neighbor, id, lc)
-		}
-
-		currNearest = neighbors
-	}
-
-	// Update entry point if necessary
-	if level > h.Nodes[h.EntryPoint].Level {
-		h.EntryPoint = id
-	}
-
-	return nil
-}
-
-// searchLayer performs a greedy search in a specific layer
-func (h *HNSW) searchLayer(query []float32, entryPoints []string, ef int, layer int) []string {
-	visited := make(map[string]bool)
-	candidates := &distHeap{}
-	dynamicList := &distHeap{} // max heap for nearest
-
-	for _, point := range entryPoints {
-		dist := h.calculateDistance(query, h.Nodes[point])
-
-		heap.Push(candidates, &heapItem{id: point, dist: dist})
-		heap.Push(dynamicList, &heapItem{id: point, dist: -dist}) // negative for max heap
-		visited[point] = true
-	}
-
-	for candidates.Len() > 0 {
-		if dynamicList.Len() > 0 {
-			lowerBound := (*candidates)[0].dist
-			if lowerBound > -(*dynamicList)[0].dist {
+		candidates := h.searchLayerScratch(s, vector, qNorm, qInvNorm, currNearest, h.EfConstruction, lc, false)
+		capN := min(len(candidates), m)
+		nbrsIdx := make([]uint32, 0, capN)
+		nbrsStr := make([]string, 0, capN)
+		for _, c := range candidates {
+			if len(nbrsIdx) == m {
 				break
+			}
+			if c.idx != nodeIdx {
+				nbrsIdx = append(nbrsIdx, c.idx)
+				nbrsStr = append(nbrsStr, h.idxToNode[c.idx].ID)
 			}
 		}
 
-		current := heap.Pop(candidates).(*heapItem)
-		currentNode := h.Nodes[current.id]
+		node.nbrIdx[lc] = nbrsIdx
+		node.Neighbors[lc] = nbrsStr
+		for _, neighborIdx := range nbrsIdx {
+			h.linkBackIdx(neighborIdx, nodeIdx, id, lc)
+		}
 
-		if layer >= len(currentNode.Neighbors) {
+		if len(nbrsIdx) > 0 {
+			currNearest = nbrsIdx
+		}
+	}
+
+	// Update entry point if necessary.
+	if level > h.idxToNode[h.entryIdx].Level {
+		h.EntryPoint = id
+		h.entryIdx = nodeIdx
+		h.trackedEntry = id
+	}
+}
+
+// searchLayerGreedy performs zero-allocation ef=1 greedy descent on a single layer.
+// Because distances strictly decrease on every step, it cannot cycle and reaches
+// the exact same local minimum as searchLayer(..., ef=1).
+func (h *HNSW) searchLayerGreedy(query []float32, qNorm, qInvNorm float32, currIdx uint32, currDist float32, layer int) (uint32, float32) {
+	idxToNode := h.idxToNode
+	for {
+		improved := false
+		currNode := idxToNode[currIdx]
+		if currNode == nil || layer >= len(currNode.nbrIdx) {
+			return currIdx, currDist
+		}
+		for _, nIdx := range currNode.nbrIdx[layer] {
+			nNode := idxToNode[nIdx]
+			if nNode == nil {
+				continue
+			}
+			d := h.distToNode(query, qNorm, qInvNorm, nNode)
+			if d < currDist {
+				currDist = d
+				currIdx = nIdx
+				improved = true
+			}
+		}
+		if !improved {
+			return currIdx, currDist
+		}
+	}
+}
+
+// searchLayerScratch performs a best-first search on a specific layer using
+// pooled generation-stamped visited marks and value-slice min/max heaps.
+// Returns s.results sorted ascending by distance (closest first).
+func (h *HNSW) searchLayerScratch(s *searchScratch, query []float32, qNorm, qInvNorm float32, entryPoints []uint32, ef int, layer int, liveOnly bool) []distItem {
+	if ef < 1 {
+		ef = 1
+	}
+	idxToNode := h.idxToNode
+	s.resetLayer(len(idxToNode))
+	visited := s.visited
+	gen := s.gen
+	candidates := s.candidates
+	results := s.results
+
+	for _, ep := range entryPoints {
+		if int(ep) >= len(idxToNode) || idxToNode[ep] == nil || visited[ep] == gen {
+			continue
+		}
+		visited[ep] = gen
+		dist := h.distToNode(query, qNorm, qInvNorm, idxToNode[ep])
+		item := distItem{idx: ep, dist: dist}
+		candidates = minHeapPush(candidates, item)
+		if liveOnly && idxToNode[ep].Deleted {
+			continue
+		}
+		if len(results) < ef {
+			results = maxHeapPush(results, item)
+		} else if dist < results[0].dist {
+			maxHeapReplaceTop(results, item)
+		}
+	}
+
+	for len(candidates) > 0 {
+		if len(results) >= ef && candidates[0].dist > results[0].dist {
+			break
+		}
+
+		var current distItem
+		current, candidates = minHeapPop(candidates)
+		currentNode := idxToNode[current.idx]
+		if currentNode == nil || layer >= len(currentNode.nbrIdx) {
 			continue
 		}
 
-		for _, neighbor := range currentNode.Neighbors[layer] {
-			if !visited[neighbor] {
-				visited[neighbor] = true
+		for _, nIdx := range currentNode.nbrIdx[layer] {
+			if visited[nIdx] == gen {
+				continue
+			}
+			visited[nIdx] = gen
+			nNode := idxToNode[nIdx]
+			if nNode == nil {
+				continue
+			}
 
-				dist := h.calculateDistance(query, h.Nodes[neighbor])
-
-				if dist < -(*dynamicList)[0].dist || dynamicList.Len() < ef {
-					heap.Push(candidates, &heapItem{id: neighbor, dist: dist})
-					heap.Push(dynamicList, &heapItem{id: neighbor, dist: -dist})
-
-					if dynamicList.Len() > ef {
-						heap.Pop(dynamicList)
-					}
+			dist := h.distToNode(query, qNorm, qInvNorm, nNode)
+			if liveOnly && nNode.Deleted {
+				// A way through, not a result.
+				if len(results) < ef || dist < results[0].dist {
+					candidates = minHeapPush(candidates, distItem{idx: nIdx, dist: dist})
 				}
+				continue
+			}
+			if len(results) < ef {
+				item := distItem{idx: nIdx, dist: dist}
+				candidates = minHeapPush(candidates, item)
+				results = maxHeapPush(results, item)
+			} else if dist < results[0].dist {
+				item := distItem{idx: nIdx, dist: dist}
+				candidates = minHeapPush(candidates, item)
+				maxHeapReplaceTop(results, item)
 			}
 		}
 	}
 
-	// Extract result
-	result := make([]string, 0, dynamicList.Len())
-	for dynamicList.Len() > 0 {
-		item := heap.Pop(dynamicList).(*heapItem)
-		result = append(result, item.id)
-	}
+	slices.SortFunc(results, compareDist)
 
-	// Reverse to get closest first
-	for i := 0; i < len(result)/2; i++ {
-		result[i], result[len(result)-1-i] = result[len(result)-1-i], result[i]
-	}
-
-	return result
+	s.candidates = candidates[:0]
+	s.results = results
+	return results
 }
 
-// searchLayerClosest finds the closest point in a layer
-func (h *HNSW) searchLayerClosest(query []float32, entryPoints []string, num int, layer int) []string {
-	candidates := h.searchLayer(query, entryPoints, num, layer)
-	if len(candidates) > num {
-		return candidates[:num]
+func compareDist(a, b distItem) int {
+	if a.dist < b.dist {
+		return -1
 	}
-	return candidates
+	if a.dist > b.dist {
+		return 1
+	}
+	return 0
 }
 
-// selectNeighborsHeuristic selects m neighbors using a heuristic
-func (h *HNSW) selectNeighborsHeuristic(query []float32, candidates []string, m int, _ int) []string {
-	if len(candidates) <= m {
-		return candidates
+// liveCountLocked is how many nodes are not deleted. The caller must hold h.mu.
+func (h *HNSW) liveCountLocked() int {
+	live := 0
+	for _, n := range h.levelCounts {
+		live += n
 	}
-
-	// Create distance pairs
-	type distPair struct {
-		id   string
-		dist float32
-	}
-
-	pairs := make([]distPair, len(candidates))
-	for i, candidate := range candidates {
-		var dist float32
-		if candidate == "query" {
-			// Should not happen in standard usage, logic specific
-			dist = 0
-		} else {
-			dist = h.calculateDistance(query, h.Nodes[candidate])
-		}
-		pairs[i] = distPair{
-			id:   candidate,
-			dist: dist,
-		}
-	}
-
-	// Sort by distance
-	for i := 0; i < len(pairs)-1; i++ {
-		for j := i + 1; j < len(pairs); j++ {
-			if pairs[j].dist < pairs[i].dist {
-				pairs[i], pairs[j] = pairs[j], pairs[i]
-			}
-		}
-	}
-
-	// Select top m
-	result := make([]string, 0, m)
-	for i := 0; i < m && i < len(pairs); i++ {
-		result = append(result, pairs[i].id)
-	}
-
-	return result
+	return live
 }
 
-// closestOtherLocked is the node of a layer closest to query, other than
-// self, the node being placed. A search one wide that ends on self is run
-// again two wide, which keeps the closest other node beside it. The caller
-// must hold h.mu.
-func (h *HNSW) closestOtherLocked(query []float32, entryPoints []string, self string, layer int) []string {
-	found := h.searchLayerClosest(query, entryPoints, 1, layer)
-	if len(found) == 1 && found[0] == self {
-		return closestOthers(h.searchLayer(query, entryPoints, 2, layer), self, 1)
+// scanLiveScratch is every live node in order of distance from query, found by
+// looking at each rather than by walking the graph. The caller must hold h.mu.
+func (h *HNSW) scanLiveScratch(s *searchScratch, query []float32, qNorm, qInvNorm float32) []distItem {
+	results := s.results[:0]
+	for i, node := range h.idxToNode {
+		if node == nil || node.Deleted {
+			continue
+		}
+		results = append(results, distItem{idx: uint32(i), dist: h.distToNode(query, qNorm, qInvNorm, node)})
 	}
-	return found
+	slices.SortFunc(results, compareDist)
+	s.results = results
+	return results
 }
 
-// closestOthers is the first m of candidates that are not self. searchLayer
-// returns its result nearest first, so there is nothing to measure again:
-// re-measuring every candidate to sort them was most of an insert's distance
-// computations. self is the node being placed, which a search reaches when a
-// one-way link to its id outlived the node it replaces.
-func closestOthers(candidates []string, self string, m int) []string {
-	out := make([]string, 0, min(len(candidates), m))
-	for _, candidate := range candidates {
-		if len(out) == m {
-			break
-		}
-		if candidate != self {
-			out = append(out, candidate)
-		}
+// linkBackIdx adds the edge neighborIdx→idIdx and keeps the neighbor's list
+// bounded, pruning only once it grows a quarter past its limit.
+func (h *HNSW) linkBackIdx(neighborIdx, idIdx uint32, id string, layer int) {
+	h.addConnectionIdx(neighborIdx, idIdx, id, layer)
+
+	neighborNode := h.idxToNode[neighborIdx]
+	if neighborNode == nil {
+		return
 	}
-	return out
-}
-
-// linkBack adds the edge neighbor→id and keeps the neighbor's list bounded.
-// A full list is pruned back to its limit only after it has grown a quarter
-// past it: pruning measures the neighbor against every one of its links, and
-// doing that on every new link — which a full node in a dense region gets on
-// nearly every insert — was the bulk of building a graph.
-func (h *HNSW) linkBack(neighbor, id string, layer int) {
-	h.addConnection(neighbor, id, layer)
-
-	neighborNode := h.Nodes[neighbor]
 	maxConn := h.M
 	if layer == 0 {
 		maxConn = h.MaxM
 	}
-	if layer >= len(neighborNode.Neighbors) || len(neighborNode.Neighbors[layer]) <= maxConn+maxConn/4 {
+	if layer >= len(neighborNode.nbrIdx) || len(neighborNode.nbrIdx[layer]) <= maxConn+maxConn/4 {
 		return
 	}
+
+	var pooledBuf *[]float32
 	neighborVec := neighborNode.Vector
+	var neighborNorm float32
+	neighborInvNorm := neighborNode.invNorm
+
 	if neighborVec == nil && neighborNode.Quantized != nil && h.Quantizer != nil {
-		neighborVec, _ = h.Quantizer.Decode(neighborNode.Quantized)
+		if h.decoder != nil && h.Dim > 0 {
+			pooledBuf = decodeBufs.Get().(*[]float32)
+			if cap(*pooledBuf) < h.Dim {
+				*pooledBuf = make([]float32, h.Dim)
+			}
+			vec := (*pooledBuf)[:h.Dim]
+			if h.decoder.DecodeInto(vec, neighborNode.Quantized) == nil {
+				neighborVec = vec
+			} else {
+				decodeBufs.Put(pooledBuf)
+				pooledBuf = nil
+			}
+		} else {
+			neighborVec, _ = h.Quantizer.Decode(neighborNode.Quantized)
+		}
+		if neighborVec != nil && h.distKind == distCosine {
+			neighborNorm = vectorNorm(neighborVec)
+			neighborInvNorm = invNormFromNorm(neighborNorm)
+		}
+	} else if neighborVec != nil && h.distKind == distCosine && neighborInvNorm > 0 {
+		neighborNorm = 1.0 / neighborInvNorm
 	}
+
 	if neighborVec != nil {
-		neighborNode.Neighbors[layer] = h.selectNeighborsHeuristic(neighborVec, neighborNode.Neighbors[layer], maxConn, layer)
+		h.pruneNeighborsLocked(neighborNode, neighborVec, neighborNorm, neighborInvNorm, maxConn, layer)
+	}
+	if pooledBuf != nil {
+		decodeBufs.Put(pooledBuf)
 	}
 }
 
-// addConnection adds a connection between two nodes
-func (h *HNSW) addConnection(from, to string, layer int) {
-	fromNode, exists := h.Nodes[from]
-	if !exists || layer >= len(fromNode.Neighbors) {
+// pruneNeighborsLocked trims neighborNode's links on layer down to maxConn closest.
+func (h *HNSW) pruneNeighborsLocked(neighborNode *HNSWNode, neighborVec []float32, neighborNorm, neighborInvNorm float32, maxConn, layer int) {
+	cands := neighborNode.nbrIdx[layer]
+	if len(cands) <= maxConn {
 		return
 	}
 
-	// Check if connection already exists
-	for _, neighbor := range fromNode.Neighbors[layer] {
-		if neighbor == to {
+	var stackBuf [64]distItem
+	var pairs []distItem
+	if len(cands) <= len(stackBuf) {
+		pairs = stackBuf[:0]
+	} else {
+		pairs = make([]distItem, 0, len(cands))
+	}
+
+	idxToNode := h.idxToNode
+	for _, cIdx := range cands {
+		if int(cIdx) >= len(idxToNode) {
+			continue
+		}
+		nNode := idxToNode[cIdx]
+		if nNode == nil {
+			continue
+		}
+		d := h.distToNode(neighborVec, neighborNorm, neighborInvNorm, nNode)
+		pairs = append(pairs, distItem{idx: cIdx, dist: d})
+	}
+
+	slices.SortFunc(pairs, func(a, b distItem) int {
+		if a.dist < b.dist {
+			return -1
+		}
+		if a.dist > b.dist {
+			return 1
+		}
+		return 0
+	})
+
+	keep := min(maxConn, len(pairs))
+	keptIdx := cands[:0]
+	keptStr := neighborNode.Neighbors[layer][:0]
+	for i := 0; i < keep; i++ {
+		ci := pairs[i].idx
+		keptIdx = append(keptIdx, ci)
+		keptStr = append(keptStr, idxToNode[ci].ID)
+	}
+	neighborNode.nbrIdx[layer] = keptIdx
+	neighborNode.Neighbors[layer] = keptStr
+}
+
+// addConnectionIdx adds a connection fromIdx→toIdx (and toID) on layer if not already present.
+func (h *HNSW) addConnectionIdx(fromIdx, toIdx uint32, toID string, layer int) {
+	if int(fromIdx) >= len(h.idxToNode) {
+		return
+	}
+	fromNode := h.idxToNode[fromIdx]
+	if fromNode == nil || layer >= len(fromNode.nbrIdx) {
+		return
+	}
+
+	for _, existing := range fromNode.nbrIdx[layer] {
+		if existing == toIdx {
 			return
 		}
 	}
 
-	fromNode.Neighbors[layer] = append(fromNode.Neighbors[layer], to)
+	fromNode.nbrIdx[layer] = append(fromNode.nbrIdx[layer], toIdx)
+	fromNode.Neighbors[layer] = append(fromNode.Neighbors[layer], toID)
 }
 
 // Search performs k-NN search
 func (h *HNSW) Search(query []float32, k int, ef int) ([]string, []float32) {
 	h.mu.RLock()
+	if h.needsSyncRLocked() {
+		h.mu.RUnlock()
+		h.mu.Lock()
+		if h.needsSyncRLocked() {
+			h.rebuildDenseLocked()
+		}
+		h.mu.Unlock()
+		h.mu.RLock()
+	}
 	defer h.mu.RUnlock()
 
-	if h.EntryPoint == "" {
+	if h.EntryPoint == "" || k <= 0 || h.entryIdx == noEntryIdx || int(h.entryIdx) >= len(h.idxToNode) || h.idxToNode[h.entryIdx] == nil {
 		return []string{}, []float32{}
 	}
 
-	// Search from top layer to layer 0
-	entryNode := h.Nodes[h.EntryPoint]
-	currNearest := []string{h.EntryPoint}
+	var qNorm, qInvNorm float32
+	if h.distKind == distCosine {
+		qNorm = vectorNorm(query)
+		qInvNorm = invNormFromNorm(qNorm)
+	}
+
+	// Greedy descent from top layer to layer 1.
+	entryNode := h.idxToNode[h.entryIdx]
+	currIdx := h.entryIdx
+	currDist := h.distToNode(query, qNorm, qInvNorm, entryNode)
 
 	for layer := entryNode.Level; layer > 0; layer-- {
-		currNearest = h.searchLayerClosest(query, currNearest, 1, layer)
+		currIdx, currDist = h.searchLayerGreedy(query, qNorm, qInvNorm, currIdx, currDist, layer)
 	}
 
-	// Search at layer 0 with ef
-	candidates := h.searchLayer(query, currNearest, ef, 0)
+	// Search at layer 0 with ef using pooled scratch.
+	s := searchScratchPool.Get().(*searchScratch)
+	defer searchScratchPool.Put(s)
 
-	// Return top k
-	type result struct {
-		id   string
-		dist float32
+	var epBuf [1]uint32
+	epBuf[0] = currIdx
+	// With deleted nodes about, only live ones may fill the ef results, or a
+	// neighbourhood of deleted nodes hides the live ones past it. That walk
+	// visits about ef*total/live nodes; once that is more than there are live
+	// nodes, scoring each of them is cheaper, and exact.
+	var candidates []distItem
+	live, total := h.liveCountLocked(), len(h.idxToNode)
+	switch {
+	case live == total:
+		candidates = h.searchLayerScratch(s, query, qNorm, qInvNorm, epBuf[:1], ef, 0, false)
+	case int64(live)*int64(live) <= int64(max(ef, 1))*int64(total):
+		candidates = h.scanLiveScratch(s, query, qNorm, qInvNorm)
+	default:
+		candidates = h.searchLayerScratch(s, query, qNorm, qInvNorm, epBuf[:1], ef, 0, true)
 	}
 
-	results := make([]result, 0, len(candidates))
-	for _, candidate := range candidates {
-		if node, exists := h.Nodes[candidate]; exists && !node.Deleted {
-			results = append(results, result{
-				id:   candidate,
-				dist: h.calculateDistance(query, node),
-			})
+	// candidates is already sorted ascending by distance; collect up to k live nodes.
+	capOut := min(k, len(candidates))
+	ids := make([]string, 0, capOut)
+	distances := make([]float32, 0, capOut)
+
+	idxToNode := h.idxToNode
+	isEuclid := h.distKind == distEuclidean
+	for _, cand := range candidates {
+		node := idxToNode[cand.idx]
+		if node == nil || node.Deleted {
+			continue
 		}
-	}
-
-	// Sort by distance
-	for i := 0; i < len(results)-1; i++ {
-		for j := i + 1; j < len(results); j++ {
-			if results[j].dist < results[i].dist {
-				results[i], results[j] = results[j], results[i]
-			}
+		ids = append(ids, node.ID)
+		d := cand.dist
+		if isEuclid && d < math.MaxFloat32 && !math.IsInf(float64(d), 0) {
+			d = float32(math.Sqrt(float64(d)))
 		}
-	}
-
-	// Extract top k
-	limit := k
-	if limit > len(results) {
-		limit = len(results)
-	}
-	if limit < 0 {
-		limit = 0
-	}
-
-	ids := make([]string, limit)
-	distances := make([]float32, limit)
-	for i := 0; i < limit; i++ {
-		ids[i] = results[i].id
-		distances[i] = results[i].dist
+		distances = append(distances, d)
+		if len(ids) == k {
+			break
+		}
 	}
 
 	return ids, distances
@@ -808,6 +1105,9 @@ func (h *HNSW) Search(query []float32, k int, ef int) ([]string, []float32) {
 func (h *HNSW) Delete(id string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.needsSyncRLocked() {
+		h.rebuildDenseLocked()
+	}
 	h.mutations.Add(1)
 
 	node, exists := h.Nodes[id]
@@ -821,15 +1121,18 @@ func (h *HNSW) Delete(id string) error {
 // markDeletedLocked soft-deletes node and moves the entry point off it. The
 // caller must hold h.mu.
 func (h *HNSW) markDeletedLocked(id string, node *HNSWNode) {
-	node.Deleted = true
+	if !node.Deleted {
+		node.Deleted = true
+		h.removeLiveLevelLocked(node.Level)
+	}
 
-	// If this was the entry point, find a new one
+	// If this was the entry point, move it to the highest remaining live node.
+	// When no live node remains, leave EntryPoint on this last deleted node.
 	if h.EntryPoint == id {
-		for nodeID, node := range h.Nodes {
-			if !node.Deleted {
-				h.EntryPoint = nodeID
-				break
-			}
+		if nextID, nextIdx := h.highestLiveLocked(); nextID != "" {
+			h.EntryPoint = nextID
+			h.entryIdx = nextIdx
+			h.trackedEntry = nextID
 		}
 	}
 }
@@ -922,40 +1225,13 @@ func (h *HNSW) Stats() map[string]interface{} {
 	}
 }
 
-// heapItem for priority queue
-type heapItem struct {
-	id   string
-	dist float32
-}
-
-// distHeap implements heap.Interface
-type distHeap []*heapItem
-
-func (h distHeap) Len() int           { return len(h) }
-func (h distHeap) Less(i, j int) bool { return h[i].dist < h[j].dist }
-func (h distHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
-
-func (h *distHeap) Push(x interface{}) {
-	*h = append(*h, x.(*heapItem))
-}
-
-func (h *distHeap) Pop() interface{} {
-	old := *h
-	n := len(old)
-	item := old[n-1]
-	*h = old[0 : n-1]
-	return item
-}
-
 // Distance functions
 //
 // Every distance function guards against mismatched dimensions. Vectors of different
 // dimensionality are not comparable, and a store can legitimately hold several — an
 // embedding model change leaves the old vectors behind, and collections may each
-// declare their own size. Iterating one vector while indexing the other used to panic
-// ("index out of range [768] with length 768") and, because the panic surfaced inside
-// an HNSW insert, it killed the whole process mid-write. Incomparable vectors now
-// report maximum distance so they simply never rank as neighbours.
+// declare their own size. Incomparable vectors report maximum distance so they
+// simply never rank as neighbours.
 
 // comparableDims reports whether two vectors can be compared at all.
 func comparableDims(a, b []float32) bool {
@@ -964,15 +1240,11 @@ func comparableDims(a, b []float32) bool {
 
 // EuclideanDistance computes Euclidean distance
 func EuclideanDistance(a, b []float32) float32 {
-	if !comparableDims(a, b) {
-		return float32(math.Inf(1))
+	sq := squaredL2Distance(a, b)
+	if math.IsInf(float64(sq), 0) {
+		return sq
 	}
-	var sum float32
-	for i := range a {
-		diff := a[i] - b[i]
-		sum += diff * diff
-	}
-	return float32(math.Sqrt(float64(sum)))
+	return float32(math.Sqrt(float64(sq)))
 }
 
 // CosineDistance computes cosine distance (1 - cosine similarity)
@@ -980,11 +1252,37 @@ func CosineDistance(a, b []float32) float32 {
 	if !comparableDims(a, b) {
 		return 1.0
 	}
-	var dotProduct, normA, normB float32
-	for i := range a {
-		dotProduct += a[i] * b[i]
-		normA += a[i] * a[i]
-		normB += b[i] * b[i]
+	n := len(a)
+	_ = a[n-1]
+	_ = b[n-1]
+	var dot0, dot1, dot2, dot3 float32
+	var na0, na1, na2, na3 float32
+	var nb0, nb1, nb2, nb3 float32
+	i := 0
+	for ; i+3 < n; i += 4 {
+		a0, a1, a2, a3 := a[i], a[i+1], a[i+2], a[i+3]
+		b0, b1, b2, b3 := b[i], b[i+1], b[i+2], b[i+3]
+		dot0 += a0 * b0
+		dot1 += a1 * b1
+		dot2 += a2 * b2
+		dot3 += a3 * b3
+		na0 += a0 * a0
+		na1 += a1 * a1
+		na2 += a2 * a2
+		na3 += a3 * a3
+		nb0 += b0 * b0
+		nb1 += b1 * b1
+		nb2 += b2 * b2
+		nb3 += b3 * b3
+	}
+	dotProduct := (dot0 + dot1) + (dot2 + dot3)
+	normA := (na0 + na1) + (na2 + na3)
+	normB := (nb0 + nb1) + (nb2 + nb3)
+	for ; i < n; i++ {
+		ai, bi := a[i], b[i]
+		dotProduct += ai * bi
+		normA += ai * ai
+		normB += bi * bi
 	}
 
 	if normA == 0 || normB == 0 {
@@ -1000,21 +1298,20 @@ func DotProductDistance(a, b []float32) float32 {
 	if !comparableDims(a, b) {
 		return float32(math.Inf(1))
 	}
-	var dotProduct float32
-	for i := range a {
-		dotProduct += a[i] * b[i]
-	}
-	return -dotProduct // Negative so smaller is better
+	return -dotProduct(a, b) // Negative so smaller is better
 }
 
-// InsertBatch inserts multiple vectors into the index efficiently
-// This is faster than calling Insert multiple times as it avoids repeated lock/unlock overhead
+// InsertBatch inserts multiple vectors into the index efficiently.
+// This is faster than calling Insert multiple times as it avoids repeated lock/unlock overhead.
 func (h *HNSW) InsertBatch(vectors []struct {
 	ID     string
 	Vector []float32
 }) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.needsSyncRLocked() {
+		h.rebuildDenseLocked()
+	}
 	// Validate before changing the graph: rebuild callers retry entries one at
 	// a time when a batch fails, so no partial batch should precede that fallback.
 	dim := h.Dim
@@ -1031,81 +1328,16 @@ func (h *HNSW) InsertBatch(vectors []struct {
 	h.Dim = dim
 	h.mutations.Add(1)
 
+	s := searchScratchPool.Get().(*searchScratch)
+	defer searchScratchPool.Put(s)
+
 	for _, v := range vectors {
 		level := h.droppedLevelLocked(v.ID)
-		if h.liveNodeExistsLocked(v.ID) {
+		exists, reusedIdx, hasReused := h.liveNodeExistsLocked(v.ID)
+		if exists {
 			continue // Skip duplicates
 		}
-
-		// Prepare node data
-		var quantized []byte
-		var storedVector []float32 = v.Vector
-
-		if h.Quantizer != nil {
-			var err error
-			quantized, err = h.Quantizer.Encode(v.Vector)
-			if err == nil {
-				storedVector = nil
-			}
-		}
-
-		// Create new node
-		if level < 0 {
-			level = h.selectLevel()
-		}
-		node := &HNSWNode{
-			ID:        v.ID,
-			Vector:    storedVector,
-			Quantized: quantized,
-			Level:     level,
-			Neighbors: make([][]string, level+1),
-		}
-
-		// Initialize neighbor lists
-		for i := 0; i <= level; i++ {
-			node.Neighbors[i] = make([]string, 0)
-		}
-
-		h.Nodes[v.ID] = node
-
-		// If this is the first node, set as entry point
-		if h.EntryPoint == "" {
-			h.EntryPoint = v.ID
-			continue
-		}
-
-		// Search for closest points at all levels
-		currNearest := []string{h.EntryPoint}
-
-		// Search from top layer to target layer
-		entryNode := h.Nodes[h.EntryPoint]
-		for lc := entryNode.Level; lc > level; lc-- {
-			currNearest = h.closestOtherLocked(v.Vector, currNearest, v.ID, lc)
-		}
-
-		// Insert into all layers from level to 0
-		for lc := level; lc >= 0; lc-- {
-			m := h.M
-			if lc == 0 {
-				m = h.MaxM
-			}
-
-			candidates := h.searchLayer(v.Vector, currNearest, h.EfConstruction, lc)
-			neighbors := closestOthers(candidates, v.ID, m)
-
-			// Add bidirectional links
-			node.Neighbors[lc] = neighbors
-			for _, neighbor := range neighbors {
-				h.linkBack(neighbor, v.ID, lc)
-			}
-
-			currNearest = neighbors
-		}
-
-		// Update entry point if necessary
-		if level > h.Nodes[h.EntryPoint].Level {
-			h.EntryPoint = v.ID
-		}
+		h.placeNodeLocked(v.ID, v.Vector, level, reusedIdx, hasReused, s)
 	}
 
 	return nil
@@ -1123,12 +1355,7 @@ func (h *HNSW) SearchVectorIndex(query []float32, k int) ([]string, []float32) {
 	return h.Search(query, k, ef)
 }
 
-// InsertBatchParallel inserts vectors as InsertBatch does; numWorkers is
-// ignored. It used to split the vectors among numWorkers goroutines, build a
-// graph from each and merge them — four graphs that hardly linked to each
-// other, with recall@10 of 0.24 on 20,000 clustered 768-d vectors against
-// 0.73 inserted in order. Building one graph concurrently needs locking per
-// node, which this index does not have.
+// InsertBatchParallel inserts vectors as InsertBatch does; numWorkers is ignored.
 func (h *HNSW) InsertBatchParallel(vectors []struct {
 	ID     string
 	Vector []float32

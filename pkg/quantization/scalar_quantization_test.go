@@ -407,12 +407,22 @@ func TestScalarFastPathsMatchDecode(t *testing.T) {
 		if !ok || math.Abs(float64(got)-ref) > 1e-4 {
 			t.Fatalf("CosineDistanceTo = %v (ok=%v), want %v", got, ok, ref)
 		}
+		gotNorm, ok := sq.CosineDistanceToWithNorm(q, float32(math.Sqrt(nq)), code)
+		if !ok || math.Abs(float64(gotNorm)-ref) > 1e-4 {
+			t.Fatalf("CosineDistanceToWithNorm = %v (ok=%v), want %v", gotNorm, ok, ref)
+		}
+	}
+	if d, ok := sq.CosineDistanceToWithNorm(make([]float32, dim), 0, make([]byte, dim)); !ok || d != 1 {
+		t.Fatalf("zero queryNorm: got (%v, %v), want (1, true)", d, ok)
 	}
 	sq4, _ := NewScalarQuantizer(dim, 4)
 	_ = sq4.Train(train)
 	code4, _ := sq4.Encode(train[0])
 	if _, ok := sq4.CosineDistanceTo(train[1], code4); ok {
 		t.Fatal("the fused path is for 8-bit codes only")
+	}
+	if _, ok := sq4.CosineDistanceToWithNorm(train[1], 1, code4); ok {
+		t.Fatal("the fused norm path is for 8-bit codes only")
 	}
 }
 
@@ -466,5 +476,18 @@ func TestScalarQuantizerTrainRejectsShortFirstVector(t *testing.T) {
 				t.Errorf("%s: quantizer must stay untrained after a rejected Train", name)
 			}
 		}()
+	}
+}
+
+func TestScalarQuantizerDecodeIntoNonPositiveDim(t *testing.T) {
+	for _, dim := range []int{0, -1, -8} {
+		sq := &ScalarQuantizer{
+			Dimension: dim,
+			NBits:     8,
+			Trained:   true,
+		}
+		if err := sq.DecodeInto(nil, nil); err != nil {
+			t.Fatalf("DecodeInto(dim=%d) returned error: %v", dim, err)
+		}
 	}
 }
