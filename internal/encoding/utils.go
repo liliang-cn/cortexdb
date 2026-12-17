@@ -34,6 +34,12 @@ func EncodeVector(vector []float32) ([]byte, error) {
 
 // DecodeVector decodes what EncodeVector wrote.
 func DecodeVector(data []byte) ([]float32, error) {
+	return DecodeVectorInto(nil, data)
+}
+
+// DecodeVectorInto decodes what EncodeVector wrote into dst, reusing dst's
+// backing array when its capacity is at least the encoded vector length.
+func DecodeVectorInto(dst []float32, data []byte) ([]float32, error) {
 	if len(data) < 4 {
 		return nil, ErrInvalidVector
 	}
@@ -42,14 +48,25 @@ func DecodeVector(data []byte) ([]float32, error) {
 		return nil, ErrInvalidVector
 	}
 	if length == 0 {
+		if dst != nil {
+			return dst[:0], nil
+		}
 		return []float32{}, nil
 	}
 	body := data[4:]
-	if len(body) < int(length)*4 {
+	n := int(length)
+	if len(body)/4 < n {
 		return nil, ErrInvalidVector
 	}
-	vector := make([]float32, length)
-	for i := range vector {
+	var vector []float32
+	if cap(dst) >= n {
+		vector = dst[:n]
+	} else {
+		vector = make([]float32, n)
+	}
+	// Bounds check elimination: prove body holds at least 4*n bytes once.
+	_ = body[4*n-1]
+	for i := 0; i < n; i++ {
 		vector[i] = math.Float32frombits(binary.LittleEndian.Uint32(body[4*i:]))
 	}
 	return vector, nil

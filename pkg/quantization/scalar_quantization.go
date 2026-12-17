@@ -142,6 +142,28 @@ func (sq *ScalarQuantizer) Encode(vector []float32) ([]byte, error) {
 	bytesNeeded := (bitsNeeded + 7) / 8
 	encoded := make([]byte, bytesNeeded)
 
+	if sq.NBits == 8 {
+		dim := sq.Dimension
+		lo := sq.Min
+		hi := sq.Max
+		if dim > 0 {
+			_ = encoded[dim-1]
+			_ = vector[dim-1]
+			_ = lo[dim-1]
+			_ = hi[dim-1]
+		}
+		for d := 0; d < dim; d++ {
+			normalized := (vector[d] - lo[d]) / (hi[d] - lo[d])
+			if normalized < 0 {
+				normalized = 0
+			} else if normalized > 1 {
+				normalized = 1
+			}
+			encoded[d] = byte(uint32(normalized * maxVal))
+		}
+		return encoded, nil
+	}
+
 	bitOffset := 0
 	for d := 0; d < sq.Dimension; d++ {
 		// Normalize to [0, 1]
@@ -195,12 +217,21 @@ func (sq *ScalarQuantizer) DecodeInto(dst []float32, encoded []byte) error {
 	maxVal := float32((int(1) << uint(sq.NBits)) - 1)
 
 	if sq.NBits == 8 {
-		if len(encoded) < sq.Dimension {
+		dim := sq.Dimension
+		if len(encoded) < dim {
 			return errors.New("encoded data too short")
 		}
+		if dim <= 0 {
+			return nil
+		}
 		step := sq.steps()
-		for d := 0; d < sq.Dimension; d++ {
-			dst[d] = float32(encoded[d])*step[d] + sq.Min[d]
+		lo := sq.Min
+		_ = dst[dim-1]
+		_ = encoded[dim-1]
+		_ = step[dim-1]
+		_ = lo[dim-1]
+		for d := 0; d < dim; d++ {
+			dst[d] = float32(encoded[d])*step[d] + lo[d]
 		}
 		return nil
 	}
@@ -237,12 +268,22 @@ func (sq *ScalarQuantizer) DecodeInto(dst []float32, encoded []byte) error {
 // fast path does not apply (other bit widths, a short code, an untrained
 // quantizer); the caller decodes and measures instead.
 func (sq *ScalarQuantizer) CosineDistanceTo(query []float32, encoded []byte) (dist float32, ok bool) {
-	if !sq.Trained || sq.NBits != 8 || len(encoded) < sq.Dimension || len(query) != sq.Dimension {
+	dim := sq.Dimension
+	if !sq.Trained || sq.NBits != 8 || len(encoded) < dim || len(query) != dim {
 		return 0, false
 	}
+	if dim == 0 {
+		return 1, true
+	}
 	step, lo := sq.steps(), sq.Min
+	_ = query[dim-1]
+	_ = encoded[dim-1]
+	_ = step[dim-1]
+	_ = lo[dim-1]
+
 	var dot, nq, nc float32
-	for d, q := range query {
+	for d := 0; d < dim; d++ {
+		q := query[d]
 		c := float32(encoded[d])*step[d] + lo[d]
 		dot += q * c
 		nq += q * q
@@ -252,6 +293,53 @@ func (sq *ScalarQuantizer) CosineDistanceTo(query []float32, encoded []byte) (di
 		return 1, true
 	}
 	return 1 - dot/(float32(math.Sqrt(float64(nq)))*float32(math.Sqrt(float64(nc)))), true
+}
+
+// CosineDistanceToWithNorm is CosineDistanceTo when the caller has already
+// computed queryNorm = ||query||_2 once for the search or insert, avoiding
+// redundant query norm accumulation and sqrt on every candidate code.
+func (sq *ScalarQuantizer) CosineDistanceToWithNorm(query []float32, queryNorm float32, encoded []byte) (dist float32, ok bool) {
+	dim := sq.Dimension
+	if !sq.Trained || sq.NBits != 8 || len(encoded) < dim || len(query) != dim {
+		return 0, false
+	}
+	if dim == 0 || queryNorm == 0 {
+		return 1, true
+	}
+	step, lo := sq.steps(), sq.Min
+	_ = query[dim-1]
+	_ = encoded[dim-1]
+	_ = step[dim-1]
+	_ = lo[dim-1]
+
+	var dot0, dot1, dot2, dot3 float32
+	var nc0, nc1, nc2, nc3 float32
+	d := 0
+	for ; d+3 < dim; d += 4 {
+		c0 := float32(encoded[d])*step[d] + lo[d]
+		c1 := float32(encoded[d+1])*step[d+1] + lo[d+1]
+		c2 := float32(encoded[d+2])*step[d+2] + lo[d+2]
+		c3 := float32(encoded[d+3])*step[d+3] + lo[d+3]
+		dot0 += query[d] * c0
+		dot1 += query[d+1] * c1
+		dot2 += query[d+2] * c2
+		dot3 += query[d+3] * c3
+		nc0 += c0 * c0
+		nc1 += c1 * c1
+		nc2 += c2 * c2
+		nc3 += c3 * c3
+	}
+	dot := (dot0 + dot1) + (dot2 + dot3)
+	nc := (nc0 + nc1) + (nc2 + nc3)
+	for ; d < dim; d++ {
+		c := float32(encoded[d])*step[d] + lo[d]
+		dot += query[d] * c
+		nc += c * c
+	}
+	if nc == 0 {
+		return 1, true
+	}
+	return 1 - dot/(queryNorm*float32(math.Sqrt(float64(nc)))), true
 }
 
 // CompressionRatio returns the compression ratio
