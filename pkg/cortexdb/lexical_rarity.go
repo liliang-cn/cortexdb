@@ -601,9 +601,9 @@ func (db *DB) scanCorpusStats(ctx context.Context, column, from, where string, w
 // given. The CJK bigrams of a question are not among them: the bigram path
 // counts those over its candidates (see searchMemoryCJK).
 func (db *DB) memoryBucketStatsFor(ctx context.Context, bucketID string, patterns []string) (memoryBucketStats, error) {
-	return db.cachedMemoryStatsFor(ctx, bucketID, patterns, func(missing []string) (memoryBucketStats, error) {
+	return db.cachedMemoryStatsFor(ctx, bucketID, patterns, func(missing []string, needMeta bool) (memoryBucketStats, error) {
 		if len(missing) > 0 {
-			stats, indexed, err := db.memoryStatsByTrigrams(ctx, bucketID, missing)
+			stats, indexed, err := db.memoryStatsByTrigramsWithMeta(ctx, bucketID, missing, needMeta)
 			if err != nil || indexed {
 				return stats, err
 			}

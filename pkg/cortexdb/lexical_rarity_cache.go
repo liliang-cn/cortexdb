@@ -58,6 +58,8 @@ type chunkStatsCache struct {
 type cachedChunkStats struct {
 	version, maxRowID int64
 	n                 int
+	hasAvgLen         bool
+	avgLen            float64
 	df                map[string]int
 }
 
@@ -155,4 +157,76 @@ func (db *DB) cachedChunkStatsFor(ctx context.Context, collection string, patter
 		}
 	}
 	return stats, nil
+}
+
+// chunkCorpusLenStats returns (count, avgLen) for embeddings in collection (or
+// all collections when collection == ""), reusing the version-checked chunk
+// stats cache so CJK chunk queries avoid scanning embeddings for AVG(LENGTH).
+func (db *DB) chunkCorpusLenStats(ctx context.Context, collection string) (int, float64, error) {
+	measure := func() (int, float64, error) {
+		var n int
+		var avgLen float64
+		if collection == "" {
+			if err := db.queryRow(ctx, `SELECT COUNT(*), COALESCE(AVG(LENGTH(content)), 0) FROM embeddings`).Scan(&n, &avgLen); err != nil {
+				return 0, 0, fmt.Errorf("measure chunks: %w", err)
+			}
+			return n, avgLen, nil
+		}
+		if err := db.queryRow(ctx, `
+			SELECT COUNT(*), COALESCE(AVG(LENGTH(e.content)), 0)
+			FROM embeddings e
+			JOIN collections c ON e.collection_id = c.id
+			WHERE c.name = ?`, collection).Scan(&n, &avgLen); err != nil {
+			return 0, 0, fmt.Errorf("measure chunks: %w", err)
+		}
+		return n, avgLen, nil
+	}
+
+	if !db.chunkStatsCacheReady(ctx) {
+		return measure()
+	}
+
+	var version, maxRowID, collectionID int64
+	if collection == "" {
+		if err := db.queryRow(ctx, `SELECT (SELECT version FROM `+chunkStatsVersionTable+` WHERE id = 1), (SELECT COALESCE(MAX(rowid), 0) FROM embeddings)`).Scan(&version, &maxRowID); err != nil {
+			return measure()
+		}
+	} else {
+		var id sql.NullInt64
+		if err := db.queryRow(ctx, `SELECT (SELECT version FROM `+chunkStatsVersionTable+` WHERE id = 1), (SELECT COALESCE(MAX(rowid), 0) FROM embeddings), (SELECT id FROM collections WHERE name = ?)`, collection).Scan(&version, &maxRowID, &id); err != nil {
+			return measure()
+		}
+		if !id.Valid {
+			return 0, 0, nil
+		}
+		collectionID = id.Int64
+	}
+
+	c := &db.chunkStats
+	c.mu.Lock()
+	set := c.sets[collectionID]
+	if set == nil || set.version != version || set.maxRowID != maxRowID {
+		set = &cachedChunkStats{version: version, maxRowID: maxRowID, df: map[string]int{}}
+		c.sets[collectionID] = set
+	}
+	if set.hasAvgLen {
+		n, avgLen := set.n, set.avgLen
+		c.mu.Unlock()
+		return n, avgLen, nil
+	}
+	c.mu.Unlock()
+
+	n, avgLen, err := measure()
+	if err != nil {
+		return 0, 0, err
+	}
+
+	c.mu.Lock()
+	if c.sets[collectionID] == set {
+		set.n = n
+		set.avgLen = avgLen
+		set.hasAvgLen = true
+	}
+	c.mu.Unlock()
+	return n, avgLen, nil
 }

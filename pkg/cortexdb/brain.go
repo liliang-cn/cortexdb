@@ -2,8 +2,10 @@ package cortexdb
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -54,7 +56,7 @@ func (b *KnowledgeMemory) Recall(ctx context.Context, req KnowledgeMemoryRecallR
 	if err != nil {
 		return nil, err
 	}
-	ctx = withRecallProject(ctx, req.Project, query)
+	ctx = withDocSummaryMemo(withRecallProject(ctx, req.Project, query))
 	resp := &KnowledgeMemoryRecallResponse{Query: query}
 	// The account is kept whenever somebody will read it: the caller asked,
 	// or the call is being recorded (a trace, the recall log).
@@ -67,11 +69,15 @@ func (b *KnowledgeMemory) Recall(ctx context.Context, req KnowledgeMemoryRecallR
 	// recall walks the graph once from both of their hits (recallWalk).
 	walks := b.db.recallWalks(req)
 
-	var memoryResp *MemorySearchResponse
-	if !req.DisableMemory {
-		var err error
-		done := observability.Time(ctx, "memory-search")
-		memoryResp, err = b.db.SearchMemory(ctx, MemorySearchRequest{
+	var (
+		memoryResp    *MemorySearchResponse
+		memErr        error
+		knowledgeResp *KnowledgeSearchResponse
+		knErr         error
+	)
+	runMemory := func(sctx context.Context) (*MemorySearchResponse, error) {
+		done := observability.Time(sctx, "memory-search")
+		r, err := b.db.SearchMemory(sctx, MemorySearchRequest{
 			Query:            query,
 			UserID:           req.UserID,
 			SessionID:        req.SessionID,
@@ -90,20 +96,11 @@ func (b *KnowledgeMemory) Recall(ctx context.Context, req KnowledgeMemoryRecallR
 			AsOf:             req.AsOf,
 		})
 		done()
-		if err != nil {
-			return nil, err
-		}
-		resp.MemoryPlan = memoryResp.Plan
-		resp.MemoryDecision = memoryResp.Decision
-		resp.Memories = memoryResp.Results
-		resp.Degraded = addDegraded(resp.Degraded, memoryResp.Degraded...)
+		return r, err
 	}
-
-	var knowledgeResp *KnowledgeSearchResponse
-	if !req.DisableKnowledge {
-		var err error
-		done := observability.Time(ctx, "knowledge-search")
-		knowledgeResp, err = b.db.SearchKnowledge(ctx, KnowledgeSearchRequest{
+	runKnowledge := func(sctx context.Context) (*KnowledgeSearchResponse, error) {
+		done := observability.Time(sctx, "knowledge-search")
+		r, err := b.db.SearchKnowledge(sctx, KnowledgeSearchRequest{
 			Query:               query,
 			Collection:          req.Collection,
 			Project:             req.Project,
@@ -128,9 +125,52 @@ func (b *KnowledgeMemory) Recall(ctx context.Context, req KnowledgeMemoryRecallR
 			skipWalk:            walks,
 		})
 		done()
-		if err != nil {
-			return nil, err
+		return r, err
+	}
+
+	switch {
+	case !req.DisableMemory && !req.DisableKnowledge:
+		searchCtx, cancelSearch := context.WithCancel(ctx)
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() {
+				if r := recover(); r != nil {
+					memErr = fmt.Errorf("recall memory panic: %v", r)
+					cancelSearch()
+				}
+			}()
+			memoryResp, memErr = runMemory(searchCtx)
+			if memErr != nil {
+				cancelSearch()
+			}
+		}()
+		knowledgeResp, knErr = runKnowledge(searchCtx)
+		if knErr != nil {
+			cancelSearch()
 		}
+		wg.Wait()
+		cancelSearch()
+	case !req.DisableMemory:
+		memoryResp, memErr = runMemory(ctx)
+	case !req.DisableKnowledge:
+		knowledgeResp, knErr = runKnowledge(ctx)
+	}
+
+	if memErr != nil || knErr != nil {
+		if memErr != nil && (!errors.Is(memErr, context.Canceled) || ctx.Err() != nil || knErr == nil) {
+			return nil, memErr
+		}
+		return nil, knErr
+	}
+	if memoryResp != nil {
+		resp.MemoryPlan = memoryResp.Plan
+		resp.MemoryDecision = memoryResp.Decision
+		resp.Memories = memoryResp.Results
+		resp.Degraded = addDegraded(resp.Degraded, memoryResp.Degraded...)
+	}
+	if knowledgeResp != nil {
 		if walks {
 			// Before the grade and as_of filters, so what the walk brings in
 			// is filtered like everything else.

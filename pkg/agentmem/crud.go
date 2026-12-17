@@ -326,12 +326,173 @@ func (s *Store) scanAndAttach(ctx context.Context, rows *sql.Rows) ([]*Memory, e
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	for _, m := range out {
-		if err := s.attachSides(ctx, m); err != nil {
+	if err := s.attachSidesBatch(ctx, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+const agentmemBatchChunkSize = 900
+
+func (s *Store) getBatch(ctx context.Context, ids []string) (map[string]*Memory, error) {
+	unique := make([]string, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+	byID := make(map[string]*Memory, len(unique))
+	if len(unique) == 0 {
+		return byID, nil
+	}
+
+	loaded := make([]*Memory, 0, len(unique))
+	for start := 0; start < len(unique); start += agentmemBatchChunkSize {
+		end := min(start+agentmemBatchChunkSize, len(unique))
+		batch := unique[start:end]
+		placeholders := strings.TrimRight(strings.Repeat("?,", len(batch)), ",")
+		args := make([]any, len(batch))
+		for i, id := range batch {
+			args[i] = id
+		}
+		rows, err := s.query(ctx, selectMemoryColumns+` FROM agentmem_memories WHERE id IN (`+placeholders+`)`, args...)
+		if err != nil {
+			return nil, fmt.Errorf("agentmem: get batch: %w", err)
+		}
+		for rows.Next() {
+			m, err := scanMemory(rows)
+			if err != nil {
+				_ = rows.Close()
+				return nil, fmt.Errorf("agentmem: scan batch: %w", err)
+			}
+			byID[m.ID] = m
+			loaded = append(loaded, m)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		if err := rows.Close(); err != nil {
 			return nil, err
 		}
 	}
-	return out, nil
+
+	if err := s.attachSidesBatch(ctx, loaded); err != nil {
+		return nil, err
+	}
+	return byID, nil
+}
+
+// attachSidesBatch loads tags, keywords, evidence IDs, and revisions for all
+// memories in 4 batched IN(...) queries instead of 4N per-row queries.
+func (s *Store) attachSidesBatch(ctx context.Context, memories []*Memory) error {
+	if len(memories) == 0 {
+		return nil
+	}
+	byID := make(map[string]*Memory, len(memories))
+	ids := make([]string, 0, len(memories))
+	for _, m := range memories {
+		if m == nil || m.ID == "" {
+			continue
+		}
+		if _, dup := byID[m.ID]; dup {
+			continue
+		}
+		byID[m.ID] = m
+		ids = append(ids, m.ID)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+
+	loadStringSetBatch := func(table, col string, appendFn func(*Memory, string)) error {
+		for start := 0; start < len(ids); start += agentmemBatchChunkSize {
+			end := min(start+agentmemBatchChunkSize, len(ids))
+			batch := ids[start:end]
+			placeholders := strings.TrimRight(strings.Repeat("?,", len(batch)), ",")
+			args := make([]any, len(batch))
+			for i, id := range batch {
+				args[i] = id
+			}
+			rows, err := s.query(ctx, "SELECT memory_id, "+col+" FROM "+table+" WHERE memory_id IN ("+placeholders+") ORDER BY memory_id, "+col, args...)
+			if err != nil {
+				return fmt.Errorf("agentmem: load %s batch: %w", table, err)
+			}
+			for rows.Next() {
+				var memID, val string
+				if err := rows.Scan(&memID, &val); err != nil {
+					_ = rows.Close()
+					return err
+				}
+				if m := byID[memID]; m != nil {
+					appendFn(m, val)
+				}
+			}
+			if err := rows.Err(); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			if err := rows.Close(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	if err := loadStringSetBatch("agentmem_tags", "tag", func(m *Memory, v string) {
+		m.Tags = append(m.Tags, v)
+	}); err != nil {
+		return err
+	}
+	if err := loadStringSetBatch("agentmem_keywords", "keyword", func(m *Memory, v string) {
+		m.Keywords = append(m.Keywords, v)
+	}); err != nil {
+		return err
+	}
+	if err := loadStringSetBatch("agentmem_evidence", "evidence_id", func(m *Memory, v string) {
+		m.EvidenceIDs = append(m.EvidenceIDs, v)
+	}); err != nil {
+		return err
+	}
+
+	for start := 0; start < len(ids); start += agentmemBatchChunkSize {
+		end := min(start+agentmemBatchChunkSize, len(ids))
+		batch := ids[start:end]
+		placeholders := strings.TrimRight(strings.Repeat("?,", len(batch)), ",")
+		args := make([]any, len(batch))
+		for i, id := range batch {
+			args[i] = id
+		}
+		rows, err := s.query(ctx, `SELECT memory_id, at, by, summary FROM agentmem_revisions WHERE memory_id IN (`+placeholders+`) ORDER BY memory_id, seq`, args...)
+		if err != nil {
+			return fmt.Errorf("agentmem: load revisions batch: %w", err)
+		}
+		for rows.Next() {
+			var memID string
+			var r Revision
+			if err := rows.Scan(&memID, &r.At, &r.By, &r.Summary); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			if m := byID[memID]; m != nil {
+				m.RevisionHistory = append(m.RevisionHistory, r)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) attachSides(ctx context.Context, m *Memory) error {

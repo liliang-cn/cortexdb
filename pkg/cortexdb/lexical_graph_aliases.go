@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/liliang-cn/cortexdb/v2/pkg/sqldialect"
 )
@@ -20,23 +21,57 @@ import (
 //   2. Equivalence relations (`renamed_to`, `same_as`, `alias_of`, `aka`,
 //      `also_known_as`) between entity:* nodes.
 //
-// The bidirectional lookup map is cached via cachedGraphAnswer, so steady-state
-// lexical queries pay an O(tokens) map lookup and zero SQL until the graph
-// changes. Confined keys skip this expansion so tenant boundaries stay intact.
+// The bidirectional lookup map is cached in memory on DB keyed by the graph
+// version state (graphAnswerState), so steady-state lexical queries pay an
+// O(tokens) map lookup and zero SQL or JSON overhead until the graph changes.
+// Confined keys skip this expansion so tenant boundaries stay intact.
 
 const (
 	maxLexicalAliasExpansions = 8
 	maxLexicalAliasNGram      = 3
 )
 
+type lexicalAliasCache struct {
+	mu             sync.RWMutex
+	edgeIndexReady bool
+	valid          bool
+	state          graphAnswerState
+	idx            *lexicalAliasIndex
+}
+
+// ensureLexicalAliasEdgeIndex installs the lowercase expression index on
+// graph_edges(LOWER(edge_type)) once per SQLite DB so case-insensitive
+// equivalence-edge lookups seek an index instead of scanning graph_edges.
+func (db *DB) ensureLexicalAliasEdgeIndex(ctx context.Context) {
+	if d := db.Dialect(); d != nil && d.Kind() == sqldialect.Postgres {
+		return
+	}
+	c := &db.lexicalAliases
+	c.mu.RLock()
+	ready := c.edgeIndexReady
+	c.mu.RUnlock()
+	if ready {
+		return
+	}
+	if err := db.graph.InitGraphSchema(ctx); err != nil {
+		return
+	}
+	if _, err := db.exec(ctx, `CREATE INDEX IF NOT EXISTS idx_edges_type_lower ON graph_edges(LOWER(edge_type))`); err != nil {
+		return
+	}
+	c.mu.Lock()
+	c.edgeIndexReady = true
+	c.mu.Unlock()
+}
+
 type lexicalAliasIndex struct {
 	// byKey maps entityAliasKey(name) -> distinct equivalent display names
-	// (sorted for deterministic expansion).
+	// (sorted for deterministic expansion). Read-only once built.
 	byKey map[string][]string
 }
 
 func (db *DB) loadLexicalAliasIndex(ctx context.Context) (*lexicalAliasIndex, error) {
-	return cachedGraphAnswer(ctx, db, "lexical_alias_index", "", func() (*lexicalAliasIndex, error) {
+	compute := func() (*lexicalAliasIndex, error) {
 		groups := make(map[string]map[string]string) // key -> (otherKey -> displayName)
 		linkGroup := func(names []string) {
 			type item struct {
@@ -116,11 +151,13 @@ func (db *DB) loadLexicalAliasIndex(ctx context.Context) (*lexicalAliasIndex, er
 		_ = rows.Close()
 
 		// 2. Equivalence edges between entity nodes (renamed_to, same_as, alias_of, aka, also_known_as).
+		// Case-insensitive match backed by idx_edges_type_lower on SQLite.
+		db.ensureLexicalAliasEdgeIndex(ctx)
 		edgeSQL := `SELECT e.from_node_id, COALESCE(nf.content, ''), e.to_node_id, COALESCE(nt.content, '')
 			FROM graph_edges e
 			LEFT JOIN graph_nodes nf ON nf.id = e.from_node_id
 			LEFT JOIN graph_nodes nt ON nt.id = e.to_node_id
-			WHERE LOWER(COALESCE(e.edge_type, '')) IN ('renamed_to', 'same_as', 'alias_of', 'aka', 'also_known_as')`
+			WHERE LOWER(e.edge_type) IN ('renamed_to', 'same_as', 'alias_of', 'aka', 'also_known_as')`
 		erows, err := db.query(ctx, edgeSQL)
 		if err != nil {
 			return nil, err
@@ -160,7 +197,43 @@ func (db *DB) loadLexicalAliasIndex(ctx context.Context) (*lexicalAliasIndex, er
 			idx.byKey[k] = list
 		}
 		return idx, nil
-	})
+	}
+
+	if !db.graphAnswerCacheReady(ctx) {
+		return compute()
+	}
+
+	var state graphAnswerState
+	if err := db.queryRow(ctx, `SELECT (SELECT version FROM `+graphAnswerVersionTable+` WHERE id = 1),
+		(SELECT COALESCE(MAX(rowid), 0) FROM graph_nodes),
+		(SELECT COALESCE(MAX(rowid), 0) FROM graph_edges)`).Scan(&state.version, &state.maxNode, &state.maxEdge); err != nil {
+		return compute()
+	}
+
+	cache := &db.lexicalAliases
+	cache.mu.RLock()
+	if cache.valid && cache.state == state {
+		idx := cache.idx
+		cache.mu.RUnlock()
+		return idx, nil
+	}
+	cache.mu.RUnlock()
+
+	idx, err := compute()
+	if err != nil {
+		return nil, err
+	}
+
+	cache.mu.Lock()
+	if !cache.valid ||
+		state.version > cache.state.version ||
+		(state.version == cache.state.version && (state.maxNode >= cache.state.maxNode && state.maxEdge >= cache.state.maxEdge)) {
+		cache.state = state
+		cache.idx = idx
+		cache.valid = true
+	}
+	cache.mu.Unlock()
+	return idx, nil
 }
 
 // expandLexicalGraphAliases returns additional keyword terms derived strictly

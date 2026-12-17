@@ -105,21 +105,58 @@ func (s *Store) searchInternal(ctx context.Context, query string, opts SearchOpt
 
 	sort.Slice(hits, func(i, j int) bool { return hits[i].score > hits[j].score })
 
-	out := make([]ScoredMemory, 0, len(hits))
+	qualifying := make([]hit, 0, len(hits))
 	for _, h := range hits {
-		if h.score < opts.MinScore {
+		if h.score >= opts.MinScore {
+			qualifying = append(qualifying, h)
+		}
+	}
+	if len(qualifying) == 0 {
+		return []ScoredMemory{}, nil
+	}
+
+	want := qualifying
+	if len(want) > topK {
+		want = want[:topK]
+	}
+	ids := make([]string, len(want))
+	for i, h := range want {
+		ids[i] = h.id
+	}
+	byID, err := s.getBatch(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+
+	out := make([]ScoredMemory, 0, len(want))
+	for _, h := range want {
+		m, ok := byID[h.id]
+		if !ok {
 			continue
 		}
-		m, err := s.Get(ctx, h.id)
+		out = append(out, ScoredMemory{Memory: m, Score: h.score})
+	}
+	// If any top-K candidate was concurrently deleted between the FTS query and
+	// batch load, top up from remaining qualifying hits.
+	if len(out) < topK && len(qualifying) > len(want) {
+		rem := qualifying[len(want):]
+		remIDs := make([]string, len(rem))
+		for i, h := range rem {
+			remIDs[i] = h.id
+		}
+		more, err := s.getBatch(ctx, remIDs)
 		if err != nil {
-			if err == ErrNotFound {
-				continue
-			}
 			return nil, err
 		}
-		out = append(out, ScoredMemory{Memory: m, Score: h.score})
-		if len(out) >= topK {
-			break
+		for _, h := range rem {
+			m, ok := more[h.id]
+			if !ok {
+				continue
+			}
+			out = append(out, ScoredMemory{Memory: m, Score: h.score})
+			if len(out) >= topK {
+				break
+			}
 		}
 	}
 	return out, nil

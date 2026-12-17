@@ -3,10 +3,12 @@ package cortexdb
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"sort"
 	"strings"
 
 	"github.com/liliang-cn/cortexdb/v2/internal/chunkset"
+	"github.com/liliang-cn/cortexdb/v2/internal/encoding"
 	"github.com/liliang-cn/cortexdb/v2/pkg/core"
 	"github.com/liliang-cn/cortexdb/v2/pkg/sqldialect"
 )
@@ -35,35 +37,14 @@ func (db *DB) docTitleIndexReady(ctx context.Context) bool {
 	if d := db.Dialect(); d != nil && d.Kind() == sqldialect.Postgres {
 		return false
 	}
-	rt := &db.cjkBigrams
-	rt.mu.Lock()
-	defer rt.mu.Unlock()
-
-	if !rt.docTitleReady {
-		if err := db.initDocTitleIndex(ctx); err != nil {
-			return false
-		}
-		rt.docTitleReady = true
-	}
-
-	var probe int64
-	err := db.queryRow(ctx, `SELECT rid FROM `+docTitlePending+` LIMIT 1`).Scan(&probe)
-	if err == sql.ErrNoRows {
-		return true
-	}
-	if err != nil {
-		return false
-	}
-
-	for {
-		n, err := db.drainDocTitlePending(ctx)
-		if err != nil {
-			return false
-		}
-		if n < docTitleBatch {
-			return true
-		}
-	}
+	return db.ensureFTSPendingReady(
+		ctx,
+		&db.cjkBigrams.docTitle,
+		docTitlePending,
+		db.initDocTitleIndex,
+		db.drainDocTitlePending,
+		docTitleBatch,
+	)
 }
 
 func (db *DB) initDocTitleIndex(ctx context.Context) error {
@@ -135,20 +116,33 @@ func (db *DB) drainDocTitlePending(ctx context.Context) (int, error) {
 			return err
 		}
 		count = len(batch)
-		for _, r := range batch {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM `+docTitleFTS+` WHERE rowid = ?`, r.rid); err != nil {
+		if count == 0 {
+			return nil
+		}
+		delStmt, err := tx.PrepareContext(ctx, `DELETE FROM `+docTitleFTS+` WHERE rowid = ?`)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = delStmt.Close() }()
+		insStmt, err := tx.PrepareContext(ctx, `INSERT INTO `+docTitleFTS+`(rowid, title) VALUES (?, ?)`)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = insStmt.Close() }()
+
+		rids := make([]int64, len(batch))
+		for i, r := range batch {
+			rids[i] = r.rid
+			if _, err := delStmt.ExecContext(ctx, r.rid); err != nil {
 				return err
 			}
 			if indexed := indexableDocTitle(r.title); indexed != "" {
-				if _, err := tx.ExecContext(ctx, `INSERT INTO `+docTitleFTS+`(rowid, title) VALUES (?, ?)`, r.rid, indexed); err != nil {
+				if _, err := insStmt.ExecContext(ctx, r.rid, indexed); err != nil {
 					return err
 				}
 			}
-			if _, err := tx.ExecContext(ctx, `DELETE FROM `+docTitlePending+` WHERE rid = ?`, r.rid); err != nil {
-				return err
-			}
 		}
-		return nil
+		return deletePendingRIDsTx(ctx, tx, docTitlePending, rids)
 	})
 	return count, err
 }
@@ -277,44 +271,81 @@ func (db *DB) searchKnowledgeTitleChunks(ctx context.Context, query string, opts
 		return nil, nil
 	}
 
-	// Fetch lead chunk per matching document, respecting collection and chunkset scope.
-	placeholders, args := sqlPlaceholders(docIDs)
-	where := "e.doc_id IN (" + placeholders + ")"
-	if opts.Collection != "" {
-		where += " AND c.name = ?"
-		args = append(args, opts.Collection)
-	}
-	if ids := chunkset.JSON(ctx); ids != "" {
-		where += " AND " + chunkset.Predicate(db.Dialect().Kind(), "e.id")
-		args = append(args, ids)
-	}
-	full, err := db.query(ctx, `
-		SELECT e.id, e.collection_id, c.name, e.vector, e.content, e.doc_id, e.metadata, e.acl, 0 as score
-		FROM embeddings e
-		LEFT JOIN collections c ON e.collection_id = c.id
-		WHERE `+where+`
-		ORDER BY e.doc_id, e.id`, args...)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := scanFTSRows(full, 0)
-	if err != nil {
-		return nil, err
-	}
-
-	// Keep the first chunk per matched document.
-	seenDoc := make(map[string]bool, len(docIDs))
+	// Fetch only 1 lead chunk per matching document, respecting collection and
+	// chunkset scope, and omitting e.vector so no vector blobs are read.
+	// Chunk docIDs to stay within SQLite's variable limit (leaving 2 slots for
+	// optional collection and chunkset parameters).
 	out := make([]core.ScoredEmbedding, 0, len(docIDs))
-	for _, r := range rows {
-		if r.DocID == "" || seenDoc[r.DocID] {
-			continue
+	maxBatch := sqliteMaxVariables - 2
+	for start := 0; start < len(docIDs); start += maxBatch {
+		end := min(start+maxBatch, len(docIDs))
+		batch := docIDs[start:end]
+		placeholders, args := sqlPlaceholders(batch)
+		subWhere := "e2.doc_id IN (" + placeholders + ")"
+		if opts.Collection != "" {
+			subWhere += " AND c2.name = ?"
+			args = append(args, opts.Collection)
 		}
-		seenDoc[r.DocID] = true
-		r.Score = docScores[r.DocID]
-		if opts.Threshold > 0 && r.Score < opts.Threshold {
-			continue
+		if ids := chunkset.JSON(ctx); ids != "" {
+			subWhere += " AND " + chunkset.Predicate(db.Dialect().Kind(), "e2.id")
+			args = append(args, ids)
 		}
-		out = append(out, r)
+		full, err := db.query(ctx, `
+			SELECT e.id, c.name, e.content, e.doc_id, e.metadata, e.acl
+			FROM embeddings e
+			LEFT JOIN collections c ON e.collection_id = c.id
+			WHERE e.id IN (
+				SELECT MIN(e2.id)
+				FROM embeddings e2
+				LEFT JOIN collections c2 ON e2.collection_id = c2.id
+				WHERE `+subWhere+`
+				GROUP BY e2.doc_id
+			)
+			ORDER BY e.doc_id, e.id`, args...)
+		if err != nil {
+			return nil, err
+		}
+
+		for full.Next() {
+			var id, content string
+			var collectionName, docID, metadataJSON, aclJSON sql.NullString
+			if err := full.Scan(&id, &collectionName, &content, &docID, &metadataJSON, &aclJSON); err != nil {
+				continue
+			}
+			if !docID.Valid || docID.String == "" {
+				continue
+			}
+			score := docScores[docID.String]
+			if opts.Threshold > 0 && score < opts.Threshold {
+				continue
+			}
+			var metadata map[string]string
+			if metadataJSON.Valid && metadataJSON.String != "" {
+				metadata, _ = encoding.DecodeMetadata(metadataJSON.String)
+			}
+			var acl []string
+			if aclJSON.Valid && aclJSON.String != "" {
+				_ = json.Unmarshal([]byte(aclJSON.String), &acl)
+			}
+			out = append(out, core.ScoredEmbedding{
+				Embedding: core.Embedding{
+					ID:         id,
+					Collection: collectionName.String,
+					Content:    content,
+					DocID:      docID.String,
+					Metadata:   metadata,
+					ACL:        acl,
+				},
+				Score: score,
+			})
+		}
+		if err := full.Err(); err != nil {
+			_ = full.Close()
+			return nil, err
+		}
+		if err := full.Close(); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
 }
@@ -323,7 +354,11 @@ func (db *DB) documentTitleMap(ctx context.Context, docIDs []string) map[string]
 	if len(docIDs) == 0 {
 		return nil
 	}
+	summaries, err := db.documentSummariesBatch(ctx, docIDs)
 	out := make(map[string]string, len(docIDs))
+	if err != nil {
+		return out
+	}
 	for _, id := range docIDs {
 		if id == "" {
 			continue
@@ -331,12 +366,11 @@ func (db *DB) documentTitleMap(ctx context.Context, docIDs []string) map[string]
 		if _, seen := out[id]; seen {
 			continue
 		}
-		doc, err := db.store.GetDocument(ctx, id)
-		if err != nil || doc == nil {
+		if doc := summaries[id]; doc != nil {
+			out[id] = strings.TrimSpace(doc.Title)
+		} else {
 			out[id] = ""
-			continue
 		}
-		out[id] = strings.TrimSpace(doc.Title)
 	}
 	return out
 }

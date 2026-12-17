@@ -495,6 +495,20 @@ func (db *DB) fuseMemoryWithWalk(ctx context.Context, hits []MemorySearchHit, bu
 			otherProject[nodeID] = true
 		}
 	}
+	missingIDs := make([]string, 0, len(walk.passages))
+	for _, w := range walk.passages {
+		if !strings.HasPrefix(w.NodeID, memoryGraphNodePrefix) || entries[w.NodeID] != nil {
+			continue
+		}
+		if memoryID, ok := memoryIDFromGraphNode(w.NodeID); ok {
+			missingIDs = append(missingIDs, memoryID)
+		}
+	}
+	var walkedRows map[string]MemoryRecord
+	if len(missingIDs) > 0 {
+		walkedRows, _ = db.loadMemoryRowsBatch(ctx, missingIDs)
+	}
+
 	now := time.Now().UTC()
 	rank := 0
 	for _, w := range walk.passages {
@@ -507,19 +521,19 @@ func (db *DB) fuseMemoryWithWalk(ctx context.Context, hits []MemorySearchHit, bu
 			if !ok {
 				continue
 			}
-			row, err := db.loadMemoryRow(ctx, memoryID)
-			if err != nil {
+			record, ok := walkedRows[memoryID]
+			if !ok {
 				continue // a node can outlive its memory
 			}
-			if row.record.SessionID != bucketID || !db.memoryKept(ctx, row.record) {
+			if record.SessionID != bucketID || !db.memoryKept(ctx, record) {
 				continue
 			}
-			if projScope.isOtherProject(memoryProjectMeta(row.record.Metadata)) {
-				recallExplainerOf(ctx).dropped(explainMemory, dropOtherProject, row.record.ID, w.Score, 0)
+			if projScope.isOtherProject(memoryProjectMeta(record.Metadata)) {
+				recallExplainerOf(ctx).dropped(explainMemory, dropOtherProject, record.ID, w.Score, 0)
 				continue
 			}
 			e = &entry{
-				hit: MemorySearchHit{Memory: row.record},
+				hit: MemorySearchHit{Memory: record},
 				p:   &pprRankedPassage{id: w.NodeID},
 			}
 			entries[w.NodeID] = e

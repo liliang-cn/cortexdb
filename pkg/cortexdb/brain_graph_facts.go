@@ -2,17 +2,54 @@ package cortexdb
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/liliang-cn/cortexdb/v2/pkg/graph"
+	"github.com/liliang-cn/cortexdb/v2/pkg/sqldialect"
 )
 
 const (
 	maxGraphFactSeeds = 16
 	maxGraphFacts     = 25
 )
+
+// graphNodeContentsBatch fetches only (id, content) for the given node IDs in
+// batched queries, omitting vector and properties blobs. Key presence in the
+// returned map confirms the node exists in graph_nodes.
+func (db *DB) graphNodeContentsBatch(ctx context.Context, nodeIDs []string) (map[string]string, error) {
+	unique := orderedUniqueNonEmptyStrings(nodeIDs)
+	out := make(map[string]string, len(unique))
+	if len(unique) == 0 {
+		return out, nil
+	}
+	for _, batch := range stringChunks(unique, 1) {
+		placeholders, args := sqlPlaceholders(batch)
+		rows, err := db.query(ctx, `SELECT id, COALESCE(content, '') FROM graph_nodes WHERE id IN (`+placeholders+`)`, args...)
+		if err != nil {
+			return nil, fmt.Errorf("load graph node contents: %w", err)
+		}
+		for rows.Next() {
+			var id, content string
+			if err := rows.Scan(&id, &content); err != nil {
+				_ = rows.Close()
+				return nil, fmt.Errorf("scan graph node content: %w", err)
+			}
+			out[id] = content
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
 
 // collectGraphFacts resolves entity nodes named in the query (and in the seed
 // entity list) and returns the relations among entity nodes incident to them.
@@ -23,6 +60,15 @@ const (
 // Only entity↔entity edges (both endpoints carry the "entity:" id prefix) are
 // kept, so structural edges like chunk -mentions-> entity never leak in.
 func (b *KnowledgeMemory) collectGraphFacts(ctx context.Context, query string, namedHints, seedNames []string) []KnowledgeMemoryGraphFact {
+	asOf := memoryAsOf(ctx)
+	graphRO := graph.ReadOptionsFrom(ctx)
+	liveGraph := asOf.IsZero() && !graphRO.IsAsOf()
+	effectiveAsOf := asOf
+	if effectiveAsOf.IsZero() {
+		effectiveAsOf = graphRO.AsOf
+	}
+	liveContents := make(map[string]string)
+
 	seen := make(map[string]struct{})
 	candidates := make([]string, 0, maxGraphFactSeeds)
 	add := func(name string) {
@@ -50,10 +96,27 @@ func (b *KnowledgeMemory) collectGraphFacts(ctx context.Context, query string, n
 			}
 		}
 		if len(ids) >= 2 {
-			for _, id := range ids {
-				connecting[id] = true
-				if n, err := b.db.Graph().GetNode(ctx, id); err == nil && n != nil {
-					named = append(named, n.Content)
+			if liveGraph {
+				contents, err := b.db.graphNodeContentsBatch(ctx, ids)
+				for _, id := range ids {
+					connecting[id] = true
+					if err == nil {
+						if content, ok := contents[id]; ok {
+							liveContents[id] = content
+							named = append(named, content)
+						}
+					}
+				}
+			} else {
+				nodeCtx := ctx
+				if !asOf.IsZero() {
+					nodeCtx = graph.AsOf(ctx, asOf)
+				}
+				for _, id := range ids {
+					connecting[id] = true
+					if n, err := b.db.Graph().GetNode(nodeCtx, id); err == nil && n != nil {
+						named = append(named, n.Content)
+					}
 				}
 			}
 			if shared, err := b.db.sharedNeighbours(ctx, ids, maxSharedNeighbours); err == nil {
@@ -81,8 +144,194 @@ func (b *KnowledgeMemory) collectGraphFacts(ctx context.Context, query string, n
 		return nil
 	}
 
+	type factKey struct{ from, predicate, to, polarity string }
+
+	// Fast live path: batch-fetch seed existence, entity<->entity edges via
+	// idx_edges_walk_from/idx_edges_walk_to (skipping mentions/has_chunk edges
+	// and vector blobs), rank & truncate to maxGraphFacts, then batch-load
+	// content labels for only the surviving endpoints.
+	if liveGraph {
+		seedIDs := make([]string, 0, len(candidates))
+		seedIdx := make(map[string]int, len(candidates))
+		var missingSeedIDs []string
+		for i, name := range candidates {
+			nodeID := resolveEntityNodeID("", name)
+			if nodeID == "" {
+				continue
+			}
+			if _, dup := seedIdx[nodeID]; dup {
+				continue
+			}
+			seedIdx[nodeID] = i
+			seedIDs = append(seedIDs, nodeID)
+			if _, ok := liveContents[nodeID]; !ok {
+				missingSeedIDs = append(missingSeedIDs, nodeID)
+			}
+		}
+		if len(missingSeedIDs) > 0 {
+			fetched, err := b.db.graphNodeContentsBatch(ctx, missingSeedIDs)
+			if err != nil {
+				return nil
+			}
+			for id, content := range fetched {
+				liveContents[id] = content
+			}
+		}
+		existingSeeds := make([]string, 0, len(seedIDs))
+		standing := make(map[string]float64, len(seedIDs))
+		for _, nodeID := range seedIDs {
+			if _, ok := liveContents[nodeID]; !ok {
+				continue
+			}
+			existingSeeds = append(existingSeeds, nodeID)
+			standing[nodeID] = 1 / float64(seedIdx[nodeID]+1)
+		}
+		if len(existingSeeds) == 0 {
+			return nil
+		}
+
+		collected := make(map[factKey]*graphFactEvidence)
+		order := make([]factKey, 0, maxGraphFacts*2)
+		seenEdge := make(map[string]struct{})
+		d := b.db.Dialect()
+
+		collectEdgeRows := func(sqlQuery string, qArgs []any) {
+			rows, err := b.db.query(ctx, sqlQuery, qArgs...)
+			if err != nil {
+				return
+			}
+			defer func() { _ = rows.Close() }()
+			for rows.Next() {
+				var id, fromID, toID, edgeType, rawProps string
+				if err := rows.Scan(&id, &fromID, &toID, &edgeType, &rawProps); err != nil {
+					return
+				}
+				if _, dup := seenEdge[id]; dup {
+					continue
+				}
+				seenEdge[id] = struct{}{}
+				if strings.TrimSpace(edgeType) == "" || !isEntityNodeID(fromID) || !isEntityNodeID(toID) {
+					continue
+				}
+				var props map[string]any
+				if rawProps != "" {
+					_ = json.Unmarshal([]byte(rawProps), &props)
+				}
+				polarity := ""
+				if props != nil {
+					if p, _ := props[RelationPolarityKey].(string); strings.EqualFold(strings.TrimSpace(p), RelationPolarityNegative) {
+						polarity = RelationPolarityNegative
+					}
+				}
+				key := factKey{from: fromID, predicate: edgeType, to: toID, polarity: polarity}
+				from, to := eventTimeOf(props)
+				if existing, ok := collected[key]; ok {
+					existing.assertions++
+					existing.widen(from, to)
+					continue
+				}
+				ev := &graphFactEvidence{assertions: 1}
+				ev.widen(from, to)
+				collected[key] = ev
+				order = append(order, key)
+			}
+		}
+
+		for _, batch := range stringChunks(existingSeeds, 1) {
+			placeholders, args := sqlPlaceholders(batch)
+			// Outgoing entity<->entity edges (idx_edges_walk_from).
+			collectEdgeRows(`
+				SELECT id, from_node_id, to_node_id, COALESCE(edge_type, ''), COALESCE(properties, '')
+				FROM graph_edges
+				WHERE from_node_id IN (`+placeholders+`)
+				  AND `+sqldialect.PrefixRangeClause(d, "to_node_id", EntityNodeIDPrefix)+`
+				ORDER BY id`, args)
+			// Incoming entity<->entity edges (idx_edges_walk_to).
+			collectEdgeRows(`
+				SELECT id, from_node_id, to_node_id, COALESCE(edge_type, ''), COALESCE(properties, '')
+				FROM graph_edges
+				WHERE to_node_id IN (`+placeholders+`)
+				  AND `+sqldialect.PrefixRangeClause(d, "from_node_id", EntityNodeIDPrefix)+`
+				ORDER BY id`, args)
+		}
+
+		if len(order) == 0 {
+			return nil
+		}
+
+		facts := make([]KnowledgeMemoryGraphFact, 0, len(order))
+		for _, key := range order {
+			ev := collected[key]
+			facts = append(facts, KnowledgeMemoryGraphFact{
+				Predicate: key.predicate,
+				SubjectID: key.from,
+				ObjectID:  key.to,
+				ValidFrom: formatEventTime(ev.from),
+				ValidTo:   formatEventTime(ev.to),
+				Polarity:  key.polarity,
+			})
+		}
+
+		sort.SliceStable(facts, func(i, j int) bool {
+			if li, lj := links(facts[i]), links(facts[j]); li != lj && !isWeakPredicate(facts[i].Predicate) && !isWeakPredicate(facts[j].Predicate) {
+				return li
+			}
+			iWeak, jWeak := isWeakPredicate(facts[i].Predicate), isWeakPredicate(facts[j].Predicate)
+			if iWeak != jWeak {
+				return jWeak
+			}
+			if si, sj := standing[facts[i].SubjectID]+standing[facts[i].ObjectID], standing[facts[j].SubjectID]+standing[facts[j].ObjectID]; si != sj {
+				return si > sj
+			}
+			iN := collected[factKey{facts[i].SubjectID, facts[i].Predicate, facts[i].ObjectID, facts[i].Polarity}].assertions
+			jN := collected[factKey{facts[j].SubjectID, facts[j].Predicate, facts[j].ObjectID, facts[j].Polarity}].assertions
+			if iN != jN {
+				return iN > jN
+			}
+			if facts[i].SubjectID != facts[j].SubjectID {
+				return facts[i].SubjectID < facts[j].SubjectID
+			}
+			if facts[i].Predicate != facts[j].Predicate {
+				return facts[i].Predicate < facts[j].Predicate
+			}
+			return facts[i].ObjectID < facts[j].ObjectID
+		})
+		if len(facts) > maxGraphFacts {
+			facts = facts[:maxGraphFacts]
+		}
+
+		// Batch-load labels only for surviving endpoints not already in liveContents.
+		var needLabels []string
+		for _, f := range facts {
+			if _, ok := liveContents[f.SubjectID]; !ok {
+				needLabels = append(needLabels, f.SubjectID)
+			}
+			if _, ok := liveContents[f.ObjectID]; !ok {
+				needLabels = append(needLabels, f.ObjectID)
+			}
+		}
+		if len(needLabels) > 0 {
+			if fetched, err := b.db.graphNodeContentsBatch(ctx, needLabels); err == nil {
+				for id, content := range fetched {
+					liveContents[id] = content
+				}
+			}
+		}
+		liveLabel := func(id string) string {
+			if content := strings.TrimSpace(liveContents[id]); content != "" {
+				return content
+			}
+			return entityLabelFromID(id)
+		}
+		for i := range facts {
+			facts[i].Subject = liveLabel(facts[i].SubjectID)
+			facts[i].Object = liveLabel(facts[i].ObjectID)
+		}
+		return inTimeOrder(facts)
+	}
+
+	// Temporal as_of path: preserves exact bitemporal point-in-time semantics.
 	g := b.db.Graph()
-	asOf := memoryAsOf(ctx)
 	readCtx := ctx
 	if !asOf.IsZero() {
 		readCtx = graph.AsOf(ctx, asOf)
@@ -106,21 +355,9 @@ func (b *KnowledgeMemory) collectGraphFacts(ctx context.Context, query string, n
 		return entityLabelFromID(id)
 	}
 
-	// Deduplicated by the triple, not by edge id. Edge ids carry their
-	// provenance — "edge:rel:<chunk>:<from>:<to>:<type>" — so one fact asserted
-	// by two chunks is two rows with different ids, and the pack printed it
-	// twice while the cap counted it twice.
-	//
-	// That repetition is worth something once it is counted instead of shown:
-	// the number of distinct places a fact was asserted is the only evidence of
-	// its strength this store has.
-	type factKey struct{ from, predicate, to, polarity string }
 	collected := make(map[factKey]*graphFactEvidence)
 	order := make([]factKey, 0, maxGraphFacts*2)
-	// Where each entity stands among the candidates: the named ones, then the
-	// seeds in the order given — with an embedder, the graph walk's ranking
-	// (#272). A fact between two entities near the front is about the
-	// question; one that only touches a seed in passing is not.
+	seenEdge := make(map[string]struct{})
 	standing := make(map[string]float64, len(candidates))
 	for i, name := range candidates {
 		nodeID := resolveEntityNodeID("", name)
@@ -138,13 +375,19 @@ func (b *KnowledgeMemory) collectGraphFacts(ctx context.Context, query string, n
 			if e == nil || strings.TrimSpace(e.EdgeType) == "" {
 				continue
 			}
+			if e.ID != "" {
+				if _, dup := seenEdge[e.ID]; dup {
+					continue
+				}
+				seenEdge[e.ID] = struct{}{}
+			}
 			// Keep only entity↔entity relations.
 			if !isEntityNodeID(e.FromNodeID) || !isEntityNodeID(e.ToNodeID) {
 				continue
 			}
 			// as_of answers as the store stood: an edge recorded after it
 			// was not yet known.
-			if !asOf.IsZero() && recordedAfter(e, asOf) {
+			if !effectiveAsOf.IsZero() && recordedAfter(e, effectiveAsOf) {
 				continue
 			}
 			polarity := ""
@@ -182,10 +425,6 @@ func (b *KnowledgeMemory) collectGraphFacts(ctx context.Context, query string, n
 		})
 	}
 
-	// Ranked before the cap applies, so the budget buys facts that say
-	// something. co_occurs means only that two names shared a sentence; it is
-	// generated for every adjacent pair, so it outnumbers everything and used to
-	// fill the pack while "oss-agent depends_on cortexdb" sat below the cut.
 	sort.SliceStable(facts, func(i, j int) bool {
 		if li, lj := links(facts[i]), links(facts[j]); li != lj && !isWeakPredicate(facts[i].Predicate) && !isWeakPredicate(facts[j].Predicate) {
 			return li

@@ -187,7 +187,11 @@ func (db *DB) documentProjectMap(ctx context.Context, docIDs []string) map[strin
 	if len(docIDs) == 0 {
 		return nil
 	}
+	summaries, err := db.documentSummariesBatch(ctx, docIDs)
 	out := make(map[string]string, len(docIDs))
+	if err != nil {
+		return out
+	}
 	for _, id := range docIDs {
 		if id == "" {
 			continue
@@ -195,12 +199,11 @@ func (db *DB) documentProjectMap(ctx context.Context, docIDs []string) map[strin
 		if _, seen := out[id]; seen {
 			continue
 		}
-		doc, err := db.store.GetDocument(ctx, id)
-		if err != nil || doc == nil {
+		if doc := summaries[id]; doc != nil {
+			out[id] = memoryProjectMeta(doc.Metadata)
+		} else {
 			out[id] = ""
-			continue
 		}
-		out[id] = memoryProjectMeta(doc.Metadata)
 	}
 	return out
 }

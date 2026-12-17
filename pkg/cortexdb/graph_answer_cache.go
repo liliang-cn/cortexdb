@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"strings"
 	"sync"
 
 	"github.com/liliang-cn/cortexdb/v2/pkg/observability"
@@ -26,12 +27,11 @@ import (
 // (graph_pagerank_cache.go): the highest rowid of graph_nodes and of
 // graph_edges, which every insert raises, and a counter that triggers bump
 // on a delete from either table and on an update of what these answers read
-// (a node's id, type or properties; an edge's type, properties or ends). The
-// triggers are part of the file, so a write by another process or by an
-// older binary is seen too. An update of anything else (a node's content or
-// vector, an edge's weight or time stamps) leaves the answers as they are and
-// does not count. On PostgreSQL there are no triggers, and every call reads
-// the graph.
+// (a node's id, type, content or properties; an edge's type, properties or
+// ends). The triggers are part of the file, so a write by another process or
+// by an older binary is seen too. An update of anything else (a node's vector,
+// an edge's weight or time stamps) leaves the answers as they are and does not
+// count. On PostgreSQL there are no triggers, and every call reads the graph.
 //
 // These tools answer for the whole store and are refused to a confined key
 // (pkg/authz, allowlist.go), so an answer never depends on who asks.
@@ -49,8 +49,8 @@ var graphAnswerSchema = []string{
 	`CREATE TRIGGER IF NOT EXISTS graph_answer_version_nodes_ad AFTER DELETE ON graph_nodes BEGIN
 		UPDATE ` + graphAnswerVersionTable + ` SET version = version + 1 WHERE id = 1;
 	END`,
-	`CREATE TRIGGER IF NOT EXISTS graph_answer_version_nodes_au AFTER UPDATE OF id, node_type, properties ON graph_nodes
-	WHEN OLD.id IS NOT NEW.id OR OLD.node_type IS NOT NEW.node_type OR OLD.properties IS NOT NEW.properties BEGIN
+	`CREATE TRIGGER IF NOT EXISTS graph_answer_version_nodes_au AFTER UPDATE OF id, node_type, content, properties ON graph_nodes
+	WHEN OLD.id IS NOT NEW.id OR OLD.node_type IS NOT NEW.node_type OR OLD.content IS NOT NEW.content OR OLD.properties IS NOT NEW.properties BEGIN
 		UPDATE ` + graphAnswerVersionTable + ` SET version = version + 1 WHERE id = 1;
 	END`,
 	`CREATE TRIGGER IF NOT EXISTS graph_answer_version_edges_ad AFTER DELETE ON graph_edges BEGIN
@@ -83,6 +83,14 @@ func (db *DB) graphAnswerCacheReady(ctx context.Context) bool {
 	defer c.mu.Unlock()
 	if d := db.Dialect(); !c.ready && (d == nil || d.Kind() != sqldialect.Postgres) {
 		c.ready = db.graph.InitGraphSchema(ctx) == nil && db.inTx(ctx, func(tx *sql.Tx) error {
+			// Upgrade pre-existing triggers that did not watch graph_nodes.content
+			// so content-only entity renames invalidate graph-backed caches.
+			var existingTriggerSQL string
+			if err := tx.QueryRowContext(ctx, `SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'graph_answer_version_nodes_au'`).Scan(&existingTriggerSQL); err == nil && !strings.Contains(existingTriggerSQL, "OLD.content") {
+				if _, err := tx.ExecContext(ctx, `DROP TRIGGER IF EXISTS graph_answer_version_nodes_au`); err != nil {
+					return err
+				}
+			}
 			for _, stmt := range graphAnswerSchema {
 				if _, err := tx.ExecContext(ctx, stmt); err != nil {
 					return err

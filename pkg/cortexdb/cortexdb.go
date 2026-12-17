@@ -74,6 +74,10 @@ type DB struct {
 	// graph_statistics, kept until the graph changes; see
 	// graph_answer_cache.go.
 	graphAnswers graphAnswerCache
+	// lexicalAliases caches the graph-derived entity alias index keyed by
+	// graphAnswerState (in-memory pointer, avoiding JSON marshal/unmarshal);
+	// see lexical_graph_aliases.go.
+	lexicalAliases lexicalAliasCache
 	// changes is the change feed and inference maintainer; see changes.go.
 	changes changeRuntime
 	// execution is the execution-graph recorder's state; see execution.go.
