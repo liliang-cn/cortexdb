@@ -195,8 +195,13 @@ func (s *SQLiteStore) GetDocumentsByType(ctx context.Context, docType string) ([
 		return nil, wrapError("get_documents_by_type", fmt.Errorf("doc type cannot be empty"))
 	}
 
-	query := "SELECT id, vector, content, doc_id, metadata FROM embeddings ORDER BY created_at"
-	rows, err := s.db.QueryContext(ctx, query)
+	query := `
+		SELECT id, vector, content, doc_id, metadata
+		FROM embeddings
+		WHERE CASE WHEN json_valid(metadata) = 1 THEN json_extract(metadata, '$.type') END = ?
+		ORDER BY created_at
+	`
+	rows, err := s.db.QueryContext(ctx, query, docType)
 	if err != nil {
 		return nil, wrapError("get_documents_by_type", fmt.Errorf("failed to query embeddings: %w", err))
 	}

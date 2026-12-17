@@ -134,15 +134,26 @@ func (s *SQLiteStore) Stats(ctx context.Context) (StoreStats, error) {
 		return StoreStats{}, wrapError("stats", ErrStoreClosed)
 	}
 
+	return s.statsLocked(ctx)
+}
+
+// statsLocked returns statistics about the store. Caller must hold s.mu.
+func (s *SQLiteStore) statsLocked(ctx context.Context) (StoreStats, error) {
+	return s.statsLockedWith(ctx, s.db)
+}
+
+// statsLockedWith returns statistics about the store using q (*sql.DB or *sql.Tx).
+// Caller must hold s.mu.
+func (s *SQLiteStore) statsLockedWith(ctx context.Context, q queryRower) (StoreStats, error) {
 	var count int64
-	err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM embeddings").Scan(&count)
+	err := q.QueryRowContext(ctx, "SELECT COUNT(*) FROM embeddings").Scan(&count)
 	if err != nil {
 		return StoreStats{}, wrapError("stats", fmt.Errorf("failed to get count: %w", err))
 	}
 
 	// Get database file size (approximate)
 	var size int64
-	err = s.db.QueryRowContext(ctx, "SELECT page_count * page_size as size FROM pragma_page_count(), pragma_page_size()").Scan(&size)
+	err = q.QueryRowContext(ctx, "SELECT page_count * page_size as size FROM pragma_page_count(), pragma_page_size()").Scan(&size)
 	if err != nil {
 		size = 0 // Continue without size info
 	}

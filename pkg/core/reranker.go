@@ -47,18 +47,21 @@ func DefaultRerankOptions() RerankOptions {
 // SearchWithReranker performs vector search and then reranks the results
 func (s *SQLiteStore) SearchWithReranker(ctx context.Context, queryVec []float32, queryText string, reranker Reranker, opts RerankOptions) ([]ScoredEmbedding, error) {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
+	closed := s.closed
+	s.mu.RUnlock()
 
-	if s.closed {
+	if closed {
 		return nil, wrapError("search_rerank", ErrStoreClosed)
 	}
 
 	if reranker == nil {
-		// No reranker, return normal search results
+		// No reranker, return normal search results (called outside s.mu.RLock()
+		// because s.Search acquires s.mu.RLock() internally).
 		return s.Search(ctx, queryVec, SearchOptions{TopK: opts.TopK})
 	}
 
-	// Perform initial search with more candidates than needed
+	// Perform initial search with more candidates than needed outside s.mu.RLock()
+	// to avoid recursive RLock deadlock with a concurrent s.mu.Lock() writer.
 	candidateMultiplier := 5
 	initialTopK := opts.TopK * candidateMultiplier
 	if initialTopK < 50 {
@@ -68,6 +71,13 @@ func (s *SQLiteStore) SearchWithReranker(ctx context.Context, queryVec []float32
 	initialResults, err := s.Search(ctx, queryVec, SearchOptions{TopK: initialTopK})
 	if err != nil {
 		return nil, wrapError("search_rerank", fmt.Errorf("initial search failed: %w", err))
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if s.closed {
+		return nil, wrapError("search_rerank", ErrStoreClosed)
 	}
 
 	if len(initialResults) == 0 {

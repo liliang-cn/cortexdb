@@ -491,7 +491,7 @@ func TestTheDedupeLookupChecksTheCollectionThroughTheHoldersChunks(t *testing.T)
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(plan, "; "); !strings.Contains(got, "idx_embeddings_doc_id") || strings.Contains(got, "idx_embeddings_collection_id") {
+	if got := strings.Join(plan, "; "); !strings.Contains(got, "idx_embeddings_doc_created") || strings.Contains(got, "idx_embeddings_collection_id") {
 		t.Fatalf("the dedupe lookup does not read the holder's chunks by their index: %s", got)
 	}
 }

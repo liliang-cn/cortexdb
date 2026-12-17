@@ -94,76 +94,108 @@ func (s *SQLiteStore) Dump(ctx context.Context, w io.Writer, opts DumpOptions) (
 	}
 }
 
-// dumpJSON exports data as a JSON array
+// dumpJSON streams data as a pretty-printed JSON object without loading all embeddings into RAM.
 func (s *SQLiteStore) dumpJSON(ctx context.Context, w io.Writer, opts DumpOptions) (*DumpStats, error) {
 	stats := &DumpStats{}
 
-	// Get all embeddings
-	embeddings, err := s.getAllEmbeddings(ctx, opts)
+	// Run stats, count, and row streaming on a single read-only transaction so
+	// metadata.count and the streamed embeddings slice share one consistent SQLite snapshot.
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return nil, err
+		return nil, wrapError("dump_json", fmt.Errorf("failed to begin read transaction: %w", err))
 	}
-	stats.TotalEmbeddings = len(embeddings)
+	defer func() { _ = tx.Rollback() }()
 
-	// Get metadata
-	schemaStats, _ := s.Stats(ctx)
+	// Use statsLockedWith because Dump already holds s.mu.RLock().
+	schemaStats, _ := s.statsLockedWith(ctx, tx)
 	stats.TotalDocuments = int(schemaStats.Count)
 
-	// Build export structure
-	export := struct {
-		Metadata   ExportMetadata `json:"metadata"`
-		Embeddings []*Embedding   `json:"embeddings"`
-	}{
-		Metadata: ExportMetadata{
-			Version:    "1.0",
-			Dimensions: schemaStats.Dimensions,
-			Count:      len(embeddings),
-			ExportedAt: currentTimeStr(),
-			Config:     s.config,
-		},
-		Embeddings: embeddings,
+	exportCount, err := s.countDumpEmbeddings(ctx, tx, opts)
+	if err != nil {
+		return nil, err
 	}
 
-	// Encode and write
-	encoder := json.NewEncoder(w)
-	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(export); err != nil {
-		return nil, wrapError("dump_json", fmt.Errorf("failed to encode JSON: %w", err))
+	meta := ExportMetadata{
+		Version:    "1.0",
+		Dimensions: schemaStats.Dimensions,
+		Count:      exportCount,
+		ExportedAt: currentTimeStr(),
+		Config:     s.config,
+	}
+	metaBytes, err := json.MarshalIndent(meta, "  ", "  ")
+	if err != nil {
+		return nil, wrapError("dump_json", fmt.Errorf("failed to encode JSON metadata: %w", err))
+	}
+
+	if _, err := io.WriteString(w, "{\n  \"metadata\": "); err != nil {
+		return nil, wrapError("dump_json", fmt.Errorf("failed to write JSON header: %w", err))
+	}
+	if _, err := w.Write(metaBytes); err != nil {
+		return nil, wrapError("dump_json", fmt.Errorf("failed to write JSON metadata: %w", err))
+	}
+	if _, err := io.WriteString(w, ",\n  \"embeddings\": ["); err != nil {
+		return nil, wrapError("dump_json", fmt.Errorf("failed to write JSON embeddings header: %w", err))
+	}
+
+	first := true
+	err = s.streamDumpEmbeddings(ctx, tx, opts, func(emb *Embedding) error {
+		itemBytes, err := json.MarshalIndent(emb, "    ", "  ")
+		if err != nil {
+			return wrapError("dump_json", fmt.Errorf("failed to encode JSON: %w", err))
+		}
+		if first {
+			if _, err := io.WriteString(w, "\n    "); err != nil {
+				return wrapError("dump_json", fmt.Errorf("failed to write JSON: %w", err))
+			}
+			first = false
+		} else {
+			if _, err := io.WriteString(w, ",\n    "); err != nil {
+				return wrapError("dump_json", fmt.Errorf("failed to write JSON: %w", err))
+			}
+		}
+		if _, err := w.Write(itemBytes); err != nil {
+			return wrapError("dump_json", fmt.Errorf("failed to write JSON: %w", err))
+		}
+		stats.TotalEmbeddings++
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	closing := "]\n}\n"
+	if !first {
+		closing = "\n  ]\n}\n"
+	}
+	if _, err := io.WriteString(w, closing); err != nil {
+		return nil, wrapError("dump_json", fmt.Errorf("failed to write JSON footer: %w", err))
 	}
 
 	return stats, nil
 }
 
-// dumpJSONL exports data as JSON Lines (one JSON per line)
+// dumpJSONL streams data as JSON Lines (one JSON object per line) without loading all rows into RAM.
 func (s *SQLiteStore) dumpJSONL(ctx context.Context, w io.Writer, opts DumpOptions) (*DumpStats, error) {
 	stats := &DumpStats{}
-
-	embeddings, err := s.getAllEmbeddings(ctx, opts)
-	if err != nil {
-		return nil, err
-	}
-	stats.TotalEmbeddings = len(embeddings)
-
 	encoder := json.NewEncoder(w)
-	for _, emb := range embeddings {
+
+	err := s.streamDumpEmbeddings(ctx, s.db, opts, func(emb *Embedding) error {
 		if err := encoder.Encode(emb); err != nil {
-			return stats, wrapError("dump_jsonl", fmt.Errorf("failed to encode: %w", err))
+			return wrapError("dump_jsonl", fmt.Errorf("failed to encode: %w", err))
 		}
+		stats.TotalEmbeddings++
+		return nil
+	})
+	if err != nil {
+		return stats, err
 	}
 
 	return stats, nil
 }
 
-// dumpCSV exports data as CSV
+// dumpCSV streams data as CSV without loading all rows into RAM.
 func (s *SQLiteStore) dumpCSV(ctx context.Context, w io.Writer, opts DumpOptions) (*DumpStats, error) {
 	stats := &DumpStats{}
-
-	embeddings, err := s.getAllEmbeddings(ctx, opts)
-	if err != nil {
-		return nil, err
-	}
-	stats.TotalEmbeddings = len(embeddings)
-
 	writer := csv.NewWriter(w)
 
 	// Write header
@@ -175,9 +207,10 @@ func (s *SQLiteStore) dumpCSV(ctx context.Context, w io.Writer, opts DumpOptions
 		return nil, err
 	}
 
-	// Write data
-	for _, emb := range embeddings {
-		row := []string{emb.ID, emb.Content, emb.DocID}
+	// Stream rows directly to CSV writer
+	err := s.streamDumpEmbeddings(ctx, s.db, opts, func(emb *Embedding) error {
+		row := make([]string, 0, len(headers))
+		row = append(row, emb.ID, emb.Content, emb.DocID)
 		if emb.Metadata != nil {
 			metaJSON, _ := json.Marshal(emb.Metadata)
 			row = append(row, string(metaJSON))
@@ -189,9 +222,15 @@ func (s *SQLiteStore) dumpCSV(ctx context.Context, w io.Writer, opts DumpOptions
 			row = append(row, string(vecJSON))
 		}
 		if err := writer.Write(row); err != nil {
-			return stats, err
+			return err
 		}
+		stats.TotalEmbeddings++
+		return nil
+	})
+	if err != nil {
+		return stats, err
 	}
+
 	writer.Flush()
 	if err := writer.Error(); err != nil {
 		return stats, wrapError("dump_csv", fmt.Errorf("failed to flush CSV: %w", err))
@@ -200,57 +239,92 @@ func (s *SQLiteStore) dumpCSV(ctx context.Context, w io.Writer, opts DumpOptions
 	return stats, nil
 }
 
-// getAllEmbeddings retrieves all embeddings with optional filtering
-func (s *SQLiteStore) getAllEmbeddings(ctx context.Context, opts DumpOptions) ([]*Embedding, error) {
-	query := `
-		SELECT e.id, e.collection_id, c.name, e.vector, e.content, e.doc_id, e.metadata
-		FROM embeddings e
-		LEFT JOIN collections c ON e.collection_id = c.id
-	`
+func (s *SQLiteStore) buildDumpWhereClause(opts DumpOptions) (string, []interface{}) {
+	if opts.Filter == nil || opts.Filter.IsEmpty() {
+		return "", nil
+	}
+	whereClause, params := opts.Filter.ToSQL()
+	if whereClause == "" {
+		return "", nil
+	}
+	// Prefix metadata with 'e.' to avoid ambiguity with collections table
+	whereClause = strings.ReplaceAll(whereClause, "json_extract(metadata", "json_extract(e.metadata")
+	return " WHERE " + whereClause, params
+}
 
-	var args []interface{}
-	if opts.Filter != nil && !opts.Filter.IsEmpty() {
-		whereClause, params := opts.Filter.ToSQL()
-		if whereClause != "" {
-			// Prefix metadata with 'e.' to avoid ambiguity with collections table
-			whereClause = strings.ReplaceAll(whereClause, "json_extract(metadata", "json_extract(e.metadata")
-			query += " WHERE " + whereClause
-			args = params
-		}
+func (s *SQLiteStore) countDumpEmbeddings(ctx context.Context, q queryRower, opts DumpOptions) (int, error) {
+	where, args := s.buildDumpWhereClause(opts)
+	var count int
+	if err := q.QueryRowContext(ctx, "SELECT COUNT(*) FROM embeddings e"+where, args...).Scan(&count); err != nil {
+		return 0, wrapError("count_dump_embeddings", fmt.Errorf("failed to count: %w", err))
+	}
+	return count, nil
+}
+
+// streamDumpEmbeddings streams embeddings row-by-row from SQLite in cursor order,
+// avoiding loading the entire embeddings table into memory.
+func (s *SQLiteStore) streamDumpEmbeddings(ctx context.Context, q queryer, opts DumpOptions, fn func(*Embedding) error) error {
+	where, args := s.buildDumpWhereClause(opts)
+	var query string
+	if opts.IncludeVectors {
+		query = `
+			SELECT e.id, e.collection_id, c.name, e.vector, e.content, e.doc_id, e.metadata
+			FROM embeddings e
+			LEFT JOIN collections c ON e.collection_id = c.id` + where
+	} else {
+		query = `
+			SELECT e.id, e.collection_id, c.name, e.content, e.doc_id, e.metadata
+			FROM embeddings e
+			LEFT JOIN collections c ON e.collection_id = c.id` + where
 	}
 
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, wrapError("get_all_embeddings", fmt.Errorf("failed to query: %w", err))
+		return wrapError("get_all_embeddings", fmt.Errorf("failed to query: %w", err))
 	}
 	defer func() { _ = rows.Close() }()
 
-	var embeddings []*Embedding
 	for rows.Next() {
-		scoredEmb, err := s.scanEmbedding(rows)
-		if err != nil {
-			// Log error but continue with other rows
-			continue
+		var emb *Embedding
+		if opts.IncludeVectors {
+			scoredEmb, err := s.scanEmbedding(rows)
+			if err != nil {
+				continue
+			}
+			emb = &Embedding{
+				ID:         scoredEmb.ID,
+				Collection: scoredEmb.Collection,
+				Vector:     scoredEmb.Vector,
+				Content:    scoredEmb.Content,
+				DocID:      scoredEmb.DocID,
+				Metadata:   scoredEmb.Metadata,
+			}
+		} else {
+			var id, content, metadataJSON string
+			var docID, collectionName sql.NullString
+			var collectionID int
+			if err := rows.Scan(&id, &collectionID, &collectionName, &content, &docID, &metadataJSON); err != nil {
+				continue
+			}
+			metadata, err := encoding.DecodeMetadata(metadataJSON)
+			if err != nil {
+				metadata = nil
+			}
+			emb = &Embedding{
+				ID:         id,
+				Collection: collectionName.String,
+				Content:    content,
+				DocID:      docID.String,
+				Metadata:   metadata,
+			}
 		}
 
-		// Convert ScoredEmbedding to Embedding
-		emb := &Embedding{
-			ID:         scoredEmb.ID,
-			Collection: scoredEmb.Collection,
-			Vector:     scoredEmb.Vector,
-			Content:    scoredEmb.Content,
-			DocID:      scoredEmb.DocID,
-			Metadata:   scoredEmb.Metadata,
+		if err := fn(emb); err != nil {
+			return err
 		}
-
-		if !opts.IncludeVectors {
-			emb.Vector = nil
-		}
-
-		embeddings = append(embeddings, emb)
 	}
 
-	return embeddings, rows.Err()
+	return rows.Err()
 }
 
 // Load imports embeddings from a reader

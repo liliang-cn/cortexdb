@@ -2,10 +2,14 @@ package core
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/liliang-cn/cortexdb/v2/internal/encoding"
 )
 
 // StreamingResult represents a single result in streaming search
@@ -45,82 +49,243 @@ func (s *SQLiteStore) StreamSearch(ctx context.Context, query []float32, opts St
 	// Create result channel
 	resultChan := make(chan StreamingResult, opts.BatchSize)
 
-	// Start streaming goroutine
+	// Start streaming goroutine reading from SQLite in bounded keyset-paginated
+	// batches so no SQLite cursor/connection is held open across channel sends or
+	// ProgressCallback (preventing deadlocks under MaxOpenConns(1)).
 	go func() {
 		defer close(resultChan)
 
-		// Get all candidates
-		candidates, err := s.fetchCandidates(ctx, opts.SearchOptions)
-		if err != nil {
-			return
+		// Only run a COUNT(*) query if ProgressCallback needs a denominator.
+		totalCandidates := 0
+		if opts.ProgressCallback != nil {
+			totalCandidates = s.countSearchCandidates(ctx, opts.SearchOptions)
 		}
 
-		// Process in batches
 		batchID := 0
-		totalCandidates := len(candidates)
-
-		for i := 0; i < totalCandidates; i += opts.BatchSize {
-			select {
-			case <-ctx.Done():
-				return // Context cancelled
-			default:
+		processed := 0
+		batchResults := make([]StreamingResult, 0, opts.BatchSize)
+		var latencyTimer *time.Timer
+		defer func() {
+			if latencyTimer != nil {
+				latencyTimer.Stop()
 			}
+		}()
 
-			end := i + opts.BatchSize
-			if end > totalCandidates {
-				end = totalCandidates
+		flushBatch := func(n int) bool {
+			if n <= 0 {
+				return true
 			}
-
-			batch := candidates[i:end]
-			batchResults := make([]StreamingResult, 0, len(batch))
-
-			// Score batch
-			for _, candidate := range batch {
-				score := s.similarityFn(query, candidate.Vector)
-				candidate.Score = score
-
-				result := StreamingResult{
-					ScoredEmbedding: candidate,
-					Timestamp:       time.Now(),
-					BatchID:         batchID,
-				}
-				batchResults = append(batchResults, result)
-			}
+			chunk := batchResults[:n]
 
 			// Sort batch by score
-			sort.Slice(batchResults, func(j, k int) bool {
-				return batchResults[j].Score > batchResults[k].Score
+			sort.Slice(chunk, func(j, k int) bool {
+				return chunk[j].Score > chunk[k].Score
 			})
 
 			// Send results
-			for _, result := range batchResults {
+			for _, result := range chunk {
+				result.BatchID = batchID
+				// Fast path: send without allocating or touching a timer when channel has room.
 				select {
 				case resultChan <- result:
 				case <-ctx.Done():
-					return
-				case <-time.After(opts.MaxLatency):
-					// Skip if channel is full after max latency
-					continue
+					return false
+				default:
+					if latencyTimer == nil {
+						latencyTimer = time.NewTimer(opts.MaxLatency)
+					} else {
+						latencyTimer.Reset(opts.MaxLatency)
+					}
+					select {
+					case resultChan <- result:
+						latencyTimer.Stop()
+					case <-ctx.Done():
+						return false
+					case <-latencyTimer.C:
+						// Skip if channel is full after max latency
+						continue
+					}
 				}
 
 				// Check early termination
 				if opts.EarlyTerminate && result.Score >= opts.QualityThreshold {
-					if opts.TopK > 0 && i+len(batchResults) >= opts.TopK {
-						return // Found enough good results
+					if opts.TopK > 0 && processed+n >= opts.TopK {
+						return false // Found enough good results
 					}
 				}
 			}
 
+			processed += n
+
 			// Report progress
 			if opts.ProgressCallback != nil {
-				opts.ProgressCallback(end, totalCandidates)
+				total := totalCandidates
+				if total < processed {
+					total = processed
+				}
+				opts.ProgressCallback(processed, total)
 			}
 
 			batchID++
+			remaining := copy(batchResults, batchResults[n:])
+			batchResults = batchResults[:remaining]
+			return true
+		}
+
+		pageLimit := opts.BatchSize
+		var lastRowID int64
+
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			default:
+			}
+
+			querySQL, args := s.buildStreamSearchPageQuery(opts.SearchOptions, lastRowID, pageLimit)
+			rows, err := s.db.QueryContext(ctx, querySQL, args...)
+			if err != nil {
+				return
+			}
+
+			prevLastRowID := lastRowID
+			rowCount := 0
+			for rows.Next() {
+				rowCount++
+				rowID, candidate, err := s.scanStreamEmbedding(rows)
+				if rowID > lastRowID {
+					lastRowID = rowID
+				}
+				if err != nil {
+					s.logger.Warn("failed to scan embedding during stream search", "error", err)
+					continue
+				}
+				if !s.matchesFilter(candidate.Embedding, opts.Filter) {
+					continue
+				}
+
+				candidate.Score = s.similarityFn(query, candidate.Vector)
+				if opts.Threshold > 0 && candidate.Score < opts.Threshold {
+					continue
+				}
+				batchResults = append(batchResults, StreamingResult{
+					ScoredEmbedding: candidate,
+					Timestamp:       time.Now(),
+				})
+			}
+
+			iterErr := rows.Err()
+			_ = rows.Close()
+			if iterErr != nil {
+				s.logger.Warn("error iterating rows during stream search", "error", iterErr)
+				return
+			}
+
+			for len(batchResults) >= opts.BatchSize {
+				if !flushBatch(opts.BatchSize) {
+					return
+				}
+			}
+
+			if rowCount < pageLimit || lastRowID == prevLastRowID {
+				break
+			}
+		}
+
+		if ctx.Err() == nil && len(batchResults) > 0 {
+			flushBatch(len(batchResults))
 		}
 	}()
 
 	return resultChan, nil
+}
+
+// buildStreamSearchPageQuery builds a keyset-paginated SQL query ordered by e.rowid.
+func (s *SQLiteStore) buildStreamSearchPageQuery(opts SearchOptions, lastRowID int64, limit int) (string, []any) {
+	querySQL := "SELECT e.rowid, e.id, e.collection_id, c.name as collection_name, e.vector, e.content, e.doc_id, e.metadata FROM embeddings e LEFT JOIN collections c ON e.collection_id = c.id"
+	conditions := []string{"e.rowid > ?"}
+	args := []any{lastRowID}
+
+	if opts.Collection != "" {
+		conditions = append(conditions, "e.collection_id = (SELECT id FROM collections WHERE name = ?)")
+		args = append(args, opts.Collection)
+	}
+	if docID, ok := opts.Filter["doc_id"]; ok {
+		conditions = append(conditions, "e.doc_id = ?")
+		args = append(args, docID)
+	}
+
+	querySQL += " WHERE " + strings.Join(conditions, " AND ") + " ORDER BY e.rowid LIMIT ?"
+	args = append(args, limit)
+	return querySQL, args
+}
+
+// scanStreamEmbedding scans a keyset-paginated embedding row including its rowid.
+func (s *SQLiteStore) scanStreamEmbedding(rows *sql.Rows) (int64, ScoredEmbedding, error) {
+	var rowID int64
+	var id, content string
+	var docID, metadataJSON sql.NullString
+	var collectionName sql.NullString
+	var collectionID int
+	var vectorBytes []byte
+
+	if err := rows.Scan(&rowID, &id, &collectionID, &collectionName, &vectorBytes, &content, &docID, &metadataJSON); err != nil {
+		// The columns are scanned in order, so rowID is set unless it is what
+		// failed: the stream pages past the row instead of ending at it.
+		return rowID, ScoredEmbedding{}, fmt.Errorf("failed to scan row: %w", err)
+	}
+
+	vector, err := encoding.DecodeVector(vectorBytes)
+	if err != nil {
+		return rowID, ScoredEmbedding{}, fmt.Errorf("failed to decode vector: %w", err)
+	}
+
+	metadata, err := encoding.DecodeMetadata(metadataJSON.String)
+	if err != nil {
+		metadata = nil
+	}
+
+	var collection string
+	if collectionName.Valid {
+		collection = collectionName.String
+	}
+
+	return rowID, ScoredEmbedding{
+		Embedding: Embedding{
+			ID:         id,
+			Collection: collection,
+			Vector:     vector,
+			Content:    content,
+			DocID:      docID.String,
+			Metadata:   metadata,
+		},
+	}, nil
+}
+
+// countSearchCandidates counts rows matching SQL-level search filters for progress reporting.
+func (s *SQLiteStore) countSearchCandidates(ctx context.Context, opts SearchOptions) int {
+	querySQL := "SELECT COUNT(*) FROM embeddings e"
+	var args []any
+	var conditions []string
+	if opts.Collection != "" {
+		conditions = append(conditions, "e.collection_id = (SELECT id FROM collections WHERE name = ?)")
+		args = append(args, opts.Collection)
+	}
+	if docID, ok := opts.Filter["doc_id"]; ok {
+		conditions = append(conditions, "e.doc_id = ?")
+		args = append(args, docID)
+	}
+	if len(conditions) > 0 {
+		querySQL += " WHERE " + conditions[0]
+		for i := 1; i < len(conditions); i++ {
+			querySQL += " AND " + conditions[i]
+		}
+	}
+	var count int
+	if err := s.db.QueryRowContext(ctx, querySQL, args...).Scan(&count); err != nil {
+		return 0
+	}
+	return count
 }
 
 // ParallelStreamSearch performs parallel streaming search across multiple queries

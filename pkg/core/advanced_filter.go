@@ -565,24 +565,18 @@ func (s *SQLiteStore) SearchWithAdvancedFilter(ctx context.Context, query []floa
 		return nil, err
 	}
 
+	// Precompile post-filter (including LIKE regexes) once per query.
+	compiledPost := compileFilter(opts.PostFilter)
+
 	// Score candidates
 	results := make([]ScoredEmbedding, 0, len(candidates))
 	for _, candidate := range candidates {
-		score := s.similarityFn(query, candidate.Vector)
-		candidate.Score = score
-
-		// Apply post-filter if specified
-		if opts.PostFilter != nil {
-			// Convert metadata to interface{} map
-			metadataIntf := make(map[string]interface{})
-			for k, v := range candidate.Metadata {
-				metadataIntf[k] = v
-			}
-			if !evaluateFilter(opts.PostFilter, metadataIntf) {
-				continue
-			}
+		// Apply post-filter directly against map[string]string without per-row map copy.
+		if compiledPost != nil && !compiledPost.evalStringMap(candidate.Metadata) {
+			continue
 		}
 
+		candidate.Score = s.similarityFn(query, candidate.Vector)
 		results = append(results, candidate)
 	}
 
@@ -640,6 +634,131 @@ func (s *SQLiteStore) fetchCandidatesWithSQL(ctx context.Context, whereClause st
 	return candidates, rows.Err()
 }
 
+// compiledFilter is a FilterExpression with FilterLIKE patterns precompiled
+// once per query so row evaluation avoids per-row regexp compilation and
+// map[string]interface{} copies.
+type compiledFilter struct {
+	expr      *FilterExpression
+	children  []*compiledFilter
+	likeRegex *regexp.Regexp
+}
+
+func compileLikePattern(val interface{}) (*regexp.Regexp, error) {
+	pattern := regexp.QuoteMeta(fmt.Sprintf("%v", val))
+	pattern = strings.ReplaceAll(pattern, "%", ".*")
+	pattern = strings.ReplaceAll(pattern, "_", ".")
+	return regexp.Compile("(?s)^" + pattern + "$")
+}
+
+func compileFilter(filter *FilterExpression) *compiledFilter {
+	if filter == nil {
+		return nil
+	}
+	cf := &compiledFilter{expr: filter}
+	if len(filter.Children) > 0 {
+		cf.children = make([]*compiledFilter, len(filter.Children))
+		for i, child := range filter.Children {
+			cf.children[i] = compileFilter(child)
+		}
+	}
+	if filter.Operator == FilterLIKE {
+		if re, err := compileLikePattern(filter.Value); err == nil {
+			cf.likeRegex = re
+		}
+	}
+	return cf
+}
+
+// evalStringMap evaluates a precompiled filter directly against a map[string]string
+// without copying it into a map[string]interface{}.
+func (f *compiledFilter) evalStringMap(metadata map[string]string) bool {
+	if f == nil || f.expr == nil {
+		return true
+	}
+
+	switch f.expr.Operator {
+	case FilterAND:
+		for _, child := range f.children {
+			if !child.evalStringMap(metadata) {
+				return false
+			}
+		}
+		return true
+
+	case FilterOR:
+		for _, child := range f.children {
+			if child.evalStringMap(metadata) {
+				return true
+			}
+		}
+		return false
+
+	case FilterNOT:
+		if len(f.children) > 0 {
+			return !f.children[0].evalStringMap(metadata)
+		}
+		return false
+
+	case FilterEQ:
+		val, exists := metadata[f.expr.Field]
+		if !exists {
+			return false
+		}
+		return compareValues(val, f.expr.Value, FilterEQ)
+
+	case FilterNE:
+		val, exists := metadata[f.expr.Field]
+		if !exists {
+			return true
+		}
+		return compareValues(val, f.expr.Value, FilterNE)
+
+	case FilterGT, FilterGTE, FilterLT, FilterLTE:
+		val, exists := metadata[f.expr.Field]
+		if !exists {
+			return false
+		}
+		return compareValues(val, f.expr.Value, f.expr.Operator)
+
+	case FilterBETWEEN:
+		val, exists := metadata[f.expr.Field]
+		if !exists {
+			return false
+		}
+		values, ok := f.expr.Value.([]interface{})
+		if !ok || len(values) < 2 {
+			return false
+		}
+		return compareValues(val, values[0], FilterGTE) && compareValues(val, values[1], FilterLTE)
+
+	case FilterIN:
+		val, exists := metadata[f.expr.Field]
+		if !exists {
+			return false
+		}
+		values, ok := f.expr.Value.([]interface{})
+		if !ok {
+			return false
+		}
+		for _, v := range values {
+			if compareValues(val, v, FilterEQ) {
+				return true
+			}
+		}
+		return false
+
+	case FilterLIKE:
+		val, exists := metadata[f.expr.Field]
+		if !exists || f.likeRegex == nil {
+			return false
+		}
+		return f.likeRegex.MatchString(val)
+
+	default:
+		return false
+	}
+}
+
 // evaluateFilter evaluates a filter expression against metadata
 func evaluateFilter(filter *FilterExpression, metadata map[string]interface{}) bool {
 	if filter == nil {
@@ -695,7 +814,10 @@ func evaluateFilter(filter *FilterExpression, metadata map[string]interface{}) b
 		if !exists {
 			return false
 		}
-		values := filter.Value.([]interface{})
+		values, ok := filter.Value.([]interface{})
+		if !ok || len(values) < 2 {
+			return false
+		}
 		return compareValues(val, values[0], FilterGTE) && compareValues(val, values[1], FilterLTE)
 
 	case FilterIN:
@@ -703,7 +825,10 @@ func evaluateFilter(filter *FilterExpression, metadata map[string]interface{}) b
 		if !exists {
 			return false
 		}
-		values := filter.Value.([]interface{})
+		values, ok := filter.Value.([]interface{})
+		if !ok {
+			return false
+		}
 		for _, v := range values {
 			if compareValues(val, v, FilterEQ) {
 				return true
@@ -716,13 +841,11 @@ func evaluateFilter(filter *FilterExpression, metadata map[string]interface{}) b
 		if !exists {
 			return false
 		}
-		pattern := fmt.Sprintf("%v", filter.Value)
-		text := fmt.Sprintf("%v", val)
-		// Convert SQL LIKE pattern to regex
-		pattern = strings.ReplaceAll(pattern, "%", ".*")
-		pattern = strings.ReplaceAll(pattern, "_", ".")
-		matched, _ := regexp.MatchString("^"+pattern+"$", text)
-		return matched
+		re, err := compileLikePattern(filter.Value)
+		if err != nil {
+			return false
+		}
+		return re.MatchString(fmt.Sprintf("%v", val))
 
 	default:
 		return false
@@ -752,9 +875,15 @@ func compareValues(a, b interface{}, op FilterOperator) bool {
 		}
 	}
 
-	// String comparison
-	aStr := fmt.Sprintf("%v", a)
-	bStr := fmt.Sprintf("%v", b)
+	// String comparison (avoid fmt.Sprintf allocation when values are already strings)
+	aStr, ok := a.(string)
+	if !ok {
+		aStr = fmt.Sprintf("%v", a)
+	}
+	bStr, ok := b.(string)
+	if !ok {
+		bStr = fmt.Sprintf("%v", b)
+	}
 
 	switch op {
 	case FilterEQ:

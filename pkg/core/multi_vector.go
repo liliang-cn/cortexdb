@@ -115,13 +115,16 @@ func (s *SQLiteStore) UpsertMultiVector(ctx context.Context, entity *MultiVector
 // SearchMultiVector performs multi-vector search
 func (s *SQLiteStore) SearchMultiVector(ctx context.Context, queryVectors map[string][]float32, opts MultiVectorSearchOptions) ([]ScoredEmbedding, error) {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
+	closed := s.closed
+	s.mu.RUnlock()
 
-	if s.closed {
+	if closed {
 		return nil, wrapError("search_multi_vector", ErrStoreClosed)
 	}
 
-	// Aggregate results from each vector field
+	// Aggregate results from each vector field. Calls to s.Search happen outside
+	// s.mu.RLock() because s.Search acquires s.mu.RLock() internally, avoiding
+	// recursive RLock deadlock with a concurrent s.mu.Lock() writer.
 	entityScores := make(map[string][]float32)
 	entityEmbeddings := make(map[string]ScoredEmbedding)
 
@@ -140,12 +143,14 @@ func (s *SQLiteStore) SearchMultiVector(ctx context.Context, queryVectors map[st
 			}
 		}
 
-		// Search with field-specific filter
+		// Search with field-specific filter (copy map to avoid mutating caller's opts.Filter)
 		fieldOpts := opts.SearchOptions
-		if fieldOpts.Filter == nil {
-			fieldOpts.Filter = make(map[string]string)
+		fieldFilter := make(map[string]string, len(opts.SearchOptions.Filter)+1)
+		for k, v := range opts.SearchOptions.Filter {
+			fieldFilter[k] = v
 		}
-		fieldOpts.Filter["_vector_field"] = fieldName
+		fieldFilter["_vector_field"] = fieldName
+		fieldOpts.Filter = fieldFilter
 
 		results, err := s.Search(ctx, queryVector, fieldOpts)
 		if err != nil {
@@ -173,6 +178,13 @@ func (s *SQLiteStore) SearchMultiVector(ctx context.Context, queryVectors map[st
 
 			entityScores[entityID] = append(entityScores[entityID], score)
 		}
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if s.closed {
+		return nil, wrapError("search_multi_vector", ErrStoreClosed)
 	}
 
 	// Aggregate scores
