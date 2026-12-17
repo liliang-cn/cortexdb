@@ -179,31 +179,23 @@ func (g *GraphStore) DeleteNodesBatch(ctx context.Context, nodeIDs []string) (*B
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// Build batch delete query with placeholders
-	placeholders := make([]string, len(nodeIDs))
-	args := make([]interface{}, len(nodeIDs))
-	for i, id := range nodeIDs {
-		placeholders[i] = "?"
-		args[i] = id
-	}
-
-	// Retraction, not a hard delete: the rows and every edge touching them are
-	// recorded first, in this transaction, so a crash between the two cannot
-	// leave a fact that vanished without a trace.
 	if err := g.archiveNodes(ctx, tx, nodeIDs, g.clock.now()); err != nil {
 		return nil, err
 	}
 
-	query := fmt.Sprintf("DELETE FROM graph_nodes WHERE id IN (%s)", strings.Join(placeholders, ","))
-
-	res, err := g.txExec(ctx, tx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("failed to delete nodes: %w", err)
-	}
-
-	rowsAffected, err := res.RowsAffected()
-	if err != nil {
-		return nil, fmt.Errorf("failed to get rows affected: %w", err)
+	var rowsAffected int64
+	for _, chunk := range idChunks(nodeIDs) {
+		holes, args := placeholderList(chunk)
+		query := "DELETE FROM graph_nodes WHERE id IN (" + holes + ")"
+		res, err := g.txExec(ctx, tx, query, args...)
+		if err != nil {
+			return nil, fmt.Errorf("failed to delete nodes: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return nil, fmt.Errorf("failed to get rows affected: %w", err)
+		}
+		rowsAffected += n
 	}
 
 	result.SuccessCount = int(rowsAffected)
@@ -357,28 +349,23 @@ func (g *GraphStore) DeleteEdgesBatch(ctx context.Context, edgeIDs []string) (*B
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// Build batch delete query
-	placeholders := make([]string, len(edgeIDs))
-	args := make([]interface{}, len(edgeIDs))
-	for i, id := range edgeIDs {
-		placeholders[i] = "?"
-		args[i] = id
-	}
-
 	if err := g.archiveEdges(ctx, tx, edgeIDs, g.clock.now(), "id"); err != nil {
 		return nil, err
 	}
 
-	query := fmt.Sprintf("DELETE FROM graph_edges WHERE id IN (%s)", strings.Join(placeholders, ","))
-
-	res, err := g.txExec(ctx, tx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("failed to delete edges: %w", err)
-	}
-
-	rowsAffected, err := res.RowsAffected()
-	if err != nil {
-		return nil, fmt.Errorf("failed to get rows affected: %w", err)
+	var rowsAffected int64
+	for _, chunk := range idChunks(edgeIDs) {
+		holes, args := placeholderList(chunk)
+		query := "DELETE FROM graph_edges WHERE id IN (" + holes + ")"
+		res, err := g.txExec(ctx, tx, query, args...)
+		if err != nil {
+			return nil, fmt.Errorf("failed to delete edges: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return nil, fmt.Errorf("failed to get rows affected: %w", err)
+		}
+		rowsAffected += n
 	}
 
 	result.SuccessCount = int(rowsAffected)
@@ -490,71 +477,91 @@ func (g *GraphStore) GetEdgesBatch(ctx context.Context, edgeIDs []string) ([]*Gr
 		return []*GraphEdge{}, nil
 	}
 
-	// Build query with placeholders
-	placeholders := make([]string, len(edgeIDs))
-	args := make([]interface{}, len(edgeIDs))
-	for i, id := range edgeIDs {
-		placeholders[i] = "?"
-		args[i] = id
+	seen := make(map[string]struct{}, len(edgeIDs))
+	uniqueIDs := make([]string, 0, len(edgeIDs))
+	for _, id := range edgeIDs {
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		uniqueIDs = append(uniqueIDs, id)
 	}
 
 	src, srcArgs := g.edgeSource(ctx)
-	query := fmt.Sprintf(`
-		SELECT id, from_node_id, to_node_id, edge_type, weight, properties, vector, created_at`+temporalSelect+`
-		FROM `+src+` AS e
-		WHERE id IN (%s)
+	chunks := idChunks(uniqueIDs)
+	edges := make([]*GraphEdge, 0, len(uniqueIDs))
+
+	for _, chunk := range chunks {
+		holes, args := placeholderList(chunk)
+		query := `
+		SELECT id, from_node_id, to_node_id, edge_type, weight, properties, vector, created_at` + temporalSelect + `
+		FROM ` + src + ` AS e
+		WHERE id IN (` + holes + `)
 		ORDER BY id
-	`, strings.Join(placeholders, ","))
+	`
+		qargs := make([]any, 0, len(srcArgs)+len(args))
+		qargs = append(qargs, srcArgs...)
+		qargs = append(qargs, args...)
 
-	rows, err := g.query(ctx, query, append(srcArgs, args...)...)
-	if err != nil {
-		return nil, fmt.Errorf("failed to query edges: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	edges := make([]*GraphEdge, 0, len(edgeIDs))
-	for rows.Next() {
-		var edge GraphEdge
-		var propertiesJSON sql.NullString
-		var vectorBytes []byte
-		var tt temporalScan
-
-		err := rows.Scan(
-			&edge.ID,
-			&edge.FromNodeID,
-			&edge.ToNodeID,
-			&edge.EdgeType,
-			&edge.Weight,
-			&propertiesJSON,
-			&vectorBytes,
-			&edge.CreatedAt,
-			&tt.validFrom, &tt.validTo, &tt.recordedAt, &tt.retractedAt,
-		)
+		rows, err := g.query(ctx, query, qargs...)
 		if err != nil {
-			return nil, fmt.Errorf("failed to scan edge: %w", err)
+			return nil, fmt.Errorf("failed to query edges: %w", err)
 		}
-		tt.applyEdge(&edge)
 
-		// Decode properties
-		if propertiesJSON.Valid && propertiesJSON.String != "" {
-			err = json.Unmarshal([]byte(propertiesJSON.String), &edge.Properties)
+		for rows.Next() {
+			var edge GraphEdge
+			var propertiesJSON sql.NullString
+			var vectorBytes []byte
+			var tt temporalScan
+
+			err := rows.Scan(
+				&edge.ID,
+				&edge.FromNodeID,
+				&edge.ToNodeID,
+				&edge.EdgeType,
+				&edge.Weight,
+				&propertiesJSON,
+				&vectorBytes,
+				&edge.CreatedAt,
+				&tt.validFrom, &tt.validTo, &tt.recordedAt, &tt.retractedAt,
+			)
 			if err != nil {
-				return nil, fmt.Errorf("failed to decode properties: %w", err)
+				_ = rows.Close()
+				return nil, fmt.Errorf("failed to scan edge: %w", err)
 			}
-		}
+			tt.applyEdge(&edge)
 
-		// Decode vector if present
-		if len(vectorBytes) > 0 {
-			edge.Vector, err = encoding.DecodeVector(vectorBytes)
-			if err != nil {
-				return nil, fmt.Errorf("failed to decode vector: %w", err)
+			// Decode properties
+			if propertiesJSON.Valid && propertiesJSON.String != "" {
+				err = json.Unmarshal([]byte(propertiesJSON.String), &edge.Properties)
+				if err != nil {
+					_ = rows.Close()
+					return nil, fmt.Errorf("failed to decode properties: %w", err)
+				}
 			}
-		}
 
-		edges = append(edges, &edge)
+			// Decode vector if present
+			if len(vectorBytes) > 0 {
+				edge.Vector, err = encoding.DecodeVector(vectorBytes)
+				if err != nil {
+					_ = rows.Close()
+					return nil, fmt.Errorf("failed to decode vector: %w", err)
+				}
+			}
+
+			edges = append(edges, &edge)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
 	}
 
-	return edges, rows.Err()
+	if len(chunks) > 1 {
+		sortEdgesByID(edges)
+	}
+	return edges, nil
 }
 
 // BatchGraphOperation allows multiple graph operations in a single transaction

@@ -137,13 +137,13 @@ func TestLazyNodeHNSWHotInProcessAndCrossProcessInvalidation(t *testing.T) {
 		t.Fatalf("external delete: %v", err)
 	}
 
-	// storeA must detect the file-version change, rebuild, see n:external, and drop n:old.
+	// storeA must read the external writes from the change log: see n:external, and drop n:old.
 	preds, err := gA.PredictEdges(ctx, "n:seed", 5)
 	if err != nil {
 		t.Fatalf("PredictEdges after external writes: %v", err)
 	}
-	if gA.currentHNSW() == firstIdx {
-		t.Fatalf("expected cross-process mutation to trigger lazy HNSW rebuild on storeA")
+	if gA.currentHNSW() != firstIdx {
+		t.Fatalf("expected the external writes to be applied to the index, not to rebuild it")
 	}
 	var sawExternal, sawOld bool
 	for _, p := range preds {

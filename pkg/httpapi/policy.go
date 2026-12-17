@@ -103,16 +103,60 @@ func authorizeWith(db *cortexdb.DB) func(rr route, next http.HandlerFunc) http.H
 				next(w, r)
 				return
 			}
+			// Buffer the request body at most once per request and parse its
+			// top-level JSON object at most once across SPARQL peeking,
+			// unambiguous-key checking, row scope lookup, typed-write checks,
+			// and upsert ownership guards.
+			var (
+				body         []byte
+				bodyBuffered bool
+				fields       map[string]any
+				fieldsParsed bool
+			)
+			ensureBody := func() ([]byte, bool) {
+				if bodyBuffered {
+					return body, true
+				}
+				var ok bool
+				body, ok = bufferBody(w, r)
+				if !ok {
+					return nil, false
+				}
+				bodyBuffered = true
+				return body, true
+			}
+			peekString := func(field string) (string, bool, bool) {
+				b, ok := ensureBody()
+				if !ok {
+					return "", false, false
+				}
+				if !fieldsParsed {
+					if len(bytes.TrimSpace(b)) == 0 {
+						fields = map[string]any{}
+						fieldsParsed = true
+					} else {
+						var m map[string]any
+						if json.Unmarshal(b, &m) != nil {
+							return "", false, true
+						}
+						fields = m
+						fieldsParsed = true
+					}
+				}
+				v, ok := fields[field].(string)
+				return v, ok, true
+			}
+
 			// Every policy step below that reads the body reads it into a map,
 			// and the handler decodes it into a struct. For a key those steps
 			// apply to, both must read one value per field, so a body that
 			// names a field twice is refused first (authz.CheckUnambiguous).
 			if key.ReadsBody() {
-				body, ok := bufferBody(w, r)
+				b, ok := ensureBody()
 				if !ok {
 					return
 				}
-				if err := authz.CheckUnambiguous(body); err != nil {
+				if err := authz.CheckUnambiguous(b); err != nil {
 					writeError(w, http.StatusBadRequest, err.Error())
 					return
 				}
@@ -140,8 +184,12 @@ func authorizeWith(db *cortexdb.DB) func(rr route, next http.HandlerFunc) http.H
 					return
 				}
 				m = authz.Method{Access: access, Rowless: true}
-				if tool == sparqlToolName && access == authz.Write && db != nil {
-					if q, ok := peekJSONString(w, r, "query"); ok && !db.Graph().SPARQLMutates(r.Context(), q) {
+				if tool == sparqlToolName && access == authz.Write && key.Clearance != authz.ReadWrite && db != nil {
+					q, found, ok := peekString("query")
+					if !ok {
+						return
+					}
+					if found && !db.Graph().SPARQLMutates(r.Context(), q) {
 						m.Access = authz.Read
 					}
 				}
@@ -149,9 +197,14 @@ func authorizeWith(db *cortexdb.DB) func(rr route, next http.HandlerFunc) http.H
 			// The SPARQL route is a write in the table; a query the executor's
 			// parser says does not mutate is a read. It can only narrow: a
 			// body that will not parse, or no database to parse it with,
-			// leaves the write.
-			if rr == sparqlRoute && m.Access == authz.Write && db != nil {
-				if q, ok := peekJSONString(w, r, "query"); ok && !db.Graph().SPARQLMutates(r.Context(), q) {
+			// leaves the write. Read-write keys are already permitted writes,
+			// so they skip peeking (and never buffer the body when unconfined).
+			if rr == sparqlRoute && m.Access == authz.Write && key.Clearance != authz.ReadWrite && db != nil {
+				q, found, ok := peekString("query")
+				if !ok {
+					return
+				}
+				if found && !db.Graph().SPARQLMutates(r.Context(), q) {
 					m.Access = authz.Read
 				}
 			}
@@ -161,21 +214,21 @@ func authorizeWith(db *cortexdb.DB) func(rr route, next http.HandlerFunc) http.H
 			}
 			if rr.path == toolRoutePath && !key.Scope.IsZero() {
 				tool, _ := strings.CutPrefix(r.URL.Path, toolCallPrefix)
-				body, ok := bufferBody(w, r)
+				b, ok := ensureBody()
 				if !ok {
 					return
 				}
 				// Arguments that are not an object are the caller's mistake,
 				// not a denial.
-				if len(bytes.TrimSpace(body)) > 0 && !(isJSONObject(body) && json.Valid(body)) {
+				if len(bytes.TrimSpace(b)) > 0 && !(isJSONObject(b) && json.Valid(b)) {
 					writeError(w, http.StatusBadRequest, "tool arguments must be a JSON object")
 					return
 				}
 				// The gates a confined key needs are forced into the body
 				// first, so the tool is called with exactly the arguments the
 				// policy checked. See authz.Key.ConfineToolArgs.
-				body = key.ConfineToolArgs(tool, body)
-				if err := key.AuthorizeToolArgs(tool, body); err != nil {
+				b = key.ConfineToolArgs(tool, b)
+				if err := key.AuthorizeToolArgs(tool, b); err != nil {
 					writeError(w, http.StatusForbidden, err.Error())
 					return
 				}
@@ -188,35 +241,45 @@ func authorizeWith(db *cortexdb.DB) func(rr route, next http.HandlerFunc) http.H
 					writeError(w, http.StatusInternalServerError, "denied: key \""+key.ID+"\" is confined and the tool route has no database to guard rows against")
 					return
 				}
-				if err := key.Scope.GuardToolRows(r.Context(), db, tool, body); err != nil {
+				if err := key.Scope.GuardToolRows(r.Context(), db, tool, b); err != nil {
 					writeError(w, toolGuardStatus(err), err.Error())
 					return
 				}
-				r.Body = io.NopCloser(bytes.NewReader(body))
-				r.ContentLength = int64(len(body))
+				body = b
+				fields = nil
+				fieldsParsed = false
+				r.Body = io.NopCloser(bytes.NewReader(b))
+				r.ContentLength = int64(len(b))
 			}
 			if key.Scope.IsZero() || m.Rowless {
 				next(w, r)
 				return
 			}
-			lookup, ok := bodyFieldLookup(w, r)
+			b, ok := ensureBody()
 			if !ok {
 				return
 			}
+			parsedFields, lookup, ok := bodyFieldLookupFrom(w, b, fields, fieldsParsed)
+			if !ok {
+				return
+			}
+			fields = parsedFields
+			fieldsParsed = true
 			if err := key.AuthorizeOperationRows(rr.String(), m, lookup); err != nil {
 				writeError(w, http.StatusForbidden, err.Error())
 				return
 			}
+			var decodedMem *cortexdb.MemorySaveRequest
 			if tw, typed := typedWriteTools[rr.String()]; typed {
-				body, _ := bufferBody(w, r)
-				if args, decoded := tw.args(body); decoded {
+				if args, mem, decoded := tw.args(b); decoded {
+					decodedMem = mem
 					if err := key.AuthorizeToolArgs(tw.tool, args); err != nil {
 						writeError(w, http.StatusForbidden, err.Error())
 						return
 					}
 				}
 			}
-			if u, upserts := upsertRoutes[rr.String()]; upserts && !guardUpsert(w, r, db, key.Scope, u) {
+			if u, upserts := upsertRoutes[rr.String()]; upserts && !guardUpsertWithParsed(w, r, db, key.Scope, u, b, fields, decodedMem) {
 				return
 			}
 			next(w, r)
@@ -237,7 +300,7 @@ var typedWriteTools = map[string]typedWrite{
 
 type typedWrite struct {
 	tool string
-	args func(body []byte) ([]byte, bool)
+	args func(body []byte) ([]byte, *cortexdb.MemorySaveRequest, bool)
 }
 
 // decodeTyped decodes a typed write's body the way the handler will
@@ -264,23 +327,23 @@ func decodeTyped(body []byte, req any) bool {
 // updated_by), so those two metadata keys are not handed over: a row read
 // back and sent again is not refused for the signature it carries. Another
 // spelling is not replaced, and keeps the refusal.
-func knowledgeToolArgs(body []byte) ([]byte, bool) {
+func knowledgeToolArgs(body []byte) ([]byte, *cortexdb.MemorySaveRequest, bool) {
 	var req cortexdb.KnowledgeSaveRequest
 	if !decodeTyped(body, &req) {
-		return nil, false
+		return nil, nil, false
 	}
 	args := map[string]any{authz.FieldCollection: req.Collection}
 	meta := make(map[string]any, len(req.Metadata))
 	for k, v := range req.Metadata {
 		meta[k] = v
 	}
-	return typedToolArgs(args, meta, len(req.Entities), len(req.Relations)), true
+	return typedToolArgs(args, meta, len(req.Entities), len(req.Relations)), nil, true
 }
 
-func memoryToolArgs(body []byte) ([]byte, bool) {
+func memoryToolArgs(body []byte) ([]byte, *cortexdb.MemorySaveRequest, bool) {
 	var req cortexdb.MemorySaveRequest
 	if !decodeTyped(body, &req) {
-		return nil, false
+		return nil, nil, false
 	}
 	args := map[string]any{}
 	for field, v := range map[string]string{authz.FieldUserID: req.UserID, authz.FieldScope: req.Scope, authz.FieldNamespace: req.Namespace} {
@@ -292,7 +355,7 @@ func memoryToolArgs(body []byte) ([]byte, bool) {
 	for k, v := range req.Metadata {
 		meta[k] = v
 	}
-	return typedToolArgs(args, meta, len(req.Entities), len(req.Relations)), true
+	return typedToolArgs(args, meta, len(req.Entities), len(req.Relations)), &req, true
 }
 
 func typedToolArgs(args, meta map[string]any, entities, relations int) []byte {
@@ -317,24 +380,6 @@ const sparqlToolName = "knowledge_graph_query"
 // sparqlRoute is the one route whose classification is decided per call.
 var sparqlRoute = route{http.MethodPost, "/v1/graph/sparql"}
 
-// peekJSONString reads one top-level string out of the body and puts the body
-// back, so the handler still sees it. A body that will not parse yields no
-// value, which leaves the static classification in place — the call is about
-// to fail on the same JSON anyway.
-func peekJSONString(w http.ResponseWriter, r *http.Request, field string) (string, bool) {
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBytes))
-	if err != nil {
-		return "", false
-	}
-	r.Body = io.NopCloser(bytes.NewReader(body))
-	var m map[string]any
-	if json.Unmarshal(body, &m) != nil {
-		return "", false
-	}
-	v, ok := m[field].(string)
-	return v, ok
-}
-
 // nestedScanDepth bounds the walk for nested copies of a scope field, matching
 // the bound the gRPC interceptor uses. Nothing the facade accepts nests a scope
 // field deeper than a RetrievalPlan's filters; the bound is here so a body
@@ -342,29 +387,25 @@ func peekJSONString(w http.ResponseWriter, r *http.Request, field string) (strin
 // walk.
 const nestedScanDepth = 4
 
-// bodyFieldLookup reads the request body once, hands the policy a view of the
-// scope fields in it, and puts the body back for the handler to decode.
-//
-// It returns false when it has already written a response.
-func bodyFieldLookup(w http.ResponseWriter, r *http.Request) (authz.FieldLookup, bool) {
-	body, ok := bufferBody(w, r)
-	if !ok {
-		return nil, false
-	}
-	fields := map[string]any{}
-	if len(bytes.TrimSpace(body)) > 0 {
-		if err := json.Unmarshal(body, &fields); err != nil {
-			// Not an object, or not JSON at all. Reported as the caller's
-			// mistake rather than as a scope denial, because a 403 saying
-			// user_id was unset would send an operator looking at their key
-			// file for a problem that is in their curl. The handler's decoder
-			// would have said the same thing a moment later.
-			writeError(w, http.StatusBadRequest,
-				fmt.Sprintf("request body must be a JSON object to be checked against this key's scope: %v", err))
-			return nil, false
+// bodyFieldLookupFrom builds a scope FieldLookup from an already-buffered body,
+// reusing parsed fields when available so the body is only unmarshaled once.
+func bodyFieldLookupFrom(w http.ResponseWriter, body []byte, fields map[string]any, fieldsParsed bool) (map[string]any, authz.FieldLookup, bool) {
+	if !fieldsParsed {
+		fields = map[string]any{}
+		if len(bytes.TrimSpace(body)) > 0 {
+			if err := json.Unmarshal(body, &fields); err != nil {
+				// Not an object, or not JSON at all. Reported as the caller's
+				// mistake rather than as a scope denial, because a 403 saying
+				// user_id was unset would send an operator looking at their key
+				// file for a problem that is in their curl. The handler's decoder
+				// would have said the same thing a moment later.
+				writeError(w, http.StatusBadRequest,
+					fmt.Sprintf("request body must be a JSON object to be checked against this key's scope: %v", err))
+				return nil, nil, false
+			}
 		}
 	}
-	return func(field string) (string, []string, bool) {
+	return fields, func(field string) (string, []string, bool) {
 		top, _ := fields[field].(string)
 		nested := nestedValues(fields, field, nestedScanDepth)
 		// encoding/json matches keys to struct fields case-insensitively, so

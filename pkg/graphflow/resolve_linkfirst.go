@@ -7,7 +7,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/liliang-cn/cortexdb/v2/pkg/cortexdb"
 	"github.com/liliang-cn/cortexdb/v2/pkg/graph"
@@ -77,7 +76,10 @@ func resolveLinkFirst(ctx context.Context, db *cortexdb.DB, opts ResolveOptions)
 		return nil, fmt.Errorf("graphflow: resolve: link threshold %.2f is above merge threshold %.2f", linkAt, mergeAt)
 	}
 
-	entities := loadEntityInfos(ctx, db, opts.NodeTypes)
+	entities, neighbours, err := loadEntityInfosWithNeighbours(ctx, db, opts.NodeTypes, true)
+	if err != nil {
+		return nil, err
+	}
 	report := &ResolveReport{EntitiesBefore: len(entities), DryRun: opts.DryRun, Groups: []ResolveGroup{}}
 	if len(entities) < 2 {
 		return report, nil
@@ -87,10 +89,6 @@ func resolveLinkFirst(ctx context.Context, db *cortexdb.DB, opts ResolveOptions)
 	for _, e := range entities {
 		byID[e.id] = e
 		byName[strings.ToLower(e.name)] = e
-	}
-	neighbours, err := loadEntityNeighbours(ctx, db)
-	if err != nil {
-		return nil, err
 	}
 	verdicts, err := loadPossiblySameVerdicts(ctx, db)
 	if err != nil {
@@ -120,8 +118,8 @@ func resolveLinkFirst(ctx context.Context, db *cortexdb.DB, opts ResolveOptions)
 	keyGroups := map[string][]entityInfo{}
 	claimed := map[string]struct{}{}
 	for _, e := range entities {
-		if k := canonicalKey(e.name); k != "" {
-			keyGroups[k] = append(keyGroups[k], e)
+		if e.canonKey != "" {
+			keyGroups[e.canonKey] = append(keyGroups[e.canonKey], e)
 		}
 	}
 	for _, g := range keyGroups {
@@ -135,29 +133,64 @@ func resolveLinkFirst(ctx context.Context, db *cortexdb.DB, opts ResolveOptions)
 		}
 	}
 
-	// 2. Near spellings, blocked by first rune of the key and type.
-	blocks := map[string][]entityInfo{}
+	// 2. Near spellings, blocked by (nodeType, firstRune) so incompatible types
+	// are never paired, while untyped entities are checked against typed blocks
+	// sharing the same first rune.
+	typedBlocks := map[rune]map[string][]entityInfo{}
+	untypedBlocks := map[rune][]entityInfo{}
 	for _, e := range entities {
-		k := canonicalKey(e.name)
-		if k == "" {
+		if len(e.canonRunes) == 0 {
 			continue
 		}
-		r, _ := utf8.DecodeRuneInString(k)
-		blocks[string(r)] = append(blocks[string(r)], e)
+		first := e.canonRunes[0]
+		if e.nodeType == "" {
+			untypedBlocks[first] = append(untypedBlocks[first], e)
+		} else {
+			if typedBlocks[first] == nil {
+				typedBlocks[first] = map[string][]entityInfo{}
+			}
+			typedBlocks[first][e.nodeType] = append(typedBlocks[first][e.nodeType], e)
+		}
 	}
-	for _, g := range blocks {
-		if len(g) > fuzzyBlockCap {
+	comparePair := func(a, b entityInfo) {
+		if a.canonKey == b.canonKey {
+			return
+		}
+		if jaroWinklerUpperBound(a.canonRunes, b.canonRunes) < fuzzyCandidateFloor {
+			return
+		}
+		if jaroWinklerRunes(a.canonRunes, b.canonRunes) >= fuzzyCandidateFloor {
+			add(a, b)
+		}
+	}
+	for _, byType := range typedBlocks {
+		for _, g := range byType {
+			if len(g) > fuzzyBlockCap {
+				continue
+			}
+			for i := range g {
+				for j := i + 1; j < len(g); j++ {
+					comparePair(g[i], g[j])
+				}
+			}
+		}
+	}
+	for first, u := range untypedBlocks {
+		if len(u) > fuzzyBlockCap {
 			continue
 		}
-		for i := range g {
-			ki := canonicalKey(g[i].name)
-			for j := i + 1; j < len(g); j++ {
-				kj := canonicalKey(g[j].name)
-				if ki == kj || !typesCompatible(g[i].nodeType, g[j].nodeType) {
-					continue
-				}
-				if jaroWinkler(ki, kj) >= fuzzyCandidateFloor {
-					add(g[i], g[j])
+		for i := range u {
+			for j := i + 1; j < len(u); j++ {
+				comparePair(u[i], u[j])
+			}
+		}
+		for _, t := range typedBlocks[first] {
+			if len(t) > fuzzyBlockCap {
+				continue
+			}
+			for _, a := range u {
+				for _, b := range t {
+					comparePair(a, b)
 				}
 			}
 		}
@@ -288,6 +321,7 @@ func resolveLinkFirst(ctx context.Context, db *cortexdb.DB, opts ResolveOptions)
 
 	// --- links --------------------------------------------------------------
 	written := map[pairKey]bool{}
+	var linkEdges []*graph.GraphEdge
 	for _, ev := range links {
 		a, b := ev.AID, ev.BID
 		if s, ok := survivor[a]; ok {
@@ -312,8 +346,15 @@ func resolveLinkFirst(ctx context.Context, db *cortexdb.DB, opts ResolveOptions)
 		if opts.DryRun {
 			continue
 		}
-		if err := writePossiblySame(ctx, db, k, *ev, mergeAt); err != nil {
-			return nil, err
+		linkEdges = append(linkEdges, buildPossiblySameEdge(k, *ev, mergeAt))
+	}
+	if !opts.DryRun && len(linkEdges) > 0 {
+		res, err := db.Graph().UpsertEdgesBatch(ctx, linkEdges)
+		if err != nil {
+			return nil, fmt.Errorf("graphflow: resolve: links batch: %w", err)
+		}
+		if err := res.Err(); err != nil {
+			return nil, fmt.Errorf("graphflow: resolve: links batch: %w", err)
 		}
 	}
 	return report, nil
@@ -325,14 +366,27 @@ func typesCompatible(a, b string) bool {
 
 // scorePair fills the evidence fields and the score.
 func scorePair(ev *ResolveEvidence, x, y entityInfo, neighbours map[string]map[string]struct{}) {
-	ka, kb := canonicalKey(x.name), canonicalKey(y.name)
+	ka, kb := x.canonKey, y.canonKey
+	if ka == "" && x.name != "" {
+		ka = canonicalKey(x.name)
+	}
+	if kb == "" && y.name != "" {
+		kb = canonicalKey(y.name)
+	}
 	switch {
 	case strings.TrimSpace(x.name) == strings.TrimSpace(y.name):
 		ev.NameSimilarity = nameSimIdentical
 	case ka == kb:
 		ev.NameSimilarity = nameSimNormalized
 	default:
-		ev.NameSimilarity = math.Min(jaroWinkler(ka, kb), nameSimFuzzyCap)
+		ra, rb := x.canonRunes, y.canonRunes
+		if len(ra) == 0 && ka != "" {
+			ra = []rune(ka)
+		}
+		if len(rb) == 0 && kb != "" {
+			rb = []rune(kb)
+		}
+		ev.NameSimilarity = math.Min(jaroWinklerRunes(ra, rb), nameSimFuzzyCap)
 	}
 	base := ev.NameSimilarity
 	if ev.LLMProposed && base < llmNameFloor {
@@ -387,39 +441,6 @@ func has(set map[string]struct{}, k string) bool { _, ok := set[k]; return ok }
 
 func round3(f float64) float64 { return math.Round(f*1000) / 1000 }
 
-// loadEntityNeighbours maps each entity node to the nodes it shares an edge
-// with, in either direction. possiblySame edges are left out: they are this
-// pass's own output, and counting them would let a link vouch for itself.
-func loadEntityNeighbours(ctx context.Context, db *cortexdb.DB) (map[string]map[string]struct{}, error) {
-	rows, err := db.SQL().QueryContext(ctx, db.Dialect().Rebind(`
-		SELECT from_node_id, to_node_id FROM graph_edges
-		WHERE (from_node_id LIKE 'entity:%' OR to_node_id LIKE 'entity:%')
-		  AND (edge_type IS NULL OR edge_type <> ?)`), PossiblySameEdgeType)
-	if err != nil {
-		return nil, fmt.Errorf("graphflow: resolve: neighbours: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	out := map[string]map[string]struct{}{}
-	link := func(a, b string) {
-		if out[a] == nil {
-			out[a] = map[string]struct{}{}
-		}
-		out[a][b] = struct{}{}
-	}
-	for rows.Next() {
-		var f, t string
-		if err := rows.Scan(&f, &t); err != nil {
-			return nil, fmt.Errorf("graphflow: resolve: neighbours: %w", err)
-		}
-		if f == t {
-			continue
-		}
-		link(f, t)
-		link(t, f)
-	}
-	return out, rows.Err()
-}
-
 // loadPossiblySameVerdicts reads the grade on every existing possiblySame edge.
 func loadPossiblySameVerdicts(ctx context.Context, db *cortexdb.DB) (map[pairKey]linkVerdict, error) {
 	rows, err := db.SQL().QueryContext(ctx, db.Dialect().Rebind(`
@@ -446,9 +467,9 @@ func possiblySameEdgeID(k pairKey) string {
 	return "edge:" + PossiblySameEdgeType + ":" + k.a + ":" + k.b
 }
 
-// writePossiblySame records a link for a person, graded held with the
-// evidence in words — which is what contract_needs_attention shows.
-func writePossiblySame(ctx context.Context, db *cortexdb.DB, k pairKey, ev ResolveEvidence, mergeAt float64) error {
+// buildPossiblySameEdge constructs a possiblySame link edge for a person,
+// graded held with the evidence in words — which is what contract_needs_attention shows.
+func buildPossiblySameEdge(k pairKey, ev ResolveEvidence, mergeAt float64) *graph.GraphEdge {
 	typeWord := "same type"
 	if ev.TypeAgreement < 1 {
 		typeWord = "one side untyped"
@@ -489,7 +510,7 @@ func writePossiblySame(ctx context.Context, db *cortexdb.DB, k pairKey, ev Resol
 	if ev.NeighboursDisjoint {
 		props["neighbours_disjoint"] = true
 	}
-	edge := &graph.GraphEdge{
+	return &graph.GraphEdge{
 		ID:         possiblySameEdgeID(k),
 		FromNodeID: k.a,
 		ToNodeID:   k.b,
@@ -497,6 +518,12 @@ func writePossiblySame(ctx context.Context, db *cortexdb.DB, k pairKey, ev Resol
 		Weight:     ev.Score,
 		Properties: props,
 	}
+}
+
+// writePossiblySame records a link for a person, graded held with the
+// evidence in words — which is what contract_needs_attention shows.
+func writePossiblySame(ctx context.Context, db *cortexdb.DB, k pairKey, ev ResolveEvidence, mergeAt float64) error {
+	edge := buildPossiblySameEdge(k, ev, mergeAt)
 	if err := db.Graph().UpsertEdge(ctx, edge); err != nil {
 		return fmt.Errorf("graphflow: resolve: link %s: %w", edge.ID, err)
 	}
@@ -515,9 +542,36 @@ func possiblySameContract(props map[string]interface{}) map[string]string {
 	return out
 }
 
+// jaroWinklerUpperBound computes a lossless O(1) upper bound on
+// jaroWinklerRunes(ra, rb) from rune lengths and common prefix length (<=4).
+// Since matches <= min(la, lb) and transpositions >= 0, jaro <= (2 + la/lb)/3.
+// A 1e-12 margin protects against IEEE-754 rounding differences.
+func jaroWinklerUpperBound(ra, rb []rune) float64 {
+	la, lb := len(ra), len(rb)
+	if la == 0 && lb == 0 {
+		return 1
+	}
+	if la == 0 || lb == 0 {
+		return 0
+	}
+	if la > lb {
+		la, lb = lb, la
+	}
+	prefix := 0
+	limit := min(4, la)
+	for prefix < limit && ra[prefix] == rb[prefix] {
+		prefix++
+	}
+	maxJaro := (2.0 + float64(la)/float64(lb)) / 3.0
+	return maxJaro + float64(prefix)*0.1*(1.0-maxJaro) + 1e-12
+}
+
 // jaroWinkler is the Jaro-Winkler similarity of two strings, by rune.
 func jaroWinkler(a, b string) float64 {
-	ra, rb := []rune(a), []rune(b)
+	return jaroWinklerRunes([]rune(a), []rune(b))
+}
+
+func jaroWinklerRunes(ra, rb []rune) float64 {
 	if len(ra) == 0 && len(rb) == 0 {
 		return 1
 	}
@@ -528,8 +582,18 @@ func jaroWinkler(a, b string) float64 {
 	if window < 0 {
 		window = 0
 	}
-	ma := make([]bool, len(ra))
-	mb := make([]bool, len(rb))
+	var maBuf, mbBuf [64]bool
+	var ma, mb []bool
+	if len(ra) <= len(maBuf) {
+		ma = maBuf[:len(ra)]
+	} else {
+		ma = make([]bool, len(ra))
+	}
+	if len(rb) <= len(mbBuf) {
+		mb = mbBuf[:len(rb)]
+	} else {
+		mb = make([]bool, len(rb))
+	}
 	matches := 0
 	for i := range ra {
 		lo, hi := max(0, i-window), min(len(rb), i+window+1)

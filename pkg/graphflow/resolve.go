@@ -2,6 +2,7 @@ package graphflow
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -150,10 +151,12 @@ type ResolveReport struct {
 }
 
 type entityInfo struct {
-	id       string
-	name     string
-	nodeType string
-	degree   int
+	id         string
+	name       string
+	nodeType   string
+	degree     int
+	canonKey   string
+	canonRunes []rune
 }
 
 // ResolveEntities finds duplicate/alias entities, merges the pairs whose
@@ -205,10 +208,10 @@ func resolveMergeAll(ctx context.Context, db *cortexdb.DB, opts ResolveOptions) 
 		// Node. Spelling decides whether two names are the same name; it cannot
 		// decide whether two things are the same thing, and the type already
 		// does. Untyped nodes share the empty type and still meet each other.
-		k := e.nodeType + "\x00" + canonicalKey(e.name)
-		if canonicalKey(e.name) == "" {
+		if e.canonKey == "" {
 			continue
 		}
+		k := e.nodeType + "\x00" + e.canonKey
 		if _, seen := keyGroups[k]; !seen {
 			keyOrder = append(keyOrder, k)
 		}
@@ -327,18 +330,16 @@ func pickCanonical(group []entityInfo) entityInfo {
 
 // loadEntityInfos returns every entity node with its display name and degree.
 func loadEntityInfos(ctx context.Context, db *cortexdb.DB, nodeTypes []string) []entityInfo {
-	degree := make(map[string]int)
-	if rows, err := db.SQL().QueryContext(ctx, db.Dialect().Rebind(
-		`SELECT from_node_id, to_node_id FROM graph_edges WHERE edge_type IS NULL OR edge_type <> ?`), PossiblySameEdgeType); err == nil {
-		for rows.Next() {
-			var f, t string
-			if err := rows.Scan(&f, &t); err != nil {
-				break
-			}
-			degree[f]++
-			degree[t]++
-		}
-		_ = rows.Close()
+	entities, _, _ := loadEntityInfosWithNeighbours(ctx, db, nodeTypes, false)
+	return entities
+}
+
+// loadEntityInfosWithNeighbours loads entity metadata, degrees, and optionally
+// per-entity neighbour sets in one unified covering-index pass over entity edges.
+func loadEntityInfosWithNeighbours(ctx context.Context, db *cortexdb.DB, nodeTypes []string, needNeighbours bool) ([]entityInfo, map[string]map[string]struct{}, error) {
+	degree, neighbours, err := loadEntityTopology(ctx, db, needNeighbours)
+	if err != nil {
+		return nil, nil, err
 	}
 	query := `SELECT id, COALESCE(content,''), COALESCE(node_type,'') FROM graph_nodes WHERE ` + sqldialect.PrefixRangeClause(db.Dialect(), "id", "entity:")
 	args := make([]any, 0, len(nodeTypes))
@@ -350,24 +351,100 @@ func loadEntityInfos(ctx context.Context, db *cortexdb.DB, nodeTypes []string) [
 	}
 	rows, err := db.SQL().QueryContext(ctx, db.Dialect().Rebind(query), args...)
 	if err != nil {
-		return nil
+		return nil, neighbours, nil
 	}
 	defer func() { _ = rows.Close() }()
 	out := make([]entityInfo, 0)
 	for rows.Next() {
 		var id, content, nodeType string
 		if err := rows.Scan(&id, &content, &nodeType); err != nil {
-			return out
+			return out, neighbours, nil
 		}
 		name := strings.TrimSpace(content)
 		if name == "" {
 			name = trimEntityPrefix(id)
 		}
-		out = append(out, entityInfo{id: id, name: name, nodeType: nodeType, degree: degree[id]})
+		ck := canonicalKey(name)
+		out = append(out, entityInfo{
+			id:         id,
+			name:       name,
+			nodeType:   nodeType,
+			degree:     degree[id],
+			canonKey:   ck,
+			canonRunes: []rune(ck),
+		})
 	}
 	// Stable order for deterministic canonical selection / output.
 	sort.Slice(out, func(i, j int) bool { return out[i].id < out[j].id })
-	return out
+	return out, neighbours, nil
+}
+
+// loadEntityTopology scans only edges touching entity:* nodes via covering
+// indexes idx_edges_walk_from and idx_edges_walk_to, skipping possiblySame
+// edges and visiting each touching edge exactly once.
+func loadEntityTopology(ctx context.Context, db *cortexdb.DB, needNeighbours bool) (map[string]int, map[string]map[string]struct{}, error) {
+	degree := make(map[string]int)
+	var neighbours map[string]map[string]struct{}
+	if needNeighbours {
+		neighbours = make(map[string]map[string]struct{})
+	}
+	link := func(a, b string) {
+		if neighbours[a] == nil {
+			neighbours[a] = make(map[string]struct{})
+		}
+		neighbours[a][b] = struct{}{}
+	}
+
+	scanRange := func(col string, skipFromEntity bool) error {
+		q := `SELECT from_node_id, to_node_id, edge_type FROM graph_edges WHERE ` +
+			sqldialect.PrefixRangeClause(db.Dialect(), col, "entity:")
+		rows, err := db.SQL().QueryContext(ctx, db.Dialect().Rebind(q))
+		if err != nil {
+			return fmt.Errorf("graphflow: resolve: topology: %w", err)
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var (
+				f, t  string
+				etype sql.NullString
+			)
+			if err := rows.Scan(&f, &t, &etype); err != nil {
+				return fmt.Errorf("graphflow: resolve: topology: %w", err)
+			}
+			if etype.Valid && etype.String == PossiblySameEdgeType {
+				continue
+			}
+			fromIsEntity := !skipFromEntity || strings.HasPrefix(f, "entity:")
+			if skipFromEntity && fromIsEntity {
+				// Already processed in the from_node_id range scan.
+				continue
+			}
+			toIsEntity := skipFromEntity || strings.HasPrefix(t, "entity:")
+			if fromIsEntity {
+				degree[f]++
+			}
+			if toIsEntity {
+				degree[t]++
+			}
+			if needNeighbours && f != t {
+				if fromIsEntity {
+					link(f, t)
+				}
+				if toIsEntity {
+					link(t, f)
+				}
+			}
+		}
+		return rows.Err()
+	}
+
+	if err := scanRange("from_node_id", false); err != nil {
+		return nil, nil, err
+	}
+	if err := scanRange("to_node_id", true); err != nil {
+		return nil, nil, err
+	}
+	return degree, neighbours, nil
 }
 
 const resolveSystemPrompt = "You find entities that refer to the SAME real-world thing under different names " +
@@ -506,11 +583,15 @@ func dedupeEntityEdges(ctx context.Context, db *cortexdb.DB) error {
 		lastKey = key
 	}
 	_ = rows.Close()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("graphflow: resolve: dedupe: %w", err)
+	}
+	if len(dupes) == 0 {
+		return nil
+	}
 	dctx := graph.WithInvalidation(ctx, graph.Invalidation{Reason: graph.ReasonMerged, Producer: ProducerResolve})
-	for _, id := range dupes {
-		if err := db.Graph().RetractEdgeAt(dctx, id, db.Graph().Now()); err != nil {
-			return fmt.Errorf("graphflow: resolve: dedupe %s: %w", id, err)
-		}
+	if _, err := db.Graph().DeleteEdgesBatch(dctx, dupes); err != nil {
+		return fmt.Errorf("graphflow: resolve: dedupe: %w", err)
 	}
 	return nil
 }

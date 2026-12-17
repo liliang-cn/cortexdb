@@ -55,12 +55,16 @@ var upsertRoutes = map[string]upsertRoute{
 //
 // It returns false when it has written a response.
 func guardUpsert(w http.ResponseWriter, r *http.Request, db *cortexdb.DB, scope authz.Scope, u upsertRoute) bool {
-	// bodyFieldLookup has read this body a moment ago, within the size limit,
-	// and refused one that is not a JSON object, so this second read of the
-	// buffer it put back cannot fail.
 	body, _ := bufferBody(w, r)
 	fields := map[string]any{}
 	_ = json.Unmarshal(body, &fields)
+	return guardUpsertWithParsed(w, r, db, scope, u, body, fields, nil)
+}
+
+// guardUpsertWithParsed runs guardUpsert using the already-buffered body,
+// parsed top-level JSON fields, and (when available) decoded MemorySaveRequest
+// so the policy middleware does not re-buffer or re-parse the body.
+func guardUpsertWithParsed(w http.ResponseWriter, r *http.Request, db *cortexdb.DB, scope authz.Scope, u upsertRoute, body []byte, fields map[string]any, memReq *cortexdb.MemorySaveRequest) bool {
 	for _, id := range spellings(fields, u.field) {
 		// The facade refuses only an empty id; an id of blanks names a row.
 		if id == "" {
@@ -79,16 +83,27 @@ func guardUpsert(w http.ResponseWriter, r *http.Request, db *cortexdb.DB, scope 
 	if !u.supersedes {
 		return true
 	}
-	// The request the handler decodes, so the new memory and its targets are
-	// the ones SaveMemory will see, whichever spelling the body uses. A body
-	// that does not decode is refused by the handler before anything is
-	// written.
-	var save cortexdb.MemorySaveRequest
-	_ = json.Unmarshal(body, &save)
-	for _, target := range save.Supersedes {
+	var (
+		memoryID   string
+		supersedes []string
+	)
+	if memReq != nil {
+		memoryID = memReq.MemoryID
+		supersedes = memReq.Supersedes
+	} else if hasFoldedKey(fields, "supersedes") {
+		// The request the handler decodes, so the new memory and its targets are
+		// the ones SaveMemory will see, whichever spelling the body uses. A body
+		// that does not decode is refused by the handler before anything is
+		// written.
+		var save cortexdb.MemorySaveRequest
+		_ = json.Unmarshal(body, &save)
+		memoryID = save.MemoryID
+		supersedes = save.Supersedes
+	}
+	for _, target := range supersedes {
 		// The targets SaveMemory skips: blank, or the new memory itself.
 		target = strings.TrimSpace(target)
-		if target == "" || target == save.MemoryID {
+		if target == "" || target == memoryID {
 			continue
 		}
 		found, permitted, err := rowPermitted(r.Context(), db, scope, "memory", target)
@@ -102,6 +117,15 @@ func guardUpsert(w http.ResponseWriter, r *http.Request, db *cortexdb.DB, scope 
 		}
 	}
 	return true
+}
+
+func hasFoldedKey(obj map[string]any, target string) bool {
+	for k := range obj {
+		if strings.EqualFold(k, target) {
+			return true
+		}
+	}
+	return false
 }
 
 // spellings returns the string values the object carries under every

@@ -371,7 +371,8 @@ func (g *GraphStore) projectionNamespaces(ctx context.Context, pattern TriplePat
 		}
 		iri = strings.TrimSpace(strings.Trim(iri, "<>"))
 		if iri != "" && !looksLikeAbsoluteIRI(iri) {
-			return g.ListNamespaces(ctx)
+			ns, _, err := g.cachedNamespaces(ctx)
+			return ns, err
 		}
 	}
 	return nil, nil

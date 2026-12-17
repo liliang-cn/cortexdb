@@ -72,46 +72,66 @@ func BuildCommunitySummaries(ctx context.Context, db *cortexdb.DB, opts Communit
 	names := loadEntityDisplayNames(ctx, db)
 	relations := loadEntityRelations(ctx, db, names)
 
-	report := &CommunityReport{}
-	count := 0
+	// Pre-extract eligible communities and bucket intra-community relations in
+	// O(E) via a nodeNameLower -> community index map instead of O(C * E) scans.
+	type commCandidate struct {
+		id      int
+		members []string
+	}
+	candidates := make([]commCandidate, 0, len(communities))
+	nameToComms := make(map[string][]int, len(names))
 	for _, c := range communities {
 		members := make([]string, 0, len(c.Nodes))
-		memberSet := make(map[string]struct{}, len(c.Nodes))
+		seenLower := make(map[string]struct{}, len(c.Nodes))
 		for _, nid := range c.Nodes {
 			if name, ok := names[nid]; ok { // entity nodes only
 				members = append(members, name)
-				memberSet[strings.ToLower(name)] = struct{}{}
+				lower := strings.ToLower(name)
+				if _, dup := seenLower[lower]; !dup {
+					seenLower[lower] = struct{}{}
+				}
 			}
 		}
 		if len(members) < minSize {
 			continue
 		}
+		idx := len(candidates)
+		candidates = append(candidates, commCandidate{id: c.ID, members: members})
+		for lower := range seenLower {
+			nameToComms[lower] = append(nameToComms[lower], idx)
+		}
+	}
+	relsByComm := bucketCommunityRelations(relations, nameToComms, len(candidates))
+
+	report := &CommunityReport{}
+	count := 0
+	for i, c := range candidates {
 		if opts.Max > 0 && count >= opts.Max {
 			break
 		}
-		sort.Strings(members)
-		promptMembers := members
+		sort.Strings(c.members)
+		promptMembers := c.members
 		if len(promptMembers) > defaultMaxEntitiesInPrompt {
 			promptMembers = promptMembers[:defaultMaxEntitiesInPrompt]
 		}
-		rels := relationsWithin(relations, memberSet)
+		rels := relsByComm[i]
 
 		summary, err := summarizeCommunityFromText(ctx, opts.LLM, promptMembers, rels, communityPassages(ctx, db, promptMembers))
 		if err != nil {
 			continue
 		}
-		summary.ID = c.ID
-		summary.Size = len(members)
+		summary.ID = c.id
+		summary.Size = len(c.members)
 		summary.Entities = promptMembers
 		report.Communities = append(report.Communities, *summary)
 
 		// Persist as a knowledge document so it is retrievable and reusable.
 		if _, err := db.SaveKnowledge(ctx, cortexdb.KnowledgeSaveRequest{
-			KnowledgeID: fmt.Sprintf("community:%d", c.ID),
+			KnowledgeID: fmt.Sprintf("community:%d", c.id),
 			Title:       summary.Title,
 			Content:     communityDocContent(summary),
 			Collection:  communityCollection,
-			Metadata:    map[string]string{"kind": "community", "size": fmt.Sprintf("%d", len(members))},
+			Metadata:    map[string]string{"kind": "community", "size": fmt.Sprintf("%d", len(c.members))},
 		}); err != nil {
 			// Persistence failure is non-fatal; the report is still returned.
 			continue
@@ -119,6 +139,53 @@ func BuildCommunitySummaries(ctx context.Context, db *cortexdb.DB, opts Communit
 		count++
 	}
 	return report, nil
+}
+
+// bucketCommunityRelations assigns each relation whose endpoints share a
+// community into that community's slice in O(E).
+func bucketCommunityRelations(relations []relEdge, nameToComms map[string][]int, numComms int) [][]string {
+	buckets := make([][]string, numComms)
+	if numComms == 0 || len(relations) == 0 {
+		return buckets
+	}
+	for _, e := range relations {
+		cf := nameToComms[strings.ToLower(e.from)]
+		if len(cf) == 0 {
+			continue
+		}
+		ct := nameToComms[strings.ToLower(e.to)]
+		if len(ct) == 0 {
+			continue
+		}
+		if len(cf) == 1 && len(ct) == 1 {
+			if cf[0] == ct[0] {
+				buckets[cf[0]] = append(buckets[cf[0]], formatRelEdge(e))
+			}
+			continue
+		}
+		// Rare case: the same lowercased display name appears in multiple communities.
+		var formatted string
+		for _, ci := range cf {
+			for _, cj := range ct {
+				if ci == cj {
+					if formatted == "" {
+						formatted = formatRelEdge(e)
+					}
+					buckets[ci] = append(buckets[ci], formatted)
+					break
+				}
+			}
+		}
+	}
+	return buckets
+}
+
+func formatRelEdge(e relEdge) string {
+	etype := e.etype
+	if etype == "" {
+		etype = "related_to"
+	}
+	return fmt.Sprintf("%s -%s-> %s", e.from, etype, e.to)
 }
 
 // ErrNoCommunityReports is returned by GlobalSearch when no reports of the

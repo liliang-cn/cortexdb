@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"google.golang.org/protobuf/proto"
 	"strings"
+	"sync"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -18,26 +19,37 @@ type toolsService struct {
 	db *cortexdb.DB
 	// extras are the tools served beside the toolbox (Options.ExtraTools).
 	extras *extraTools
+
+	listOnce  sync.Once
+	listTools []*rpcv1.ToolDefinition
+	listErr   error
 }
 
 func (s *toolsService) ListTools(context.Context, *rpcv1.ListToolsRequest) (*rpcv1.ListToolsResponse, error) {
-	defs := append(s.db.GraphRAGTools().Definitions(), s.extras.definitions()...)
-	tools := make([]*rpcv1.ToolDefinition, 0, len(defs))
-	for _, d := range defs {
-		schema, err := json.Marshal(d.InputSchema)
-		if err != nil {
-			return nil, status.Errorf(codes.Internal, "marshal schema for %s: %v", d.Name, err)
+	s.listOnce.Do(func() {
+		defs := append(s.db.GraphRAGTools().Definitions(), s.extras.definitions()...)
+		tools := make([]*rpcv1.ToolDefinition, 0, len(defs))
+		for _, d := range defs {
+			schema, err := json.Marshal(d.InputSchema)
+			if err != nil {
+				s.listErr = status.Errorf(codes.Internal, "marshal schema for %s: %v", d.Name, err)
+				return
+			}
+			tools = append(tools, &rpcv1.ToolDefinition{
+				Name:            d.Name,
+				Description:     d.Description,
+				InputSchemaJson: string(schema),
+				Mutates:         proto.Bool(d.Mutates),
+				Idempotent:      d.Idempotent,
+				Destructive:     d.Destructive,
+			})
 		}
-		tools = append(tools, &rpcv1.ToolDefinition{
-			Name:            d.Name,
-			Description:     d.Description,
-			InputSchemaJson: string(schema),
-			Mutates:         proto.Bool(d.Mutates),
-			Idempotent:      d.Idempotent,
-			Destructive:     d.Destructive,
-		})
+		s.listTools = tools
+	})
+	if s.listErr != nil {
+		return nil, s.listErr
 	}
-	return &rpcv1.ListToolsResponse{Tools: tools}, nil
+	return &rpcv1.ListToolsResponse{Tools: append([]*rpcv1.ToolDefinition(nil), s.listTools...)}, nil
 }
 
 func (s *toolsService) CallTool(ctx context.Context, req *rpcv1.CallToolRequest) (*rpcv1.CallToolResponse, error) {

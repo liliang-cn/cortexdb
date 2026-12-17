@@ -2,9 +2,12 @@ package graph
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/liliang-cn/cortexdb/v2/pkg/sqldialect"
 )
 
 // Hierarchical community detection: Louvain run to completion, keeping every
@@ -118,16 +121,38 @@ type WeightedEdge struct {
 	Weight   float64
 }
 
+// canUsePrefixRange reports whether prefix is safe for sqldialect.PrefixRangeClause
+// (non-empty printable ASCII without single quotes whose final byte can be
+// incremented to another printable ASCII byte without producing a single quote).
+func canUsePrefixRange(prefix string) bool {
+	if len(prefix) == 0 {
+		return false
+	}
+	for i := 0; i < len(prefix); i++ {
+		b := prefix[i]
+		if b < 0x20 || b >= 0x7f || b == '\'' {
+			return false
+		}
+	}
+	last := prefix[len(prefix)-1]
+	return last != '&' && last < 0x7e
+}
+
 // HierarchicalCommunities loads the (filtered) graph topology and runs
 // hierarchical community detection over it — Leiden unless opts.Algorithm
 // asks for Louvain. Edges are treated as undirected; parallel
 // edges add their weights. An empty graph is an empty hierarchy, not an error.
 func (g *GraphStore) HierarchicalCommunities(ctx context.Context, opts HierarchyOptions) (*CommunityHierarchy, error) {
+	usePrefixRange := canUsePrefixRange(opts.NodeIDPrefix)
 	nodeQuery := "SELECT id FROM graph_nodes"
 	var nodeArgs []any
 	if opts.NodeIDPrefix != "" {
-		nodeQuery += " WHERE id LIKE ?"
-		nodeArgs = append(nodeArgs, opts.NodeIDPrefix+"%")
+		if usePrefixRange {
+			nodeQuery += " WHERE " + sqldialect.PrefixRangeClause(g.dialect, "id", opts.NodeIDPrefix)
+		} else {
+			nodeQuery += " WHERE id LIKE ?"
+			nodeArgs = append(nodeArgs, opts.NodeIDPrefix+"%")
+		}
 	}
 	nodeQuery += " ORDER BY id"
 	rows, err := g.query(ctx, nodeQuery, nodeArgs...)
@@ -160,19 +185,30 @@ func (g *GraphStore) HierarchicalCommunities(ctx context.Context, opts Hierarchy
 	for _, t := range opts.ExcludeEdgeTypes {
 		excluded[t] = struct{}{}
 	}
-	edgeRows, err := g.query(ctx, "SELECT from_node_id, to_node_id, COALESCE(edge_type,''), COALESCE(weight, 1.0) FROM graph_edges ORDER BY id")
+	// Select only the columns in idx_edges_walk_from(from_node_id, to_node_id,
+	// edge_type, weight, id) without ORDER BY id so SQLite serves the scan
+	// purely from the covering index without table lookups or a temp B-tree.
+	edgeQuery := "SELECT from_node_id, to_node_id, edge_type, weight FROM graph_edges"
+	if usePrefixRange {
+		edgeQuery += " WHERE " + sqldialect.PrefixRangeClause(g.dialect, "from_node_id", opts.NodeIDPrefix)
+	}
+	edgeRows, err := g.query(ctx, edgeQuery)
 	if err != nil {
 		return nil, fmt.Errorf("query edges: %w", err)
 	}
 	var edges []WeightedEdge
+	sorted := true
 	for edgeRows.Next() {
-		var from, to, etype string
-		var weight float64
+		var (
+			from, to string
+			etype    sql.NullString
+			weight   sql.NullFloat64
+		)
 		if err := edgeRows.Scan(&from, &to, &etype, &weight); err != nil {
 			_ = edgeRows.Close()
 			return nil, err
 		}
-		if _, skip := excluded[etype]; skip {
+		if _, skip := excluded[etype.String]; skip {
 			continue
 		}
 		u, ok1 := index[from]
@@ -180,14 +216,33 @@ func (g *GraphStore) HierarchicalCommunities(ctx context.Context, opts Hierarchy
 		if !ok1 || !ok2 {
 			continue
 		}
-		if weight <= 0 {
-			weight = 1
+		w := 1.0
+		if weight.Valid && weight.Float64 > 0 {
+			w = weight.Float64
 		}
-		edges = append(edges, WeightedEdge{From: u, To: v, Weight: weight})
+		e := WeightedEdge{From: u, To: v, Weight: w}
+		if sorted && len(edges) > 0 {
+			prev := edges[len(edges)-1]
+			if prev.From > e.From || (prev.From == e.From && (prev.To > e.To || (prev.To == e.To && prev.Weight > e.Weight))) {
+				sorted = false
+			}
+		}
+		edges = append(edges, e)
 	}
 	_ = edgeRows.Close()
 	if err := edgeRows.Err(); err != nil {
 		return nil, err
+	}
+	if !sorted {
+		sort.Slice(edges, func(i, j int) bool {
+			if edges[i].From != edges[j].From {
+				return edges[i].From < edges[j].From
+			}
+			if edges[i].To != edges[j].To {
+				return edges[i].To < edges[j].To
+			}
+			return edges[i].Weight < edges[j].Weight
+		})
 	}
 
 	return CommunityHierarchyOf(nodes, edges, opts), nil

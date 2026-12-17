@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"sort"
+
 	"github.com/liliang-cn/cortexdb/v2/internal/encoding"
 )
 
@@ -73,6 +75,9 @@ func (g *GraphStore) Neighbors(ctx context.Context, nodeID string, opts Traversa
 			ids = append(ids, n.NodeID)
 		}
 		return g.loadNeighborNodes(ctx, ids, nil)
+	}
+	if opts.Admit == nil && !ReadOptionsFrom(ctx).IsAsOf() {
+		return g.neighborsFast(ctx, nodeID, opts)
 	}
 
 	visited := make(map[string]bool)
@@ -224,90 +229,86 @@ func (g *GraphStore) ShortestPathAdmittingWithMaxDepth(ctx context.Context, from
 		}, nil
 	}
 
-	type queueItem struct {
-		nodeID   string
-		path     []string
-		edges    []string
+	if admit == nil && !ReadOptionsFrom(ctx).IsAsOf() {
+		return g.shortestPathFast(ctx, fromID, toID, maxDepth)
+	}
+
+	type parentEntry struct {
+		prevNode string
+		edge     *GraphEdge
 		distance int
 		weight   float64
 	}
 
-	seen := map[string]bool{fromID: true}
-	queue := []queueItem{{
-		nodeID:   fromID,
-		path:     []string{fromID},
-		edges:    []string{},
-		distance: 0,
-		weight:   0,
-	}}
+	parents := map[string]parentEntry{
+		fromID: {distance: 0, weight: 0},
+	}
+	queue := []string{fromID}
 
 	for len(queue) > 0 {
-		current := queue[0]
+		currentID := queue[0]
 		queue = queue[1:]
-
-		if current.nodeID == toID {
-			// Found the target, reconstruct the path
-			result := &PathResult{
-				Nodes:    make([]*GraphNode, 0, len(current.path)),
-				Edges:    make([]*GraphEdge, 0, len(current.edges)),
-				Distance: current.distance,
-				Weight:   current.weight,
-			}
-
-			// Get all nodes in the path
-			nodesByID, err := g.getNodesByIDs(ctx, current.path)
-			if err != nil {
-				return nil, err
-			}
-			for _, nodeID := range current.path {
-				node, ok := nodesByID[nodeID]
-				if !ok {
-					return nil, fmt.Errorf("node not found: %s", nodeID)
-				}
-				result.Nodes = append(result.Nodes, node)
-			}
-
-			// Get all edges in the path
-			for _, edgeID := range current.edges {
-				edge, err := g.getEdgeByID(ctx, edgeID)
-				if err != nil {
-					return nil, err
-				}
-				result.Edges = append(result.Edges, edge)
-			}
-
-			return result, nil
-		}
+		current := parents[currentID]
 
 		if current.distance >= maxDepth {
 			continue
 		}
 
 		// Get edges from current node
-		edges, err := g.GetEdges(ctx, current.nodeID, "out")
+		edges, err := g.GetEdges(ctx, currentID, "out")
 		if err != nil {
 			return nil, err
 		}
-		if edges, err = admit.admit(ctx, current.nodeID, edges); err != nil {
+		if edges, err = admit.admit(ctx, currentID, edges); err != nil {
 			return nil, err
 		}
 
 		for _, edge := range edges {
-			if !seen[edge.ToNodeID] {
-				seen[edge.ToNodeID] = true
-				newPath := append([]string{}, current.path...)
-				newPath = append(newPath, edge.ToNodeID)
+			if _, ok := parents[edge.ToNodeID]; ok {
+				continue
+			}
+			next := parentEntry{
+				prevNode: currentID,
+				edge:     edge,
+				distance: current.distance + 1,
+				weight:   current.weight + edge.Weight,
+			}
+			parents[edge.ToNodeID] = next
 
-				newEdges := append([]string{}, current.edges...)
-				newEdges = append(newEdges, edge.ID)
+			if edge.ToNodeID == toID {
+				nodeIDs := make([]string, next.distance+1)
+				pathEdges := make([]*GraphEdge, next.distance)
+				cur := toID
+				for i := next.distance; i > 0; i-- {
+					p := parents[cur]
+					nodeIDs[i] = cur
+					pathEdges[i-1] = p.edge
+					cur = p.prevNode
+				}
+				nodeIDs[0] = fromID
 
-				queue = append(queue, queueItem{
-					nodeID:   edge.ToNodeID,
-					path:     newPath,
-					edges:    newEdges,
-					distance: current.distance + 1,
-					weight:   current.weight + edge.Weight,
-				})
+				nodesByID, err := g.getNodesByIDs(ctx, nodeIDs)
+				if err != nil {
+					return nil, err
+				}
+				result := &PathResult{
+					Nodes:    make([]*GraphNode, 0, len(nodeIDs)),
+					Edges:    pathEdges,
+					Distance: next.distance,
+					Weight:   next.weight,
+				}
+				for _, nid := range nodeIDs {
+					node, ok := nodesByID[nid]
+					if !ok {
+						return nil, fmt.Errorf("node not found: %s", nid)
+					}
+					result.Nodes = append(result.Nodes, node)
+				}
+				return result, nil
+			}
+
+			if next.distance < maxDepth {
+				queue = append(queue, edge.ToNodeID)
 			}
 		}
 	}
@@ -332,42 +333,93 @@ func edgesOfTypes(edges []*GraphEdge, types []string) []*GraphEdge {
 
 // Subgraph extracts a subgraph containing specified nodes and their connections
 func (g *GraphStore) Subgraph(ctx context.Context, nodeIDs []string) (*GraphResult, error) {
-	nodeSet := make(map[string]bool)
-	for _, id := range nodeIDs {
-		nodeSet[id] = true
+	if len(nodeIDs) == 0 {
+		return &GraphResult{
+			Nodes: []*GraphNode{},
+			Edges: []*GraphEdge{},
+		}, nil
 	}
 
-	nodes := make([]*GraphNode, 0, len(nodeIDs))
-	edges := make([]*GraphEdge, 0)
-
-	// Get all nodes
+	nodesByID, err := g.getNodesByIDs(ctx, nodeIDs)
+	if err != nil {
+		return nil, err
+	}
+	nodes := make([]*GraphNode, 0, len(nodesByID))
 	for _, nodeID := range nodeIDs {
-		node, err := g.GetNode(ctx, nodeID)
-		if err != nil {
-			continue // Skip if node not found
+		if node, ok := nodesByID[nodeID]; ok {
+			nodes = append(nodes, node)
 		}
-		nodes = append(nodes, node)
 	}
 
-	// Get edges between nodes in the subgraph
-	for _, nodeID := range nodeIDs {
-		nodeEdges, err := g.GetEdges(ctx, nodeID, "out")
-		if err != nil {
-			continue
-		}
-
-		for _, edge := range nodeEdges {
-			// Only include edges where both nodes are in the subgraph
-			if nodeSet[edge.ToNodeID] {
-				edges = append(edges, edge)
-			}
-		}
+	edges, err := g.SubgraphEdges(ctx, nodeIDs)
+	if err != nil {
+		return nil, err
 	}
 
 	return &GraphResult{
 		Nodes: nodes,
 		Edges: edges,
 	}, nil
+}
+
+// SubgraphEdges retrieves all full edges whose endpoints are both in nodeIDs
+// using batched covering-index lookups instead of per-node GetEdges queries.
+func (g *GraphStore) SubgraphEdges(ctx context.Context, nodeIDs []string) ([]*GraphEdge, error) {
+	if len(nodeIDs) == 0 {
+		return []*GraphEdge{}, nil
+	}
+	nodeSet := make(map[string]bool, len(nodeIDs))
+	unique := make([]string, 0, len(nodeIDs))
+	for _, id := range nodeIDs {
+		if !nodeSet[id] {
+			nodeSet[id] = true
+			unique = append(unique, id)
+		}
+	}
+
+	if !ReadOptionsFrom(ctx).IsAsOf() {
+		var edgeIDs []string
+		for _, chunk := range idChunks(unique) {
+			holes, args := placeholderList(chunk)
+			rows, err := g.query(ctx, `SELECT id, to_node_id FROM graph_edges WHERE from_node_id IN (`+holes+`)`, args...)
+			if err != nil {
+				return nil, err
+			}
+			for rows.Next() {
+				var id, toID string
+				if err := rows.Scan(&id, &toID); err != nil {
+					_ = rows.Close()
+					return nil, err
+				}
+				if nodeSet[toID] {
+					edgeIDs = append(edgeIDs, id)
+				}
+			}
+			if err := rows.Err(); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			_ = rows.Close()
+		}
+		if len(edgeIDs) == 0 {
+			return []*GraphEdge{}, nil
+		}
+		return g.GetEdgesBatch(ctx, edgeIDs)
+	}
+
+	edges := make([]*GraphEdge, 0)
+	for _, nodeID := range unique {
+		nodeEdges, err := g.GetEdges(ctx, nodeID, "out")
+		if err != nil {
+			return nil, err
+		}
+		for _, edge := range nodeEdges {
+			if nodeSet[edge.ToNodeID] {
+				edges = append(edges, edge)
+			}
+		}
+	}
+	return edges, nil
 }
 
 // GraphResult represents a subgraph or query result
@@ -386,7 +438,11 @@ func (g *GraphStore) Connected(ctx context.Context, nodeID1, nodeID2 string, max
 		maxDepth = 6 // Default to 6 degrees of separation
 	}
 
-	visited := make(map[string]bool)
+	if !ReadOptionsFrom(ctx).IsAsOf() {
+		return g.connectedFast(ctx, nodeID1, nodeID2, maxDepth)
+	}
+
+	visited := map[string]bool{nodeID1: true}
 	queue := []struct {
 		nodeID string
 		depth  int
@@ -396,18 +452,9 @@ func (g *GraphStore) Connected(ctx context.Context, nodeID1, nodeID2 string, max
 		current := queue[0]
 		queue = queue[1:]
 
-		if current.nodeID == nodeID2 {
-			return true, nil
-		}
-
 		if current.depth >= maxDepth {
 			continue
 		}
-
-		if visited[current.nodeID] {
-			continue
-		}
-		visited[current.nodeID] = true
 
 		edges, err := g.GetEdges(ctx, current.nodeID, "both")
 		if err != nil {
@@ -422,11 +469,17 @@ func (g *GraphStore) Connected(ctx context.Context, nodeID1, nodeID2 string, max
 				nextNodeID = edge.FromNodeID
 			}
 
+			if nextNodeID == nodeID2 {
+				return true, nil
+			}
 			if !visited[nextNodeID] {
-				queue = append(queue, struct {
-					nodeID string
-					depth  int
-				}{nextNodeID, current.depth + 1})
+				visited[nextNodeID] = true
+				if current.depth+1 < maxDepth {
+					queue = append(queue, struct {
+						nodeID string
+						depth  int
+					}{nextNodeID, current.depth + 1})
+				}
 			}
 		}
 	}
@@ -516,4 +569,258 @@ func (g *GraphStore) loadNeighborNodes(ctx context.Context, nodeIDs []string, no
 	}
 
 	return neighbors, nil
+}
+
+// walkEdge holds the five topology columns covered by idx_edges_walk_from and
+// idx_edges_walk_to so live traversals never touch full edge rows.
+type walkEdge struct {
+	id         string
+	fromNodeID string
+	toNodeID   string
+	edgeType   string
+	weight     float64
+}
+
+func sortEdgesByID(edges []*GraphEdge) {
+	sort.Slice(edges, func(i, j int) bool { return edges[i].ID < edges[j].ID })
+}
+
+// fetchWalkEdgesByNode loads incident topology edges for a frontier in bounded
+// IN(...) batches against idx_edges_walk_from and idx_edges_walk_to, ordered
+// by edge ID per node to match GetEdges.
+func (g *GraphStore) fetchWalkEdgesByNode(ctx context.Context, nodeIDs []string, direction string) (map[string][]walkEdge, error) {
+	switch direction {
+	case "out", "in", "both", "":
+	default:
+		return nil, fmt.Errorf("invalid direction: %s (use 'in', 'out', or 'both')", direction)
+	}
+	byNode := make(map[string][]walkEdge, len(nodeIDs))
+	if len(nodeIDs) == 0 {
+		return byNode, nil
+	}
+
+	wantOut := direction == "out" || direction == "both" || direction == ""
+	wantIn := direction == "in" || direction == "both" || direction == ""
+	wantBoth := wantOut && wantIn
+
+	scan := func(q string, args []any, keyFrom bool) error {
+		rows, err := g.query(ctx, q, args...)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var (
+				id, from, to string
+				edgeType     sql.NullString
+				weight       sql.NullFloat64
+			)
+			if err := rows.Scan(&id, &from, &to, &edgeType, &weight); err != nil {
+				return err
+			}
+			if !keyFrom && wantBoth && from == to {
+				// Self-loop already recorded on the outgoing scan.
+				continue
+			}
+			w := 1.0
+			if weight.Valid {
+				w = weight.Float64
+			}
+			we := walkEdge{
+				id:         id,
+				fromNodeID: from,
+				toNodeID:   to,
+				edgeType:   edgeType.String,
+				weight:     w,
+			}
+			if keyFrom {
+				byNode[from] = append(byNode[from], we)
+			} else {
+				byNode[to] = append(byNode[to], we)
+			}
+		}
+		return rows.Err()
+	}
+
+	for _, chunk := range idChunks(nodeIDs) {
+		holes, args := placeholderList(chunk)
+		if wantOut {
+			if err := scan(`SELECT id, from_node_id, to_node_id, edge_type, weight FROM graph_edges WHERE from_node_id IN (`+holes+`)`, args, true); err != nil {
+				return nil, err
+			}
+		}
+		if wantIn {
+			if err := scan(`SELECT id, from_node_id, to_node_id, edge_type, weight FROM graph_edges WHERE to_node_id IN (`+holes+`)`, args, false); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	for id, es := range byNode {
+		if len(es) > 1 {
+			sort.Slice(es, func(i, j int) bool { return es[i].id < es[j].id })
+			byNode[id] = es
+		}
+	}
+	return byNode, nil
+}
+
+func (g *GraphStore) neighborsFast(ctx context.Context, nodeID string, opts TraversalOptions) ([]*GraphNode, error) {
+	visited := map[string]bool{nodeID: true}
+	frontier := []string{nodeID}
+	var neighborIDs []string
+
+	for depth := 0; depth < opts.MaxDepth && len(frontier) > 0; depth++ {
+		byNode, err := g.fetchWalkEdgesByNode(ctx, frontier, opts.Direction)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get edges: %w", err)
+		}
+		var nextFrontier []string
+		for _, u := range frontier {
+			for _, edge := range byNode[u] {
+				if len(opts.EdgeTypes) > 0 && !contains(opts.EdgeTypes, edge.edgeType) {
+					continue
+				}
+				neighborID := edge.toNodeID
+				if neighborID == u {
+					neighborID = edge.fromNodeID
+				}
+				if visited[neighborID] {
+					continue
+				}
+				visited[neighborID] = true
+				neighborIDs = append(neighborIDs, neighborID)
+				if depth+1 < opts.MaxDepth {
+					nextFrontier = append(nextFrontier, neighborID)
+				}
+				if opts.Limit > 0 && len(neighborIDs) >= opts.Limit {
+					return g.loadNeighborNodes(ctx, neighborIDs, opts.NodeTypes)
+				}
+			}
+		}
+		frontier = nextFrontier
+	}
+	return g.loadNeighborNodes(ctx, neighborIDs, opts.NodeTypes)
+}
+
+func (g *GraphStore) shortestPathFast(ctx context.Context, fromID, toID string, maxDepth int) (*PathResult, error) {
+	type parentLink struct {
+		prevNode string
+		edgeID   string
+		distance int
+		weight   float64
+	}
+	parents := map[string]parentLink{
+		fromID: {distance: 0, weight: 0},
+	}
+	frontier := []string{fromID}
+
+	for depth := 0; depth < maxDepth && len(frontier) > 0; depth++ {
+		byNode, err := g.fetchWalkEdgesByNode(ctx, frontier, "out")
+		if err != nil {
+			return nil, err
+		}
+		var nextFrontier []string
+		for _, u := range frontier {
+			uLink := parents[u]
+			for _, edge := range byNode[u] {
+				if _, seen := parents[edge.toNodeID]; seen {
+					continue
+				}
+				next := parentLink{
+					prevNode: u,
+					edgeID:   edge.id,
+					distance: uLink.distance + 1,
+					weight:   uLink.weight + edge.weight,
+				}
+				parents[edge.toNodeID] = next
+
+				if edge.toNodeID == toID {
+					nodeIDs := make([]string, next.distance+1)
+					edgeIDs := make([]string, next.distance)
+					cur := toID
+					for i := next.distance; i > 0; i-- {
+						p := parents[cur]
+						nodeIDs[i] = cur
+						edgeIDs[i-1] = p.edgeID
+						cur = p.prevNode
+					}
+					nodeIDs[0] = fromID
+
+					nodesByID, err := g.getNodesByIDs(ctx, nodeIDs)
+					if err != nil {
+						return nil, err
+					}
+					edgesBatch, err := g.GetEdgesBatch(ctx, edgeIDs)
+					if err != nil {
+						return nil, err
+					}
+					edgesByID := make(map[string]*GraphEdge, len(edgesBatch))
+					for _, e := range edgesBatch {
+						edgesByID[e.ID] = e
+					}
+
+					result := &PathResult{
+						Nodes:    make([]*GraphNode, 0, len(nodeIDs)),
+						Edges:    make([]*GraphEdge, 0, len(edgeIDs)),
+						Distance: next.distance,
+						Weight:   next.weight,
+					}
+					for _, nid := range nodeIDs {
+						node, ok := nodesByID[nid]
+						if !ok {
+							return nil, fmt.Errorf("node not found: %s", nid)
+						}
+						result.Nodes = append(result.Nodes, node)
+					}
+					for _, eid := range edgeIDs {
+						e, ok := edgesByID[eid]
+						if !ok {
+							return nil, fmt.Errorf("edge not found: %s", eid)
+						}
+						result.Edges = append(result.Edges, e)
+					}
+					return result, nil
+				}
+
+				if depth+1 < maxDepth {
+					nextFrontier = append(nextFrontier, edge.toNodeID)
+				}
+			}
+		}
+		frontier = nextFrontier
+	}
+	return nil, fmt.Errorf("no path found from %s to %s", fromID, toID)
+}
+
+func (g *GraphStore) connectedFast(ctx context.Context, nodeID1, nodeID2 string, maxDepth int) (bool, error) {
+	visited := map[string]bool{nodeID1: true}
+	frontier := []string{nodeID1}
+
+	for depth := 0; depth < maxDepth && len(frontier) > 0; depth++ {
+		byNode, err := g.fetchWalkEdgesByNode(ctx, frontier, "both")
+		if err != nil {
+			return false, err
+		}
+		var nextFrontier []string
+		for _, u := range frontier {
+			for _, edge := range byNode[u] {
+				next := edge.toNodeID
+				if next == u {
+					next = edge.fromNodeID
+				}
+				if next == nodeID2 {
+					return true, nil
+				}
+				if !visited[next] {
+					visited[next] = true
+					if depth+1 < maxDepth {
+						nextFrontier = append(nextFrontier, next)
+					}
+				}
+			}
+		}
+		frontier = nextFrontier
+	}
+	return false, nil
 }
