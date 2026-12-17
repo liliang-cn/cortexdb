@@ -26,7 +26,8 @@ type GraphBoundary struct {
 	// PropertyEquals constrains candidate node properties (e.g. {"env":"prod"}).
 	// Any candidate node carrying a listed key must match its value. When
 	// RequireProperties is true, candidate nodes missing a listed key are also
-	// excluded.
+	// excluded. Under a caller scope the nodes are judged as they are served
+	// (scopedNode), as are the node types above.
 	PropertyEquals    map[string]string `json:"property_equals,omitempty"`
 	RequireProperties bool              `json:"require_properties,omitempty"`
 	// Since and Until bound edges (by property "since", "timestamp",
@@ -58,6 +59,11 @@ type compiledGraphBoundary struct {
 	requireProperties bool
 	since             *time.Time
 	until             *time.Time
+	// serve is the node as the caller is served it (scopedNode), which the
+	// node types and properties are matched against; nil, the stored node.
+	// Under a knowledge rule the stored type and properties are the last
+	// writer's, whichever collection that was.
+	serve func(*graph.GraphNode) *graph.GraphNode
 }
 
 func compileGraphBoundary(ctx context.Context, db *DB, b *GraphBoundary, seeds []string) (*compiledGraphBoundary, error) {
@@ -100,6 +106,7 @@ func compileGraphBoundary(ctx context.Context, db *DB, b *GraphBoundary, seeds [
 		requireProperties: b.RequireProperties,
 		since:             sincePtr,
 		until:             untilPtr,
+		serve:             db.servedNodeOf(ctx),
 	}
 	for _, s := range seeds {
 		if s != "" {
@@ -189,7 +196,7 @@ func (c *compiledGraphBoundary) wrap(db *DB, base graph.StepFilter) graph.StepFi
 				if err := loadNodes(ctx, []string{from}); err != nil {
 					return nil, err
 				}
-				if curr := nodesByID[from]; curr != nil {
+				if curr := c.served(nodesByID[from]); curr != nil {
 					if _, stopped := c.stopNodeTypes[strings.ToLower(strings.TrimSpace(curr.NodeType))]; stopped {
 						return nil, nil
 					}
@@ -221,7 +228,7 @@ func (c *compiledGraphBoundary) wrap(db *DB, base graph.StepFilter) graph.StepFi
 		}
 		kept := make([]*graph.GraphEdge, 0, len(edgeFiltered))
 		for _, edge := range edgeFiltered {
-			target := nodesByID[farEnd(edge, from)]
+			target := c.served(nodesByID[farEnd(edge, from)])
 			if target == nil {
 				continue
 			}
@@ -232,6 +239,15 @@ func (c *compiledGraphBoundary) wrap(db *DB, base graph.StepFilter) graph.StepFi
 		}
 		return kept, nil
 	}
+}
+
+// served is node as the boundary judges it: as the caller is served it,
+// nil when it is not served or not stored.
+func (c *compiledGraphBoundary) served(node *graph.GraphNode) *graph.GraphNode {
+	if node == nil || c.serve == nil {
+		return node
+	}
+	return c.serve(node)
 }
 
 func (c *compiledGraphBoundary) allowsEdge(edge *graph.GraphEdge) bool {
@@ -322,7 +338,7 @@ func toolGraphBoundarySchema() map[string]any {
 			"exclude_edge_types": toolStringArraySchema("Edge types forbidden from traversing or returning (e.g. co_occurs)."),
 			"property_equals": map[string]any{
 				"type":                 "object",
-				"description":          "Required property key-value matches for traversed nodes (e.g. {\"env\":\"prod\"}). Nodes carrying a listed key must match its value.",
+				"description":          "Required property key-value matches for traversed nodes (e.g. {\"env\":\"prod\"}). Nodes carrying a listed key must match its value. Under a caller scope a node is matched as it is served: an entity the scope reduces carries its name alone.",
 				"additionalProperties": map[string]any{"type": "string"},
 			},
 			"require_properties": toolBooleanSchema("When true, traversed nodes missing a key in property_equals are also excluded."),

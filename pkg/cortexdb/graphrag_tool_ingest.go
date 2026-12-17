@@ -600,8 +600,9 @@ func (t *GraphRAGToolbox) UpsertEntities(ctx context.Context, req ToolUpsertEnti
 	if err != nil {
 		return nil, err
 	}
-	mergeMentionCollections(nodes, prior, edges, chunkCollections)
-	if err := t.db.preserveDeclaredEntityTypes(ctx, nodes); err != nil {
+	mergeMentionCollections(nodes, prior, edges, chunkCollections, aliased)
+	// The record took the written types above (mergeMentionCollections).
+	if _, err := t.db.preserveDeclaredEntityTypes(ctx, nodes); err != nil {
 		return nil, err
 	}
 	stubs, err := t.missingChunkStubs(ctx, edges, req.DocumentID, vectorDim)
@@ -1117,7 +1118,12 @@ const genericEntityNodeType = "entity"
 // type, and the next link referencing it failed ontology validation — "connects
 // Airport and Flight, not Airport and entity". Widening the pattern to see
 // acronyms at all is what made this reachable.
-func (db *DB) preserveDeclaredEntityTypes(ctx context.Context, nodes []*graph.GraphNode) error {
+//
+// It returns the nodes it retyped, with the generic type the write gave
+// them: the type a collection's record takes is the write's own, not the
+// stored one, which another collection may have declared
+// (recordCollectionTypes).
+func (db *DB) preserveDeclaredEntityTypes(ctx context.Context, nodes []*graph.GraphNode) (writtenTypes, error) {
 	ids := make([]string, 0, len(nodes))
 	for _, node := range nodes {
 		if node != nil && node.NodeType == genericEntityNodeType {
@@ -1125,11 +1131,11 @@ func (db *DB) preserveDeclaredEntityTypes(ctx context.Context, nodes []*graph.Gr
 		}
 	}
 	if len(ids) == 0 {
-		return nil
+		return nil, nil
 	}
 	existing, err := db.graph.GetNodesBatch(ctx, ids)
 	if err != nil {
-		return fmt.Errorf("check declared entity types: %w", err)
+		return nil, fmt.Errorf("check declared entity types: %w", err)
 	}
 	declared := make(map[string]string, len(existing))
 	for _, node := range existing {
@@ -1140,16 +1146,18 @@ func (db *DB) preserveDeclaredEntityTypes(ctx context.Context, nodes []*graph.Gr
 			declared[node.ID] = nodeType
 		}
 	}
+	written := writtenTypes{}
 	for _, node := range nodes {
 		if node == nil || node.NodeType != genericEntityNodeType {
 			continue
 		}
 		if nodeType, ok := declared[node.ID]; ok {
+			written[node] = genericEntityNodeType
 			node.NodeType = nodeType
 			if node.Properties != nil {
 				node.Properties["type"] = nodeType
 			}
 		}
 	}
-	return nil
+	return written, nil
 }

@@ -444,7 +444,7 @@ func (db *DB) InsertGraphDocument(ctx context.Context, doc GraphRAGDocument, opt
 		if err != nil {
 			return nil, err
 		}
-		mergeEntityCollections(entityNodes, prior, opts.Collection)
+		mergeEntityCollections(entityNodes, prior, opts.Collection, nil)
 		if follow != nil {
 			entityNodes, _, _, _ = follow.apply(entityNodes, nil)
 			entityNodeIDs = uniqueSortedStrings(follow.followedIDs(entityNodeIDs, nil, nil))
