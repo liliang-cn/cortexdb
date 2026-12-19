@@ -184,11 +184,7 @@ func (t *GraphRAGToolbox) loadSessionText(ctx context.Context, sessionID string)
 	if !permitted {
 		return "", nil
 	}
-	gate := ""
-	if t.db.reviewGate {
-		status := t.db.Dialect().JSONTextGuarded("metadata", reviewStatusKey)
-		gate = ` AND (` + status + ` IS NULL OR ` + status + ` NOT IN ('` + ReviewProposed + `', '` + ReviewRejected + `'))`
-	}
+	gate := t.db.memoryReviewGateClause("metadata")
 	rows, err := t.db.query(ctx,
 		`SELECT COALESCE(role,''), COALESCE(content,'') FROM messages WHERE session_id = ?`+gate+` ORDER BY created_at`, sessionID)
 	if err != nil {
