@@ -172,9 +172,9 @@ func TestAMemoryEntityGetsNoCollection(t *testing.T) {
 }
 
 // A caller key "collections" in metadata can only be a string
-// (map[string]string). When the write names a stored chunk, the stored list
-// is kept and extended and the caller's key is dropped; when it names none,
-// the key replaces the property, as any named property does.
+// (map[string]string). Because "collections" is engine-owned on entity writes,
+// every write starts from the stored list and drops the caller's key whether
+// or not the write names a stored chunk (Issue #310).
 func TestUpsertEntitiesKeepsTheStoredListOverACallerCollectionsKey(t *testing.T) {
 	db, chunks := upsertCollectionsDB(t)
 	c := context.Background()
@@ -192,26 +192,28 @@ func TestUpsertEntitiesKeepsTheStoredListOverACallerCollectionsKey(t *testing.T)
 	}); err != nil {
 		t.Fatalf("upsert_entities without a chunk: %v", err)
 	}
-	node, err := db.graph.GetNode(c, graphEntityNodeID("Acme"))
-	if err != nil {
-		t.Fatalf("entity node: %v", err)
-	}
-	if got := node.Properties[entityCollectionsKey]; got != "elsewhere" {
-		t.Errorf("Acme without a chunk: collections %#v, want the caller's string", got)
+	if got, _ := entityCollections(t, db, "Acme"); strings.Join(got, ",") != "notes,secrets" {
+		t.Errorf("Acme without a chunk: collections %q, want notes,secrets", got)
 	}
 
-	// No stored list: an entity that is new, and Acme, whose stored value is
-	// now the caller's string. With a stored chunk, the list comes from the
-	// chunks and the key is dropped.
-	for _, name := range []string{"Globex", "Acme"} {
-		if _, err := db.GraphRAGTools().UpsertEntities(c, ToolUpsertEntitiesRequest{
-			Entities: []ToolEntityInput{{Name: name, Type: "organization", Metadata: key, ChunkIDs: []string{chunks["notes-1"]}}},
-		}); err != nil {
-			t.Fatalf("upsert_entities %s with a chunk and no stored list: %v", name, err)
-		}
-		if got, _ := entityCollections(t, db, name); strings.Join(got, ",") != "notes" {
-			t.Errorf("%s with no stored list: collections %q, want notes", name, got)
-		}
+	// A new entity written with no stored chunk drops the caller's "collections"
+	// key rather than storing a string, and then gains the chunk's collection
+	// once mentioned from a stored chunk.
+	if _, err := db.GraphRAGTools().UpsertEntities(c, ToolUpsertEntitiesRequest{
+		Entities: []ToolEntityInput{{Name: "Globex", Type: "organization", Metadata: key}},
+	}); err != nil {
+		t.Fatalf("upsert_entities Globex without a chunk: %v", err)
+	}
+	if got, ok := entityCollections(t, db, "Globex"); ok {
+		t.Errorf("Globex without a chunk: collections %q, want none", got)
+	}
+	if _, err := db.GraphRAGTools().UpsertEntities(c, ToolUpsertEntitiesRequest{
+		Entities: []ToolEntityInput{{Name: "Globex", Type: "organization", Metadata: key, ChunkIDs: []string{chunks["notes-1"]}}},
+	}); err != nil {
+		t.Fatalf("upsert_entities Globex with a chunk: %v", err)
+	}
+	if got, _ := entityCollections(t, db, "Globex"); strings.Join(got, ",") != "notes" {
+		t.Errorf("Globex with a stored chunk: collections %q, want notes", got)
 	}
 }
 

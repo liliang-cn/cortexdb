@@ -63,21 +63,36 @@ func (w writtenTypes) typeOf(node *graph.GraphNode) string {
 // mergeEntityCollections adds collection to each node's list, keeping what
 // prior writes recorded, and records for it the type the write gave the
 // node (recordCollectionTypes, written). Mirrors mergeEntitySourceDocuments.
+// Even when collection is empty, collections and collection_types stay
+// engine-owned and never keep a caller-supplied metadata value.
 func mergeEntityCollections(nodes []*graph.GraphNode, prior map[string]*graph.GraphNode, collection string, written writtenTypes) {
-	if collection == "" {
-		return
+	var added []string
+	if collection != "" {
+		added = []string{collection}
 	}
 	for _, node := range nodes {
 		if node.Properties == nil {
 			node.Properties = map[string]interface{}{}
 		}
-		var before []string
-		if was, ok := prior[node.ID]; ok && was.Properties != nil {
-			before = toStringSlice(was.Properties[entityCollectionsKey])
-		}
-		node.Properties[entityCollectionsKey] = unionStrings(before, []string{collection})
-		recordCollectionTypes(node, prior[node.ID], []string{collection}, written.typeOf(node))
+		recordCollections(node, prior[node.ID], added)
+		recordCollectionTypes(node, prior[node.ID], added, written.typeOf(node))
 	}
+}
+
+// recordCollections sets node's collections list to the stored list unioned
+// with added. Any caller-supplied value under entityCollectionsKey is dropped:
+// with no stored list and no added collections, the key is removed.
+func recordCollections(node, was *graph.GraphNode, added []string) {
+	var before []string
+	if was != nil && was.Properties != nil {
+		before = toStringSlice(was.Properties[entityCollectionsKey])
+	}
+	merged := unionStrings(before, added)
+	if len(merged) == 0 {
+		delete(node.Properties, entityCollectionsKey)
+		return
+	}
+	node.Properties[entityCollectionsKey] = merged
 }
 
 // recordCollectionTypes sets node's record of types to the stored one,
@@ -127,15 +142,14 @@ func collectionTypesOf(node *graph.GraphNode) map[string]string {
 // mergeMentionCollections adds to each node's list the collections of the
 // chunks that mention it, keeping what prior writes recorded. edges are the
 // mention edges of the write, from chunk to entity, and chunkCollections the
-// collection of each stored chunk among them. A chunk with no known
-// collection adds nothing, and a node no such chunk mentions keeps its
-// properties as they are. The list starts from the stored one, not from the
-// node: a caller metadata key "collections", which can only be a string, is
-// dropped when the write names a stored chunk. The node's type is recorded
-// for those collections (recordCollectionTypes), except on an entry under
-// an alias, which changes nothing the entity says (keepCanonicalIdentity):
-// its type is then the stored one, which another collection may have
-// given. Every node keeps the stored record otherwise.
+// collection of each stored chunk among them. Both collections and
+// collection_types are engine-owned on every entity write: each always starts
+// from the stored record, so a caller metadata key "collections" or
+// "collection_types" is dropped even when the write names no stored chunk.
+// The node's type is recorded for those collections (recordCollectionTypes),
+// except on an entry under an alias, which changes nothing the entity says
+// (keepCanonicalIdentity): its type is then the stored one, which another
+// collection may have given. Every node keeps the stored record otherwise.
 func mergeMentionCollections(nodes []*graph.GraphNode, prior map[string]*graph.GraphNode, edges []*graph.GraphEdge, chunkCollections map[string]string, aliased map[string]bool) {
 	found := make(map[string][]string)
 	for _, edge := range edges {
@@ -144,19 +158,15 @@ func mergeMentionCollections(nodes []*graph.GraphNode, prior map[string]*graph.G
 		}
 	}
 	for _, node := range nodes {
+		if node.Properties == nil {
+			node.Properties = map[string]interface{}{}
+		}
 		listed := found[node.ID]
 		if aliased[node.ID] {
 			listed = nil
 		}
 		recordCollectionTypes(node, prior[node.ID], listed, node.NodeType)
-		if len(found[node.ID]) == 0 {
-			continue
-		}
-		var before []string
-		if was, ok := prior[node.ID]; ok {
-			before = toStringSlice(was.Properties[entityCollectionsKey])
-		}
-		node.Properties[entityCollectionsKey] = unionStrings(before, found[node.ID])
+		recordCollections(node, prior[node.ID], found[node.ID])
 	}
 }
 
