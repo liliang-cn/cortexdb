@@ -782,11 +782,11 @@ func (t *GraphRAGToolbox) appendMediaEntities(ctx context.Context, req ToolInges
 		}
 		return out, nil
 	}
-	entityNodes, _, mentionEdges, relationEdges, _, err := db.buildExtractedEntityArtifacts(ctx, entityTexts, entityMentions, relationships, vectors)
+	entityNodes, _, mentionEdges, relationEdges, _, written, err := db.buildExtractedEntityArtifacts(ctx, entityTexts, entityMentions, relationships, vectors)
 	if err != nil {
 		return err
 	}
-	if err := db.mergeEntityNodeProperties(ctx, entityNodes, collection); err != nil {
+	if err := db.mergeEntityNodeProperties(ctx, entityNodes, collection, written); err != nil {
 		return err
 	}
 	recordEntitySourceDocument(entityNodes, req.DocumentID)

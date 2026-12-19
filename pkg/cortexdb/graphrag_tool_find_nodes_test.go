@@ -250,12 +250,13 @@ func TestFindNodesFoldsEachNodeOnceACall(t *testing.T) {
 	}
 }
 
-// TestFindNodesMatchesNoTypeOnAnEntityTheScopeReduces: under a caller
-// scope, an entity both collections know is served reduced, without the
-// type its last writer gave it (scopedNode). A type filter is matched
-// against the node as served, as in the walks (ofTypes), so the stored
-// type, here the one only beta wrote, cannot be read by asking for it.
-func TestFindNodesMatchesNoTypeOnAnEntityTheScopeReduces(t *testing.T) {
+// TestFindNodesMatchesTheCollectionTypeOnAnEntityTheScopeReduces: under a
+// caller scope, an entity both collections know is served reduced, with
+// the type alpha gave it and not the one its last writer gave it
+// (scopedNode). A type filter is matched against the node as served, as in
+// the walks (servedTypeOf), so the stored type, here the one only beta
+// wrote, cannot be read by asking for it.
+func TestFindNodesMatchesTheCollectionTypeOnAnEntityTheScopeReduces(t *testing.T) {
 	db, err := Open(DefaultConfig(filepath.Join(t.TempDir(), "find-nodes-types.db")))
 	if err != nil {
 		t.Fatal(err)
@@ -294,14 +295,15 @@ func TestFindNodesMatchesNoTypeOnAnEntityTheScopeReduces(t *testing.T) {
 	if !served(alpha, nil) {
 		t.Fatalf("under alpha's scope, Kestrel Vale is not served at all")
 	}
-	for _, nodeType := range []string{"Spy", "Person"} {
-		if served(alpha, []string{nodeType}) {
-			t.Errorf("under alpha's scope, Kestrel Vale is served for node_types [%s]: the filter reads the type of the last writer", nodeType)
-		}
+	if served(alpha, []string{"Spy"}) {
+		t.Errorf("under alpha's scope, Kestrel Vale is served for node_types [Spy]: the filter reads the type of the last writer")
+	}
+	if !served(alpha, []string{"Person"}) {
+		t.Errorf("under alpha's scope, Kestrel Vale is not served for node_types [Person], the type alpha gave it")
 	}
 	// A node the type filter drops under the scope does not use up the
 	// limit, as a hidden node does not. "vale" matches, shortest first,
-	// the entity (stored as a Spy, served without a type), a2's chunk,
+	// the entity (stored as a Spy, served as a Person), a2's chunk,
 	// a1's chunk and beta's hidden chunk: two windows of two, and alpha
 	// is served both of its chunks.
 	resp, err := db.GraphRAGTools().FindNodes(alpha, ToolFindNodesRequest{Names: []string{"vale"}, NodeTypes: []string{"Spy", "chunk"}, Limit: 2})

@@ -501,14 +501,15 @@ func (b *KnowledgeMemory) Neighbors(ctx context.Context, req KnowledgeMemoryNeig
 		Direction: req.Direction,
 		Limit:     req.Limit,
 		Admit:     b.db.walkAdmit(ctx),
+		TypeOf:    b.db.servedTypeOf(ctx),
 	})
 	if err != nil {
 		return nil, err
 	}
 	// The chunk and document nodes of an expired document are not
 	// neighbors of anything: the gate applies to the graph as to the chunks.
-	neighbors, _ = b.db.withoutExpiredDocuments(ctx, neighbors, nil, nil)
-	resp.Neighbors, _ = ofTypes(neighbors, nil, nil, nodeTypes, nil)
+	// The walk filtered on the type each node is served with (servedTypeOf).
+	resp.Neighbors, _ = b.db.withoutExpiredDocuments(ctx, neighbors, nil, nil)
 	return resp, nil
 }
 

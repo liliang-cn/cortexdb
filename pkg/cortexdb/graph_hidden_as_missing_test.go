@@ -246,11 +246,12 @@ func ospreyBrain(t *testing.T, retyped bool) *DB {
 // brains written a moment apart.
 var writeTimes = regexp.MustCompile(`"(created_at|updated_at|valid_from|recorded_at)":"[^"]*"`)
 
-// The class of a type filter: a reduced entity has no type, so under a
-// knowledge rule it matches no node_types filter, and a walk filtered by
-// a type answers alpha's key the same whether or not beta wrote that type.
-// Without a scope the filter selects on the stored type, so beta's write
-// changes the answer.
+// The class of a type filter: under a knowledge rule a node_types filter
+// selects an entity on the type a permitted collection gave it
+// (scopedNode), so a read filtered by a type answers alpha's key the same
+// whether or not beta wrote another type, and alpha's own type selects the
+// entity. Without a scope the filter selects on the stored type, so beta's
+// write changes the answer.
 func TestUnderACallerScopeATypeFilterDoesNotSelectOnAnotherCollectionsType(t *testing.T) {
 	plain, retyped := ospreyBrain(t, false), ospreyBrain(t, true)
 	scoped := WithCallerScope(context.Background(), alphaScope())
@@ -268,6 +269,9 @@ func TestUnderACallerScopeATypeFilterDoesNotSelectOnAnotherCollectionsType(t *te
 		"knowledge_memory_neighbors": func(ctx context.Context, db *DB, nodeType string) (any, error) {
 			return db.KnowledgeMemory().Neighbors(ctx, KnowledgeMemoryNeighborsRequest{NodeID: seed, NodeTypes: []string{nodeType}})
 		},
+		"find_nodes": func(ctx context.Context, db *DB, nodeType string) (any, error) {
+			return db.GraphRAGTools().FindNodes(ctx, ToolFindNodesRequest{Names: []string{"osprey bay"}, NodeTypes: []string{nodeType}})
+		},
 	}
 	for name, call := range calls {
 		for _, nodeType := range []string{"place", "acquisition_target"} {
@@ -281,8 +285,8 @@ func TestUnderACallerScopeATypeFilterDoesNotSelectOnAnotherCollectionsType(t *te
 			if strings.HasPrefix(name, "expand_graph") && !strings.Contains(want, `"id":"`+seed+`"`) {
 				t.Errorf("expand_graph node_types [%s] no longer serves its seed: %s", nodeType, want)
 			}
-			if strings.Contains(want, EntityNodeID("Osprey Bay")) {
-				t.Errorf("%s node_types [%s] serves alpha the reduced entity by its stored type: %s", name, nodeType, want)
+			if served := strings.Contains(want, EntityNodeID("Osprey Bay")); served != (nodeType == "place") {
+				t.Errorf("%s node_types [%s] serves alpha Osprey Bay: %v, want it served for alpha's type alone: %s", name, nodeType, served, want)
 			}
 			out, err = call(context.Background(), plain, nodeType)
 			openPlain := answerOf(t, out, err)

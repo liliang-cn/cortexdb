@@ -31,11 +31,12 @@ func TestUnderACallerScopeEveryGraphToolLeavesOutAnEntityOnlyAnotherCollectionKn
 	}
 }
 
-// A served entity keeps its id and its name: its description and its type
-// are the last writer's, whichever collection that was, and its other
-// properties and its vector come from the same writes. Without a knowledge
-// rule it is served whole.
-func TestUnderACallerScopeAnEntityKeepsOnlyItsIdAndName(t *testing.T) {
+// A served entity keeps its id, its name and the type a permitted
+// collection gave it: its description and its stored type are the last
+// writer's, whichever collection that was, and its other properties and
+// its vector come from the same writes. Without a knowledge rule it is
+// served whole.
+func TestUnderACallerScopeAnEntityKeepsOnlyItsIdNameAndCollectionType(t *testing.T) {
 	db := scopedGraphBrain(t)
 	// Beta types the entity. A later write that names a document records
 	// it on the entity (source_document_ids), as the ingest does, and keeps
@@ -58,8 +59,8 @@ func TestUnderACallerScopeAnEntityKeepsOnlyItsIdAndName(t *testing.T) {
 	if node.ID != EntityNodeID("Kestrel Vale") || node.Content != "Kestrel Vale" {
 		t.Fatalf("the served entity lost its id or name: %+v", node)
 	}
-	if node.NodeType != "" {
-		t.Fatalf("the served entity keeps the type %q the last writer gave it", node.NodeType)
+	if node.NodeType != genericEntityNodeType {
+		t.Fatalf("the served entity has the type %q, want the generic type alpha gave it", node.NodeType)
 	}
 	for key := range node.Properties {
 		if key != "name" {
@@ -79,8 +80,8 @@ func TestUnderACallerScopeAnEntityKeepsOnlyItsIdAndName(t *testing.T) {
 	// Left out, not served as a date in year 1.
 	if raw := answerOf(t, node, nil); strings.Contains(raw, "updated_at") || strings.Contains(raw, "0001-01-01") {
 		t.Fatalf("the served entity carries a time of last write: %s", raw)
-	} else if strings.Contains(raw, "acquisition_target") || strings.Contains(raw, "node_type") {
-		t.Fatalf("the served entity carries a type: %s", raw)
+	} else if strings.Contains(raw, "acquisition_target") {
+		t.Fatalf("the served entity carries the type beta gave it: %s", raw)
 	}
 	stored, err := db.Graph().GetNode(context.Background(), EntityNodeID("Kestrel Vale"))
 	if err != nil {

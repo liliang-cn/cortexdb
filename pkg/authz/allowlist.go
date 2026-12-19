@@ -285,7 +285,8 @@ var confinedTools = map[string]toolRule{
 	// the facade leaves out the chunks and documents of a collection the key
 	// may not read, the memories of a bucket it may not read, and the
 	// entities no permitted collection lists, and serves an entity with its
-	// id and name alone (cortexdb's withoutExpiredDocuments, servedSeeds).
+	// id, its name and the type a permitted collection gave it (cortexdb's
+	// withoutExpiredDocuments, servedSeeds).
 	// The walk itself takes only those nodes and the edges the key's
 	// collections state (cortexdb's walkAdmit), so what it reaches, a limit,
 	// a score and a path are of the key's part of the graph alone.

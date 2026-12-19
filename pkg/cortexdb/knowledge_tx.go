@@ -149,7 +149,7 @@ func (db *DB) buildEmbedderKnowledgePlan(ctx context.Context, input knowledgeMut
 	}
 	plan.named.namedEntities(entityTexts)
 
-	entityNodes, entityTypes, mentionEdges, relationEdges, entityIDs, err := db.buildExtractedEntityArtifacts(ctx, entityTexts, entityMentions, relationshipMap, db.embedder.EmbedBatch)
+	entityNodes, entityTypes, mentionEdges, relationEdges, entityIDs, written, err := db.buildExtractedEntityArtifacts(ctx, entityTexts, entityMentions, relationshipMap, db.embedder.EmbedBatch)
 	if err != nil {
 		return nil, err
 	}
@@ -164,7 +164,7 @@ func (db *DB) buildEmbedderKnowledgePlan(ctx context.Context, input knowledgeMut
 	if err := db.appendKnowledgeExplicitArtifacts(ctx, input, chunks, chunkIDs, entityNodes, entityTypes, edgeMap, &plan.ingest, &plan.named); err != nil {
 		return nil, err
 	}
-	if err := db.mergeEntityNodeProperties(ctx, entityNodes, ingestOpts.Collection); err != nil {
+	if err := db.mergeEntityNodeProperties(ctx, entityNodes, ingestOpts.Collection, written); err != nil {
 		return nil, err
 	}
 	recordEntitySourceDocument(entityNodes, input.KnowledgeID)
@@ -221,7 +221,7 @@ func (db *DB) buildLexicalKnowledgePlan(ctx context.Context, input knowledgeMuta
 		}
 		return vectors, nil
 	}
-	entityNodes, entityTypes, mentionEdges, relationEdges, entityIDs, err := db.buildExtractedEntityArtifacts(ctx, entityTexts, entityMentions, relationshipMap, lexicalVectors)
+	entityNodes, entityTypes, mentionEdges, relationEdges, entityIDs, written, err := db.buildExtractedEntityArtifacts(ctx, entityTexts, entityMentions, relationshipMap, lexicalVectors)
 	if err != nil {
 		return nil, err
 	}
@@ -236,7 +236,7 @@ func (db *DB) buildLexicalKnowledgePlan(ctx context.Context, input knowledgeMuta
 	if err := db.appendKnowledgeExplicitArtifacts(ctx, input, chunks, chunkIDs, entityNodes, entityTypes, edgeMap, &plan.ingest, &plan.named); err != nil {
 		return nil, err
 	}
-	if err := db.mergeEntityNodeProperties(ctx, entityNodes, ingestOpts.Collection); err != nil {
+	if err := db.mergeEntityNodeProperties(ctx, entityNodes, ingestOpts.Collection, written); err != nil {
 		return nil, err
 	}
 	recordEntitySourceDocument(entityNodes, input.KnowledgeID)
@@ -471,11 +471,12 @@ func partOfADeclaredName(name, chunk string, declaredNames []string) bool {
 // one is configured, lexical vectors when not.
 type entityVectorizer func(ctx context.Context, texts []string) ([][]float32, error)
 
-func (db *DB) buildExtractedEntityArtifacts(ctx context.Context, entityTexts map[string]GraphEntity, entityMentions map[string]map[string]struct{}, relationshipMap map[string]graph.GraphEdge, vectorize entityVectorizer) (map[string]*graph.GraphNode, map[string]string, []*graph.GraphEdge, []*graph.GraphEdge, []string, error) {
+func (db *DB) buildExtractedEntityArtifacts(ctx context.Context, entityTexts map[string]GraphEntity, entityMentions map[string]map[string]struct{}, relationshipMap map[string]graph.GraphEdge, vectorize entityVectorizer) (map[string]*graph.GraphNode, map[string]string, []*graph.GraphEdge, []*graph.GraphEdge, []string, writtenTypes, error) {
 	entityNodes := make(map[string]*graph.GraphNode, len(entityTexts))
 	entityTypes := make(map[string]string, len(entityTexts))
 	entityIDs := make([]string, 0, len(entityTexts))
 
+	var written writtenTypes
 	if len(entityTexts) > 0 {
 		orderedEntityIDs := make([]string, 0, len(entityTexts))
 		entityNames := make([]string, 0, len(entityTexts))
@@ -489,7 +490,7 @@ func (db *DB) buildExtractedEntityArtifacts(ctx context.Context, entityTexts map
 
 		entityVectors, err := vectorize(ctx, entityNames)
 		if err != nil {
-			return nil, nil, nil, nil, nil, fmt.Errorf("embed entities: %w", err)
+			return nil, nil, nil, nil, nil, nil, fmt.Errorf("embed entities: %w", err)
 		}
 
 		for i, entityID := range orderedEntityIDs {
@@ -514,8 +515,8 @@ func (db *DB) buildExtractedEntityArtifacts(ctx context.Context, entityTexts map
 		for _, entityID := range orderedEntityIDs {
 			pending = append(pending, entityNodes[entityID])
 		}
-		if err := db.preserveDeclaredEntityTypes(ctx, pending); err != nil {
-			return nil, nil, nil, nil, nil, err
+		if written, err = db.preserveDeclaredEntityTypes(ctx, pending); err != nil {
+			return nil, nil, nil, nil, nil, nil, err
 		}
 		for _, entityID := range orderedEntityIDs {
 			entityTypes[entityID] = entityNodes[entityID].NodeType
@@ -553,7 +554,7 @@ func (db *DB) buildExtractedEntityArtifacts(ctx context.Context, entityTexts map
 		relationEdges = append(relationEdges, &edgeCopy)
 	}
 
-	return entityNodes, entityTypes, mentionEdges, relationEdges, entityIDs, nil
+	return entityNodes, entityTypes, mentionEdges, relationEdges, entityIDs, written, nil
 }
 
 // mergeEntityNodeProperties applies the upsert-updates rule to every entity
@@ -565,7 +566,10 @@ func (db *DB) buildExtractedEntityArtifacts(ctx context.Context, entityTexts map
 // entity it DECLARES is built here; a mention and a declaration of the same
 // object are the same object. Covering one and not the other made the outcome
 // depend on whether the request happened to declare something unrelated.
-func (db *DB) mergeEntityNodeProperties(ctx context.Context, entityNodes map[string]*graph.GraphNode, collection string) error {
+// written are the types extraction gave the nodes whose stored declared type
+// it kept (preserveDeclaredEntityTypes); a node a declaration replaced since
+// is not among them.
+func (db *DB) mergeEntityNodeProperties(ctx context.Context, entityNodes map[string]*graph.GraphNode, collection string, written writtenTypes) error {
 	if len(entityNodes) == 0 {
 		return nil
 	}
@@ -577,7 +581,7 @@ func (db *DB) mergeEntityNodeProperties(ctx context.Context, entityNodes map[str
 	if err != nil {
 		return err
 	}
-	mergeEntityCollections(nodes, prior, collection)
+	mergeEntityCollections(nodes, prior, collection, written)
 	return nil
 }
 

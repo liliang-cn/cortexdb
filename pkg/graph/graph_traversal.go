@@ -28,6 +28,10 @@ type TraversalOptions struct {
 	// scored neighbor counts (ScoredNeighbor.Support). The walk and the
 	// scores do not depend on it. Unset, every admitted edge counts.
 	Count StepFilter `json:"-"`
+	// TypeOf, when set, is the type NodeTypes filters a node on, for a
+	// caller that serves a node with another type than the stored one.
+	// Unset, the stored type.
+	TypeOf func(*GraphNode) string `json:"-"`
 }
 
 // StepFilter is the part of the graph a walk may take: given the node the
@@ -74,7 +78,7 @@ func (g *GraphStore) Neighbors(ctx context.Context, nodeID string, opts Traversa
 		for _, n := range scored {
 			ids = append(ids, n.NodeID)
 		}
-		return g.loadNeighborNodes(ctx, ids, nil)
+		return g.loadNeighborNodes(ctx, ids, nil, nil)
 	}
 	if opts.Admit == nil && !ReadOptionsFrom(ctx).IsAsOf() {
 		return g.neighborsFast(ctx, nodeID, opts)
@@ -145,12 +149,12 @@ func (g *GraphStore) Neighbors(ctx context.Context, nodeID string, opts Traversa
 
 			// Check limit
 			if opts.Limit > 0 && len(neighborIDs) >= opts.Limit {
-				return g.loadNeighborNodes(ctx, neighborIDs, opts.NodeTypes)
+				return g.loadNeighborNodes(ctx, neighborIDs, opts.NodeTypes, opts.TypeOf)
 			}
 		}
 	}
 
-	return g.loadNeighborNodes(ctx, neighborIDs, opts.NodeTypes)
+	return g.loadNeighborNodes(ctx, neighborIDs, opts.NodeTypes, opts.TypeOf)
 }
 
 // ScoredNeighbors is Neighbors with scores: every node reachable under
@@ -169,7 +173,7 @@ func (g *GraphStore) ScoredNeighbors(ctx context.Context, nodeID string, opts Tr
 		for _, n := range scored {
 			ids = append(ids, n.NodeID)
 		}
-		nodes, err := g.loadNeighborNodes(ctx, ids, opts.NodeTypes)
+		nodes, err := g.loadNeighborNodes(ctx, ids, opts.NodeTypes, opts.TypeOf)
 		if err != nil {
 			return nil, err
 		}
@@ -550,7 +554,10 @@ func contains(slice []string, value string) bool {
 	return false
 }
 
-func (g *GraphStore) loadNeighborNodes(ctx context.Context, nodeIDs []string, nodeTypes []string) ([]*GraphNode, error) {
+// loadNeighborNodes reads the nodes of nodeIDs, in that order, and keeps
+// those whose type is one of nodeTypes (all when none is named): the type
+// typeOf gives, or the stored one when typeOf is nil.
+func (g *GraphStore) loadNeighborNodes(ctx context.Context, nodeIDs []string, nodeTypes []string, typeOf func(*GraphNode) string) ([]*GraphNode, error) {
 	nodesByID, err := g.getNodesByIDs(ctx, nodeIDs)
 	if err != nil {
 		return nil, err
@@ -562,7 +569,11 @@ func (g *GraphStore) loadNeighborNodes(ctx context.Context, nodeIDs []string, no
 		if !ok {
 			continue
 		}
-		if len(nodeTypes) > 0 && !contains(nodeTypes, node.NodeType) {
+		nodeType := node.NodeType
+		if typeOf != nil {
+			nodeType = typeOf(node)
+		}
+		if len(nodeTypes) > 0 && !contains(nodeTypes, nodeType) {
 			continue
 		}
 		neighbors = append(neighbors, node)
@@ -694,13 +705,13 @@ func (g *GraphStore) neighborsFast(ctx context.Context, nodeID string, opts Trav
 					nextFrontier = append(nextFrontier, neighborID)
 				}
 				if opts.Limit > 0 && len(neighborIDs) >= opts.Limit {
-					return g.loadNeighborNodes(ctx, neighborIDs, opts.NodeTypes)
+					return g.loadNeighborNodes(ctx, neighborIDs, opts.NodeTypes, opts.TypeOf)
 				}
 			}
 		}
 		frontier = nextFrontier
 	}
-	return g.loadNeighborNodes(ctx, neighborIDs, opts.NodeTypes)
+	return g.loadNeighborNodes(ctx, neighborIDs, opts.NodeTypes, opts.TypeOf)
 }
 
 func (g *GraphStore) shortestPathFast(ctx context.Context, fromID, toID string, maxDepth int) (*PathResult, error) {

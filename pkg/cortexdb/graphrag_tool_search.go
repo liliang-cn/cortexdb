@@ -321,8 +321,10 @@ func (t *GraphRAGToolbox) ExpandGraph(ctx context.Context, req ToolExpandGraphRe
 	if req.MaxHops <= 0 {
 		req.MaxHops = 1
 	}
-	// Traversal filters on the node type stored on each node, so an interface
-	// has to become its implementors before the hop is taken.
+	// Traversal filters on the type each node is served with (the stored
+	// type, or under a knowledge rule the type a permitted collection gave
+	// it, servedTypeOf), so an interface has to become its implementors
+	// before the hop is taken.
 	nodeTypes, err := t.db.expandOntologyTypeFilter(ctx, req.NodeTypes)
 	if err != nil {
 		return nil, err
@@ -375,6 +377,7 @@ func (t *GraphRAGToolbox) ExpandGraph(ctx context.Context, req ToolExpandGraphRe
 			Relations: req.RelationPolicies,
 			Admit:     admit,
 			Count:     count,
+			TypeOf:    t.db.servedTypeOf(ctx),
 		}
 		if scores != nil {
 			scored, err := t.db.graph.ScoredNeighbors(ctx, nodeID, opts)
@@ -407,7 +410,6 @@ func (t *GraphRAGToolbox) ExpandGraph(ctx context.Context, req ToolExpandGraphRe
 		return nil, err
 	}
 	nodes, edges := t.db.withoutExpiredDocuments(ctx, subgraph.Nodes, subgraph.Edges, scores)
-	nodes, edges = ofTypes(nodes, edges, scores, nodeTypes, seeds)
 	edges = boundary.filterSubgraphEdges(edges)
 	for _, seed := range seeds {
 		delete(support, seed)

@@ -3,6 +3,7 @@ package cortexdb
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -28,14 +29,41 @@ import (
 // no stored chunk — is known everywhere.
 // A caller scope reads the same list (scopedNode), and is stricter: there an
 // entity with no list is known nowhere.
+//
+// The node's type is the last writer's, whichever collection that was, so
+// the node also records the type each collection's last write gave it
+// (entityCollectionTypesKey), kept by the same writes as the list. A
+// caller scope serves the type of a collection it may read, which no write
+// of another collection, of a memory or of upsert_entities with no stored
+// chunk can change.
 
 // entityCollectionsKey is the entity node property that lists the
 // collections whose chunks mention the entity.
 const entityCollectionsKey = "collections"
 
+// entityCollectionTypesKey is the entity node property that records, for
+// each collection that lists the entity, the type its last write there
+// gave it. Only the writes that list a collection change it; every other
+// write keeps the stored record, whatever its own properties say.
+const entityCollectionTypesKey = "collection_types"
+
+// writtenTypes are, for the nodes whose type a write's stored declared type
+// replaced (preserveDeclaredEntityTypes), the type the write itself gave.
+type writtenTypes map[*graph.GraphNode]string
+
+// typeOf is the type the write gave node: the one written down before its
+// stored declared type replaced it, else the node's.
+func (w writtenTypes) typeOf(node *graph.GraphNode) string {
+	if nodeType, ok := w[node]; ok {
+		return nodeType
+	}
+	return node.NodeType
+}
+
 // mergeEntityCollections adds collection to each node's list, keeping what
-// prior writes recorded. Mirrors mergeEntitySourceDocuments.
-func mergeEntityCollections(nodes []*graph.GraphNode, prior map[string]*graph.GraphNode, collection string) {
+// prior writes recorded, and records for it the type the write gave the
+// node (recordCollectionTypes, written). Mirrors mergeEntitySourceDocuments.
+func mergeEntityCollections(nodes []*graph.GraphNode, prior map[string]*graph.GraphNode, collection string, written writtenTypes) {
 	if collection == "" {
 		return
 	}
@@ -48,7 +76,52 @@ func mergeEntityCollections(nodes []*graph.GraphNode, prior map[string]*graph.Gr
 			before = toStringSlice(was.Properties[entityCollectionsKey])
 		}
 		node.Properties[entityCollectionsKey] = unionStrings(before, []string{collection})
+		recordCollectionTypes(node, prior[node.ID], []string{collection}, written.typeOf(node))
 	}
+}
+
+// recordCollectionTypes sets node's record of types to the stored one,
+// with nodeType, the type the write gave, for each of collections. Not
+// the node's own type when a stored declared type replaced it: that one
+// may be another collection's. A generic type does not
+// replace a declared one, as on the stored node
+// (preserveDeclaredEntityTypes). With no collection the stored record is
+// kept as it is, and a value the write itself carries under the key is
+// dropped: no write that lists no collection can change what a collection
+// gave.
+func recordCollectionTypes(node, was *graph.GraphNode, collections []string, nodeType string) {
+	types := map[string]string{}
+	if was != nil {
+		types = collectionTypesOf(was)
+	}
+	for _, collection := range collections {
+		if nodeType != "" && (nodeType != genericEntityNodeType || types[collection] == "") {
+			types[collection] = nodeType
+		}
+	}
+	if len(types) == 0 {
+		delete(node.Properties, entityCollectionTypesKey)
+		return
+	}
+	node.Properties[entityCollectionTypesKey] = types
+}
+
+// collectionTypesOf is a copy of the node's record of types, read as the
+// store returns it (a JSON object) or as a write left it. Anything else,
+// such as a string a caller's metadata put there, is no record.
+func collectionTypesOf(node *graph.GraphNode) map[string]string {
+	types := map[string]string{}
+	switch record := node.Properties[entityCollectionTypesKey].(type) {
+	case map[string]string:
+		maps.Copy(types, record)
+	case map[string]any:
+		for collection, nodeType := range record {
+			if text, ok := nodeType.(string); ok {
+				types[collection] = text
+			}
+		}
+	}
+	return types
 }
 
 // mergeMentionCollections adds to each node's list the collections of the
@@ -58,8 +131,12 @@ func mergeEntityCollections(nodes []*graph.GraphNode, prior map[string]*graph.Gr
 // collection adds nothing, and a node no such chunk mentions keeps its
 // properties as they are. The list starts from the stored one, not from the
 // node: a caller metadata key "collections", which can only be a string, is
-// dropped when the write names a stored chunk.
-func mergeMentionCollections(nodes []*graph.GraphNode, prior map[string]*graph.GraphNode, edges []*graph.GraphEdge, chunkCollections map[string]string) {
+// dropped when the write names a stored chunk. The node's type is recorded
+// for those collections (recordCollectionTypes), except on an entry under
+// an alias, which changes nothing the entity says (keepCanonicalIdentity):
+// its type is then the stored one, which another collection may have
+// given. Every node keeps the stored record otherwise.
+func mergeMentionCollections(nodes []*graph.GraphNode, prior map[string]*graph.GraphNode, edges []*graph.GraphEdge, chunkCollections map[string]string, aliased map[string]bool) {
 	found := make(map[string][]string)
 	for _, edge := range edges {
 		if collection := chunkCollections[edge.FromNodeID]; collection != "" {
@@ -67,6 +144,11 @@ func mergeMentionCollections(nodes []*graph.GraphNode, prior map[string]*graph.G
 		}
 	}
 	for _, node := range nodes {
+		listed := found[node.ID]
+		if aliased[node.ID] {
+			listed = nil
+		}
+		recordCollectionTypes(node, prior[node.ID], listed, node.NodeType)
 		if len(found[node.ID]) == 0 {
 			continue
 		}
@@ -128,8 +210,9 @@ func entityKnownIn(collections []string, collection string) bool {
 // hiddenMemoryNodes) and pass as they are, and so does every node when
 // there is no knowledge rule. Any other node, an entity or a node a tool
 // wrote such as a decision, is served only when a collection it lists is
-// permitted, and then keeps its id and name: its description and its
-// type are the last writer's, whichever collection that was, and the store
+// permitted, and then keeps its id, its name and the type a permitted
+// collection gave it (permittedType): its description and its stored type
+// are the last writer's, whichever collection that was, and the store
 // does not record which, and its other properties, its vector and the
 // times of its last write come from the same writes. The name is bounded
 // by the id, which every writer derives from it. A node that lists no
@@ -143,7 +226,7 @@ func scopedNode(node *graph.GraphNode, permits func(collection string) bool) (*g
 		return nil, false
 	}
 	served := *node
-	served.NodeType = ""
+	served.NodeType = permittedType(node, permits)
 	served.Vector = nil
 	served.UpdatedAt, served.ValidFrom, served.RecordedAt = time.Time{}, time.Time{}, time.Time{}
 	served.Properties = map[string]any{}
@@ -153,30 +236,54 @@ func scopedNode(node *graph.GraphNode, permits func(collection string) bool) (*g
 	return &served, true
 }
 
-// ofTypes leaves out of a walk's nodes, its seeds aside, those whose type
-// is not one of nodeTypes, the edges that touch them and their scores. The
-// walk filters on the type stored on each node, before the scope; an
-// entity the scope reduces has no type (scopedNode), so it matches no type
-// filter and is left out of nodes, edges and scores alike. Without a type
-// filter, or for nodes the scope does not reduce, the walk's own filter
-// has already decided and nothing changes.
-func ofTypes(nodes []*graph.GraphNode, edges []*graph.GraphEdge, scores map[string]float64, nodeTypes, seeds []string) ([]*graph.GraphNode, []*graph.GraphEdge) {
-	if len(nodeTypes) == 0 {
-		return nodes, edges
-	}
-	kept := make(map[string]bool, len(nodes))
-	nodes = slices.DeleteFunc(slices.Clone(nodes), func(node *graph.GraphNode) bool {
-		keep := slices.Contains(seeds, node.ID) || slices.Contains(nodeTypes, node.NodeType)
-		kept[node.ID] = keep
-		if !keep {
-			delete(scores, node.ID)
+// permittedType is the type the first permitted collection, by name, gave
+// the node and that is not the generic type, or else the generic type when
+// a permitted collection gave it, or else none. It reads only what the
+// writes of permitted collections recorded, and in an order no write
+// changes.
+func permittedType(node *graph.GraphNode, permits func(collection string) bool) string {
+	types := collectionTypesOf(node)
+	served := ""
+	for _, collection := range slices.Sorted(maps.Keys(types)) {
+		if !permits(collection) {
+			continue
 		}
-		return !keep
-	})
-	edges = slices.DeleteFunc(slices.Clone(edges), func(edge *graph.GraphEdge) bool {
-		return !kept[edge.FromNodeID] || !kept[edge.ToNodeID]
-	})
-	return nodes, edges
+		if nodeType := types[collection]; nodeType != genericEntityNodeType {
+			return nodeType
+		}
+		served = genericEntityNodeType
+	}
+	return served
+}
+
+// servedTypeOf is, under a knowledge rule, the type a node is served with
+// (scopedNode), for a walk to filter on that type rather than the stored
+// one; nil, the stored type, without one.
+func (db *DB) servedTypeOf(ctx context.Context) func(*graph.GraphNode) string {
+	serve := db.servedNodeOf(ctx)
+	if serve == nil {
+		return nil
+	}
+	return func(node *graph.GraphNode) string {
+		if served := serve(node); served != nil {
+			return served.NodeType
+		}
+		return ""
+	}
+}
+
+// servedNodeOf is, under a knowledge rule, node as the caller is served it
+// (scopedNode), nil when it is not served; nil, the stored node, without
+// one.
+func (db *DB) servedNodeOf(ctx context.Context) func(*graph.GraphNode) *graph.GraphNode {
+	scope, _ := callerScopeOf(ctx)
+	if scope.Knowledge == nil {
+		return nil
+	}
+	return func(node *graph.GraphNode) *graph.GraphNode {
+		served, _ := scopedNode(node, scope.Knowledge)
+		return served
+	}
 }
 
 // isDocumentGraphNode reports whether a node is a chunk or document node of

@@ -63,6 +63,14 @@ func (t *GraphRAGToolbox) FindNodes(ctx context.Context, req ToolFindNodesReques
 			types[strings.ToLower(trimmed)] = struct{}{}
 		}
 	}
+	// The candidates are read by their stored type, the last writer's.
+	// Under a knowledge rule an entity is served with the type a permitted
+	// collection gave it (scopedNode), so the candidates are read whatever
+	// their type, and the filter below decides on the served one.
+	storedTypes := types
+	if scope, _ := callerScopeOf(ctx); scope.Knowledge != nil {
+		storedTypes = nil
+	}
 
 	// Through the name index (graph_node_names.go) each name reads only the
 	// nodes whose folded content holds its trigrams. A name folding to fewer
@@ -83,7 +91,7 @@ func (t *GraphRAGToolbox) FindNodes(ctx context.Context, req ToolFindNodesReques
 		defer observability.Time(ctx, "find-nodes-index")()
 	} else {
 		defer observability.Time(ctx, "find-nodes-scan")()
-		if all, err = readNodeCandidates(ctx, t.db.query, types, findNodesScan(req.SkipChunks)); err != nil {
+		if all, err = readNodeCandidates(ctx, t.db.query, storedTypes, findNodesScan(req.SkipChunks)); err != nil {
 			return nil, err
 		}
 	}
@@ -104,7 +112,7 @@ func (t *GraphRAGToolbox) FindNodes(ctx context.Context, req ToolFindNodesReques
 		aliasOf, isAlias := aliases[entityAliasKey(name)]
 		var hits nodeHits
 		if indexed {
-			if hits, err = t.db.indexedNodeHits(ctx, name, folded, req.SkipChunks, types, aliasOf, isAlias); err != nil {
+			if hits, err = t.db.indexedNodeHits(ctx, name, folded, req.SkipChunks, storedTypes, aliasOf, isAlias); err != nil {
 				return nil, err
 			}
 		} else {
@@ -149,10 +157,10 @@ func (t *GraphRAGToolbox) FindNodes(ctx context.Context, req ToolFindNodesReques
 				}
 			}
 			kept, _ := t.db.withoutExpiredDocuments(ctx, ordered, nil, nil)
-			// The type filter above read the stored type. An entity the
-			// caller's scope reduces is served without it (scopedNode),
-			// so under a type filter it is no match, as in the walks
-			// (ofTypes).
+			// The type filter, on the type each node is served with: an
+			// entity the caller's scope reduces is served with the type a
+			// permitted collection gave it (scopedNode), as in the walks
+			// (servedTypeOf).
 			if len(types) > 0 {
 				kept = slices.DeleteFunc(kept, func(node *graph.GraphNode) bool {
 					_, ok := types[strings.ToLower(node.NodeType)]
