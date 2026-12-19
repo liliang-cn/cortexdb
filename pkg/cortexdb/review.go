@@ -198,6 +198,17 @@ func (db *DB) memoryUnreviewed(record MemoryRecord) bool {
 	return db.reviewGate && reviewHides(record.ReviewStatus)
 }
 
+// memoryReviewGateClause returns a SQL AND-clause excluding proposed and
+// rejected memories before a candidate LIMIT runs, or empty when the review
+// gate is disabled.
+func (db *DB) memoryReviewGateClause(metadataColumn string) string {
+	if !db.reviewGate {
+		return ""
+	}
+	status := db.Dialect().JSONTextGuarded(metadataColumn, reviewStatusKey)
+	return ` AND (` + status + ` IS NULL OR ` + status + ` NOT IN ('` + ReviewProposed + `', '` + ReviewRejected + `'))`
+}
+
 // storedMetadata is a record's metadata, or nil for no record.
 func storedMetadata(existing *core.Document) map[string]any {
 	if existing == nil {

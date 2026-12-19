@@ -348,13 +348,14 @@ func (db *DB) searchMemoryCJK(ctx context.Context, bucketID, query string, stats
 		rows *sql.Rows
 		err  error
 	)
+	reviewGate := db.memoryReviewGateClause("m.metadata")
 	if db.cjkBigramIndexReady(ctx, cjkSpecMessages) {
 		matchQ := cjkFTSMatchQuery(q.terms)
 		rows, err = db.query(ctx, `
 			SELECT m.id, m.session_id, s.user_id, m.role, m.content, m.metadata, m.created_at
 			FROM messages m
 			JOIN sessions s ON s.id = m.session_id
-			WHERE m.session_id = ? AND m.rowid IN (SELECT rowid FROM `+cjkSpecMessages.fts+` WHERE bigrams MATCH ?)
+			WHERE m.session_id = ? AND m.rowid IN (SELECT rowid FROM `+cjkSpecMessages.fts+` WHERE bigrams MATCH ?)`+reviewGate+`
 			ORDER BY m.id
 			LIMIT ?`, bucketID, matchQ, cjkMaxCandidates)
 	} else {
@@ -365,7 +366,7 @@ func (db *DB) searchMemoryCJK(ctx context.Context, bucketID, query string, stats
 			SELECT m.id, m.session_id, s.user_id, m.role, m.content, m.metadata, m.created_at
 			FROM messages m
 			JOIN sessions s ON s.id = m.session_id
-			WHERE m.session_id = ? AND `+like+`
+			WHERE m.session_id = ? AND `+like+reviewGate+`
 			ORDER BY m.id
 			LIMIT ?`, args...)
 	}

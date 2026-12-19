@@ -1064,9 +1064,10 @@ func (db *DB) searchMemoryLexical(ctx context.Context, bucketID, query string, k
 	}
 	var firstErr error
 	pool := max(topK*memoryLexicalPoolFactor, memoryLexicalPoolMin)
+	reviewGate := db.memoryReviewGateClause("m.metadata")
 
 	for idx, searchQuery := range queries {
-		lexSQL, lexArgs := memoryLexicalQuery(db.Dialect(), searchQuery, bucketID, pool)
+		lexSQL, lexArgs := memoryLexicalQuery(db.Dialect(), searchQuery, bucketID, pool, reviewGate)
 		rows, err := db.query(ctx, lexSQL, lexArgs...)
 		if err != nil {
 			if firstErr == nil {
@@ -1902,7 +1903,7 @@ func (db *DB) recordMemoryRecallsTimes(ctx context.Context, hits []MemorySearchH
 // virtual table that does not exist there and a MATCH operator PostgreSQL does
 // not have. Every memory search, and every recall that reads memory, failed
 // with a bare "syntax error at or near MATCH".
-func memoryLexicalQuery(d sqldialect.Dialect, query, bucketID string, limit int) (string, []any) {
+func memoryLexicalQuery(d sqldialect.Dialect, query, bucketID string, limit int, reviewGate string) (string, []any) {
 	columns := `m.id, m.session_id, s.user_id, m.role, m.content, m.metadata, m.created_at`
 
 	if d != nil && d.Kind() == sqldialect.Postgres {
@@ -1916,7 +1917,7 @@ func memoryLexicalQuery(d sqldialect.Dialect, query, bucketID string, limit int)
 			SELECT ` + columns + `, ` + rank + ` as score
 			FROM messages m
 			JOIN sessions s ON s.id = m.session_id
-			WHERE ` + cond + ` AND m.session_id = ?
+			WHERE ` + cond + ` AND m.session_id = ?` + reviewGate + `
 			ORDER BY score, m.id
 			LIMIT ?
 		`, args
@@ -1931,7 +1932,7 @@ func memoryLexicalQuery(d sqldialect.Dialect, query, bucketID string, limit int)
 			SELECT ` + columns + `, 0 as score
 			FROM messages m
 			JOIN sessions s ON s.id = m.session_id
-			WHERE m.content LIKE ? ESCAPE '\' AND m.session_id = ?
+			WHERE m.content LIKE ? ESCAPE '\' AND m.session_id = ?` + reviewGate + `
 			ORDER BY m.id
 			LIMIT ?
 		`, []any{core.SubstringPattern(query), bucketID, limit}
@@ -1944,7 +1945,7 @@ func memoryLexicalQuery(d sqldialect.Dialect, query, bucketID string, limit int)
 		FROM ` + index + `
 		JOIN messages m ON m.rowid = ` + index + `.rowid
 		JOIN sessions s ON s.id = m.session_id
-		WHERE ` + index + ` MATCH ? AND m.session_id = ?
+		WHERE ` + index + ` MATCH ? AND m.session_id = ?` + reviewGate + `
 		ORDER BY score
 		LIMIT ?
 	`, []any{query, bucketID, limit}
