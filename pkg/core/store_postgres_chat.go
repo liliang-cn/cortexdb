@@ -19,6 +19,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/liliang-cn/cortexdb/v2/internal/memorygate"
+	"github.com/liliang-cn/cortexdb/v2/pkg/sqldialect"
 )
 
 // CreateSession creates a new chat session.
@@ -170,11 +173,15 @@ func (s *PostgresStore) searchChatHistoryScored(ctx context.Context, queryVec []
 		return []ScoredMessage{}, nil
 	}
 
+	var gate string
+	if memorygate.Enabled(ctx) {
+		gate = memorygate.Clause(sqldialect.For(sqldialect.Postgres), "metadata")
+	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, session_id, role, content, vector, metadata, created_at,
 		       1 - (vector <=> $1) AS score
 		FROM messages
-		WHERE session_id = $2 AND vector IS NOT NULL
+		WHERE session_id = $2 AND vector IS NOT NULL`+gate+`
 		-- created_at breaks ties so a tied pair does not come back in a
 		-- different order on every call. SQLite's tie order is insertion
 		-- order, which is what this reproduces.

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/liliang-cn/cortexdb/v2/internal/memorygate"
 	"github.com/liliang-cn/cortexdb/v2/pkg/core"
 )
 
@@ -16,13 +17,13 @@ import (
 // as it came and never read. The leading underscore marks the engine's
 // keys, as _expires_at and importflow's _table do.
 const (
-	reviewStatusKey = "_review_status"
+	reviewStatusKey = memorygate.StatusKey
 	reviewedByKey   = "_reviewed_by"
 	reviewedAtKey   = "_reviewed_at"
 
-	ReviewProposed = "proposed"
+	ReviewProposed = memorygate.Proposed
 	ReviewAccepted = "accepted"
-	ReviewRejected = "rejected"
+	ReviewRejected = memorygate.Rejected
 )
 
 // ReviewGateNote is the sentence every tool that mentions the gate carries:
@@ -205,8 +206,7 @@ func (db *DB) memoryReviewGateClause(metadataColumn string) string {
 	if !db.reviewGate {
 		return ""
 	}
-	status := db.Dialect().JSONTextGuarded(metadataColumn, reviewStatusKey)
-	return ` AND (` + status + ` IS NULL OR ` + status + ` NOT IN ('` + ReviewProposed + `', '` + ReviewRejected + `'))`
+	return memorygate.Clause(db.Dialect(), metadataColumn)
 }
 
 // storedMetadata is a record's metadata, or nil for no record.
