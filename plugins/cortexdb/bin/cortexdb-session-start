@@ -11,6 +11,8 @@
 # the user declined CortexDB.
 set -eu
 
+[ "${CORTEXDB_LLM_SUBPROCESS:-}" = "1" ] && exit 0
+
 cache_root="${XDG_CACHE_HOME:-$HOME/.cache}/cortexdb"
 sentinel="${cache_root}/autorecall"
 
