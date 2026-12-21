@@ -2,6 +2,32 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.186.0] - 2026-12-21
+
+### Added
+
+- **Local agent CLI LLM backends (`cli://agy`, `cli://claude`, `cli://codex`)** (#316, closes #315):
+  - Added `cli://` support in `CORTEXDB_LLM_BASE_URL` so `--capture-session` and `--organize` can invoke already-authenticated local agent CLIs (`agy --print`, `claude -p`, `codex exec`) instead of requiring a separate paid API key.
+  - Added `CORTEXDB_LLM_SUBPROCESS=1` recursion guards to all CortexDB plugin hook scripts (`cortexdb-agy-hook`, `cortexdb-recall`, `cortexdb-session-start`, `cortexdb-session-end`, `cortexdb-file-context`) so child CLI invocations never re-trigger hooks or corrupt memory capture.
+- **Scoped entity `node_type` per collection** (#309, closes #306):
+  - Scoped reads now serve the entity `node_type` recorded by a permitted collection rather than leaking types written by other collections.
+- **Unified release version script** (`scripts/bump-version.sh`):
+  - Added `scripts/bump-version.sh` to bump and validate `version.go`, all plugin manifests, marketplace files, lockfiles, and docs from a single command, and wired `./scripts/bump-version.sh --check` into CI.
+
+### Performance
+
+- **Full-stack performance optimization across vector indexes, storage, graph, recall, and HTTP/RPC** (#308):
+  - **Vector indexes & encoding (`pkg/index`, `pkg/quantization`, `internal/encoding`)**: dense `uint32` HNSW indexing, pooled generation-stamped visited arrays, value-slice heaps, cached inverse norms, compact binary snapshots (`CHNSW1\x00\x00` with legacy `gob` fallback), O(N) insertion-order HNSW deletes with high-deletion recall recovery, O(N·K·D) k-means++ and swap-with-last `Delete` in `IVFIndex`, and zero-alloc `DecodeVectorInto`.
+  - **Core SQLite & PostgreSQL storage (`pkg/core`)**: non-blocking `writeTurn.take` fast path and `context.AfterFunc` cancellation in `sqlite_writelock.go`, commit-ordered index sync via `ReserveIndexSync`, batch collection lookup deduplication, multi-row PostgreSQL `UpsertBatch`, composite/partial SQLite indexes, two-phase linear search, cached-vector `SearchMessagesByUser`, and resilient batch-closed `StreamSearch`.
+  - **Graph, GraphFlow & API (`pkg/graph`, `pkg/graphflow`, `pkg/httpapi`, `pkg/rpcserver`)**: trigger-versioned `kg_namespaces` cache, SPO/POS `kg_triples` composite indexes, trigger-logged incremental node HNSW change log (replacing full rebuilds on cross-handle writes), frontier-batched covering-index traversals, Union-Find `GetGraphStatistics`, `(nodeType, firstRune)` fuzzy blocking in `graphflow`, single-pass confined-key request authorization in `httpapi`, and `sync.Once` `ListTools` caching.
+  - **Recall, memory & `agentmem` (`pkg/cortexdb`, `pkg/agentmem`)**: in-memory graph-versioned `lexicalAliasIndex` cache, batched `collectGraphFacts` and per-request `documentSummariesBatch` memoization, single-lead-chunk title rescue, CJK corpus stats cache, lock-free FTS5 pending probes, concurrent panic-safe `SearchMemory`/`SearchKnowledge` in `KnowledgeMemory.Recall`, and batched `agentmem` side-table loads.
+
+### Fixed
+
+- **Review-gate filtering before candidate limits** (#312, #314, closes #311, #313): applied `review_status` gating before lexical, CJK, vector, and graph memory candidate `LIMIT`s so unapproved or rejected memories cannot crowd out approved recall hits.
+- **Engine-owned entity `collections` metadata** (#312, closes #310): treated `collections` as engine-owned on entity writes without stored chunks so callers cannot spoof or overwrite collection scoping.
+- **Weighted neighbor tie-breaking** (#307): weighted `Neighbors` results that tie on score now rank deterministically by the edges contributing to that score.
+
 ## [2.185.0] - 2026-12-16
 
 ### Added
