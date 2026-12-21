@@ -1,0 +1,86 @@
+name: Publish Homebrew & WinGet
+
+# Manual escape hatch to re-publish an existing release tag to Homebrew tap
+# (liliang-cn/homebrew-tap) and/or WinGet (microsoft/winget-pkgs) without
+# re-running the full Go test & cross-compile matrix.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish (e.g. v2.186.0)'
+        required: true
+        type: string
+      homebrew:
+        description: 'Update liliang-cn/homebrew-tap Formula/cortexdb.rb'
+        required: false
+        default: true
+        type: boolean
+      winget:
+        description: 'Submit WinGet PR via winget-releaser'
+        required: false
+        default: true
+        type: boolean
+
+jobs:
+  homebrew:
+    name: Update Homebrew tap (${{ inputs.tag }})
+    if: ${{ inputs.homebrew }}
+    runs-on: ubuntu-latest
+    env:
+      TAP_TOKEN: ${{ secrets.TAP_TOKEN }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Update Formula/cortexdb.rb
+        if: ${{ env.TAP_TOKEN != '' }}
+        env:
+          GH_TOKEN: ${{ secrets.TAP_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p dl
+          gh release download "$TAG" --repo "${{ github.repository }}" -D dl \
+            -p 'cortexdb-darwin-*.sha256' \
+            -p 'cortexdb-linux-*.sha256' \
+            -p 'cortexdb-mcp-darwin-*.sha256' \
+            -p 'cortexdb-mcp-linux-*.sha256' \
+            -p 'cortexdb-grpc_darwin_*.tar.gz.sha256' \
+            -p 'cortexdb-grpc_linux_*.tar.gz.sha256'
+
+          git clone --depth 1 \
+            "https://x-access-token:${GH_TOKEN}@github.com/liliang-cn/homebrew-tap.git" tap
+
+          VER="${TAG#v}"
+          python3 scripts/render-homebrew-formula.py "$VER" dl tap/Formula/cortexdb.rb
+
+          grep -qF "version \"$VER\"" tap/Formula/cortexdb.rb
+          grep -qF "download/v$VER/cortexdb-darwin-arm64" tap/Formula/cortexdb.rb
+
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git diff --quiet; then
+            echo "Formula/cortexdb.rb is already at $VER"
+            exit 0
+          fi
+          git add Formula/cortexdb.rb
+          git commit -m "cortexdb $VER"
+          git push
+
+  winget:
+    name: Submit WinGet update (${{ inputs.tag }})
+    if: ${{ inputs.winget }}
+    runs-on: ubuntu-latest
+    env:
+      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+    steps:
+      - name: Publish to winget-pkgs
+        if: ${{ env.WINGET_TOKEN != '' }}
+        uses: vedantmgoyal9/winget-releaser@v2
+        with:
+          identifier: liliang-cn.CortexDB
+          release-tag: ${{ inputs.tag }}
+          installers-regex: 'cortexdb-windows-(amd64|arm64)\.zip$'
+          fork-user: liliang-cn
+          token: ${{ secrets.WINGET_TOKEN }}

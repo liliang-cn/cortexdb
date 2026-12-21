@@ -41,6 +41,16 @@ Go:
 go get github.com/liliang-cn/cortexdb/v2
 ```
 
+CLI, MCP server, and gRPC server binaries (`cortexdb`, `cortexdb-mcp-stdio`, `cortexdb-grpc`):
+
+```sh
+# macOS / Linux (Homebrew)
+brew install liliang-cn/tap/cortexdb
+
+# Windows (WinGet)
+winget install liliang-cn.CortexDB
+```
+
 Also for [DeepSeek Harness](plugins/dsh-cortexdb-memory/README.md), [Obsidian](plugins/obsidian-cortexdb/README.md), and Rust, Python and Node clients (`cortexdb-client`).
 
 ## What you get

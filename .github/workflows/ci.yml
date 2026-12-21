@@ -286,6 +286,15 @@ jobs:
           # The cortexdb command line — the same commands, for a shell
           go build -trimpath -ldflags="-s -w" -o "dist/cortexdb-${GOOS}-${GOARCH}${ext}" ./cmd/cortexdb
           (cd dist && shasum -a 256 "cortexdb-${GOOS}-${GOARCH}${ext}" > "cortexdb-${GOOS}-${GOARCH}${ext}.sha256")
+          # Windows portable bundle zip for WinGet (includes cortexdb, cortexdb-mcp-stdio, cortexdb-grpc)
+          if [ "$GOOS" = "windows" ]; then
+            mkdir -p dist/winpkg
+            cp "dist/cortexdb-${GOOS}-${GOARCH}.exe" dist/winpkg/cortexdb.exe
+            cp "dist/cortexdb-mcp-${GOOS}-${GOARCH}.exe" dist/winpkg/cortexdb-mcp-stdio.exe
+            cp "dist/cortexdb-grpc.exe" dist/winpkg/cortexdb-grpc.exe
+            (cd dist/winpkg && zip -q "../cortexdb-windows-${GOARCH}.zip" cortexdb.exe cortexdb-mcp-stdio.exe cortexdb-grpc.exe)
+            (cd dist && shasum -a 256 "cortexdb-windows-${GOARCH}.zip" > "cortexdb-windows-${GOARCH}.zip.sha256")
+          fi
 
       - name: Upload release assets
         uses: softprops/action-gh-release@v2
@@ -297,6 +306,16 @@ jobs:
             dist/cortexdb-mcp-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.goos == 'windows' && '.exe' || '' }}.sha256
             dist/cortexdb-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.goos == 'windows' && '.exe' || '' }}
             dist/cortexdb-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.goos == 'windows' && '.exe' || '' }}.sha256
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Upload Windows portable zip bundle
+        if: matrix.goos == 'windows'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/cortexdb-windows-${{ matrix.goarch }}.zip
+            dist/cortexdb-windows-${{ matrix.goarch }}.zip.sha256
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -332,3 +351,67 @@ jobs:
             plugins/obsidian-cortexdb/dist/cortexdb-obsidian.zip.sha256
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  release-homebrew:
+    needs: [release, release-sidecar]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    env:
+      TAP_TOKEN: ${{ secrets.TAP_TOKEN }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Update liliang-cn/homebrew-tap
+        if: ${{ env.TAP_TOKEN != '' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.TAP_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p dl
+          gh release download "$TAG" --repo "${{ github.repository }}" -D dl \
+            -p 'cortexdb-darwin-*.sha256' \
+            -p 'cortexdb-linux-*.sha256' \
+            -p 'cortexdb-mcp-darwin-*.sha256' \
+            -p 'cortexdb-mcp-linux-*.sha256' \
+            -p 'cortexdb-grpc_darwin_*.tar.gz.sha256' \
+            -p 'cortexdb-grpc_linux_*.tar.gz.sha256'
+
+          git clone --depth 1 \
+            "https://x-access-token:${GH_TOKEN}@github.com/liliang-cn/homebrew-tap.git" tap
+
+          VER="${TAG#v}"
+          python3 scripts/render-homebrew-formula.py "$VER" dl tap/Formula/cortexdb.rb
+
+          grep -qF "version \"$VER\"" tap/Formula/cortexdb.rb
+          grep -qF "download/v$VER/cortexdb-darwin-arm64" tap/Formula/cortexdb.rb
+
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git diff --quiet; then
+            echo "Formula/cortexdb.rb is already at $VER"
+            exit 0
+          fi
+          git add Formula/cortexdb.rb
+          git commit -m "cortexdb $VER"
+          git push
+
+  release-winget:
+    needs: [release, release-sidecar]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    env:
+      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+    steps:
+      - name: Publish to winget-pkgs
+        if: ${{ env.WINGET_TOKEN != '' }}
+        continue-on-error: true
+        uses: vedantmgoyal9/winget-releaser@v2
+        with:
+          identifier: liliang-cn.CortexDB
+          installers-regex: 'cortexdb-windows-(amd64|arm64)\.zip$'
+          fork-user: liliang-cn
+          token: ${{ secrets.WINGET_TOKEN }}
