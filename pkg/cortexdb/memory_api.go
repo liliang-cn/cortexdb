@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/liliang-cn/cortexdb/v2/internal/memorygate"
 	"github.com/liliang-cn/cortexdb/v2/pkg/core"
 	"github.com/liliang-cn/cortexdb/v2/pkg/graph"
 	"github.com/liliang-cn/cortexdb/v2/pkg/observability"
@@ -528,7 +529,11 @@ func (db *DB) searchMemory(ctx context.Context, req MemorySearchRequest, recordR
 			// below the raw-similarity cut is exactly the one importance or
 			// recency should be able to lift into view.
 			doneVector := observability.Time(ctx, "vector")
-			scored, searchErr := db.store.SearchChatHistoryScored(ctx, queryVec, bucketID, req.TopK*4)
+			vectorCtx := ctx
+			if db.reviewGate {
+				vectorCtx = memorygate.With(ctx)
+			}
+			scored, searchErr := db.store.SearchChatHistoryScored(vectorCtx, queryVec, bucketID, req.TopK*4)
 			doneVector()
 			if searchErr != nil {
 				slog.Warn("cortexdb: memory semantic search fallback to lexical", observability.LogArgs(ctx, "err", searchErr)...)
@@ -1389,7 +1394,7 @@ func (db *DB) searchMemoryGraph(ctx context.Context, bucketID string, entityName
 		topK = 5
 	}
 
-	query, args := memoryGraphQuery(db.Dialect(), nodeIDs)
+	query, args := db.memoryGraphQuery(nodeIDs)
 	rows, err := db.query(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("search memory graph: %w", err)
@@ -1987,12 +1992,22 @@ func memoryRecallCount(metadata map[string]any) int {
 // compares by the database collation, under which en_US and the like set
 // punctuation aside, and no "memory:..." id falls between 'memory:' and
 // 'memory;'. There the range is compared under "C".
-func memoryGraphQuery(d sqldialect.Dialect, nodeIDs []string) (string, []any) {
+func (db *DB) memoryGraphQuery(nodeIDs []string) (string, []any) {
 	placeholders, args := sqlPlaceholders(nodeIDs)
 	args = append(args, memoryGraphNodePrefix, memoryGraphNodeEnd)
 	from := "from_node_id"
-	if d != nil && d.Kind() == sqldialect.Postgres {
+	if db.Dialect().Kind() == sqldialect.Postgres {
 		from = `from_node_id COLLATE "C"`
+	}
+	// Hidden nodes must not consume the mention-ranked candidate cap.
+	var having string
+	if gate := db.memoryReviewGateClause("m.metadata"); gate != "" {
+		having = `
+		HAVING EXISTS (
+			SELECT 1 FROM messages m
+			WHERE m.id = substr(from_node_id, ?)` + gate + `
+		)`
+		args = append(args, len(memoryGraphNodePrefix)+1)
 	}
 	return `
 		SELECT from_node_id, COUNT(DISTINCT to_node_id)
@@ -2000,7 +2015,7 @@ func memoryGraphQuery(d sqldialect.Dialect, nodeIDs []string) (string, []any) {
 		WHERE to_node_id IN (` + placeholders + `)
 		  AND ` + from + ` >= ? AND ` + from + ` < ?
 		  AND COALESCE(edge_type, '') = 'mentions'
-		GROUP BY from_node_id
+		GROUP BY from_node_id` + having + `
 		ORDER BY COUNT(DISTINCT to_node_id) DESC, from_node_id
 	`, args
 }

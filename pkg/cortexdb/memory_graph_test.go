@@ -156,7 +156,7 @@ func TestMemoryGraphRecallReadsOnlyTheMemoryEdgesOfTheNamedEntities(t *testing.T
 	}
 	// From three entities on, SQLite weighed one pass over the edge-type
 	// index against a lookup per entity, and took the pass.
-	query, args := memoryGraphQuery(db.Dialect(), []string{"entity:a", "entity:b", "entity:c", "entity:d"})
+	query, args := db.memoryGraphQuery([]string{"entity:a", "entity:b", "entity:c", "entity:d"})
 	rows, err := db.SQL().QueryContext(ctx, "EXPLAIN QUERY PLAN "+query, args...)
 	if err != nil {
 		t.Fatal(err)

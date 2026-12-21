@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/liliang-cn/cortexdb/v2/internal/encoding"
+	"github.com/liliang-cn/cortexdb/v2/internal/memorygate"
+	"github.com/liliang-cn/cortexdb/v2/pkg/sqldialect"
 )
 
 // Session represents a chat session or conversation thread
@@ -196,25 +198,57 @@ func (s *SQLiteStore) SearchChatHistoryScored(ctx context.Context, queryVec []fl
 	}
 
 	sort.SliceStable(candidates, func(i, j int) bool { return candidates[i].score > candidates[j].score })
-	if len(candidates) > limit {
-		candidates = candidates[:max(limit, 0)]
+	limit = min(max(limit, 0), len(candidates))
+	var gate string
+	if memorygate.Enabled(ctx) {
+		gate = memorygate.Clause(sqldialect.For(sqldialect.SQLite), "metadata")
 	}
-	if len(candidates) == 0 {
-		return []ScoredMessage{}, nil
+	result := make([]ScoredMessage, 0, limit)
+	// Review status can change without invalidating the vector cache. Check
+	// it when loading the ranked rows, continuing only if the gate left gaps.
+	batchSize := limit
+	for len(candidates) > 0 && len(result) < limit {
+		batch := candidates[:min(batchSize, len(candidates))]
+		candidates = candidates[len(batch):]
+		args := make([]any, len(batch))
+		for i, c := range batch {
+			args[i] = c.id
+		}
+		byID, err := s.loadScoredMessages(ctx, args, gate)
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range batch {
+			msg := byID[c.id]
+			if msg == nil {
+				continue
+			}
+			msg.Vector = append([]float32(nil), c.vector...) // the cache's copy stays the cache's
+			result = append(result, ScoredMessage{Message: msg, Score: c.score})
+			if len(result) == limit {
+				break
+			}
+		}
+		if gate == "" {
+			break
+		}
+		// Avoid one query per tiny pool on long runs of hidden rows.
+		batchSize = min(512, 2*batchSize)
 	}
+	return result, nil
+}
 
-	placeholders := make([]string, len(candidates))
-	args := make([]any, len(candidates))
-	for i, c := range candidates {
-		placeholders[i] = "?"
-		args[i] = c.id
-	}
-	full, err := s.db.QueryContext(ctx, `SELECT id, session_id, role, content, metadata, created_at FROM messages WHERE id IN (`+strings.Join(placeholders, ",")+`)`, args...)
+func (s *SQLiteStore) loadScoredMessages(ctx context.Context, args []any, gate string) (map[string]*Message, error) {
+	placeholders := strings.Repeat(",?", len(args))[1:]
+	full, err := s.db.QueryContext(ctx, `
+		SELECT id, session_id, role, content, metadata, created_at
+		FROM messages
+		WHERE id IN (`+placeholders+`)`+gate, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer full.Close()
-	byID := make(map[string]*Message, len(candidates))
+	byID := make(map[string]*Message, len(args))
 	for full.Next() {
 		var msg Message
 		var metadataJSON []byte
@@ -226,20 +260,7 @@ func (s *SQLiteStore) SearchChatHistoryScored(ctx context.Context, queryVec []fl
 		}
 		byID[msg.ID] = &msg
 	}
-	if err := full.Err(); err != nil {
-		return nil, err
-	}
-
-	result := make([]ScoredMessage, 0, len(candidates))
-	for _, c := range candidates {
-		msg, ok := byID[c.id]
-		if !ok {
-			continue // deleted between the passes
-		}
-		msg.Vector = append([]float32(nil), c.vector...) // the cache's copy stays the cache's
-		result = append(result, ScoredMessage{Message: msg, Score: c.score})
-	}
-	return result, nil
+	return byID, full.Err()
 }
 
 // SearchChatHistory returns the messages alone, for callers that never needed
