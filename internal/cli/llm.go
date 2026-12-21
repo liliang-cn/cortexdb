@@ -18,19 +18,30 @@ import (
 // stays fully deterministic (the default). Wiring an LLM here is what turns the
 // noisy deterministic entity extraction into clean, typed graph distillation.
 //
-//	CORTEXDB_LLM_BASE_URL  chat endpoint base (enables it). A bare Ollama host
-//	                       (e.g. http://localhost:11434) uses the native
-//	                       /api/chat API with think:false — fast and well-formed
-//	                       JSON for reasoning models like qwen3.5. A /v1 base
-//	                       (e.g. http://localhost:11434/v1 or a hosted provider)
-//	                       uses OpenAI-compatible /chat/completions.
-//	CORTEXDB_LLM_MODEL     model name (default qwen3.5)
+//	CORTEXDB_LLM_BASE_URL  chat endpoint base (enables it):
+//	                       - A bare Ollama host (e.g. http://localhost:11434)
+//	                         uses the native /api/chat API with think:false.
+//	                       - A /v1 base (e.g. http://localhost:11434/v1 or a
+//	                         hosted provider) uses OpenAI-compatible
+//	                         /chat/completions.
+//	                       - A cli:// URI (cli://agy, cli://claude, cli://codex)
+//	                         invokes that local agent CLI in non-interactive
+//	                         print mode with CORTEXDB_LLM_SUBPROCESS=1 set so
+//	                         CortexDB hooks do not recurse.
+//	CORTEXDB_LLM_MODEL     model name (default qwen3.5 for HTTP; CLI default
+//	                       when unset for cli:// backends)
 //	CORTEXDB_LLM_API_KEY   bearer token for the OpenAI-compatible path (optional;
-//	                       Ollama needs none)
+//	                       Ollama and cli:// need none)
+//	CORTEXDB_LLM_EFFORT    optional reasoning effort for cli:// backends (default
+//	                       "low" for agy)
+//	CORTEXDB_LLM_CLI_BIN   optional override binary path for cli:// backends
 func newOrganizeLLM() graphflow.JSONGenerator {
 	baseURL := firstEnv("CORTEXDB_LLM_BASE_URL", "CORTEXDB_LLM_URL")
 	if baseURL == "" {
 		return nil
+	}
+	if llm := newCLILLM(baseURL); llm != nil {
+		return llm
 	}
 	return &chatLLM{
 		baseURL: strings.TrimRight(baseURL, "/"),

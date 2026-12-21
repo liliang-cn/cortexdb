@@ -14,6 +14,12 @@
 # Always exits 0 with valid JSON so it never blocks a conversation turn.
 set -eu
 
+# Never fire CortexDB hooks inside a CLI LLM subprocess spawned for distillation.
+if [ "${CORTEXDB_LLM_SUBPROCESS:-}" = "1" ]; then
+  printf '{}\n'
+  exit 0
+fi
+
 if ! command -v python3 >/dev/null 2>&1; then
   printf '{}\n'
   exit 0
@@ -39,6 +45,8 @@ WANTED_ENV = (
     "CORTEXDB_LLM_URL",
     "CORTEXDB_LLM_MODEL",
     "CORTEXDB_LLM_API_KEY",
+    "CORTEXDB_LLM_EFFORT",
+    "CORTEXDB_LLM_CLI_BIN",
     "CORTEXDB_EMBED_BASE_URL",
     "CORTEXDB_EMBED_MODEL",
     "CORTEXDB_EMBED_DIM",

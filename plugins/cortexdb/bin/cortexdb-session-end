@@ -16,6 +16,8 @@
 #   cortexdb-session-end --enable   turn capture back on
 set -eu
 
+[ "${CORTEXDB_LLM_SUBPROCESS:-}" = "1" ] && exit 0
+
 cache_root="${XDG_CACHE_HOME:-$HOME/.cache}/cortexdb"
 sentinel="${cache_root}/autocapture"
 

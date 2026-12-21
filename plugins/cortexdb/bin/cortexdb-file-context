@@ -7,6 +7,7 @@
 # adds nothing. Follows the same on/off switch as auto-recall, and never blocks
 # or delays the tool beyond its own timeout.
 set -eu
+[ "${CORTEXDB_LLM_SUBPROCESS:-}" = "1" ] && exit 0
 cache_root="${XDG_CACHE_HOME:-$HOME/.cache}/cortexdb"
 case "$(cat "${cache_root}/autorecall" 2>/dev/null || true)" in
   on*) : ;;
