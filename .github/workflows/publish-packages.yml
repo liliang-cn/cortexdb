@@ -26,16 +26,19 @@ jobs:
     name: Update Homebrew tap (${{ inputs.tag }})
     if: ${{ inputs.homebrew }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     env:
+      TAP_DEPLOY_KEY: ${{ secrets.TAP_DEPLOY_KEY }}
       TAP_TOKEN: ${{ secrets.TAP_TOKEN }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
       - name: Update Formula/cortexdb.rb
-        if: ${{ env.TAP_TOKEN != '' }}
+        if: ${{ env.TAP_DEPLOY_KEY != '' || env.TAP_TOKEN != '' }}
         env:
-          GH_TOKEN: ${{ secrets.TAP_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
@@ -48,8 +51,17 @@ jobs:
             -p 'cortexdb-grpc_darwin_*.tar.gz.sha256' \
             -p 'cortexdb-grpc_linux_*.tar.gz.sha256'
 
-          git clone --depth 1 \
-            "https://x-access-token:${GH_TOKEN}@github.com/liliang-cn/homebrew-tap.git" tap
+          if [ -n "${TAP_DEPLOY_KEY:-}" ]; then
+            keyfile=$(mktemp)
+            trap 'rm -f "$keyfile"' EXIT
+            printf '%s\n' "$TAP_DEPLOY_KEY" > "$keyfile"
+            chmod 600 "$keyfile"
+            export GIT_SSH_COMMAND="ssh -i $keyfile -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+            git clone --depth 1 git@github.com:liliang-cn/homebrew-tap.git tap
+          else
+            git clone --depth 1 \
+              "https://x-access-token:${TAP_TOKEN}@github.com/liliang-cn/homebrew-tap.git" tap
+          fi
 
           VER="${TAG#v}"
           python3 scripts/render-homebrew-formula.py "$VER" dl tap/Formula/cortexdb.rb
