@@ -1,9 +1,9 @@
 # CortexDB
 
-> CortexDB is an open-source, pure-Go library that keeps an AI agent's memory and knowledge in one SQLite file: vectors, FTS5 full-text search, RAG knowledge, scoped agent memory, and an RDF 1.2 knowledge graph with SPARQL, RDFS and OWL 2 RL inference, SHACL validation and read-only Cypher. It works without an embedding model, exposes 80+ tools over MCP, ships as a Claude Code, Codex, Grok Build, Cursor and Pi plugin, a DeepSeek Harness plugin and an Obsidian plugin, and serves the same brain over gRPC with Rust, Python and Node.js clients. MIT licensed. Latest version: v2.187.0 (2026-12-24).
+> CortexDB is an open-source, pure-Go library that keeps an AI agent's memory and knowledge in one SQLite file: vectors, FTS5 full-text search, RAG knowledge, scoped agent memory, and an RDF 1.2 knowledge graph with SPARQL, RDFS and OWL 2 RL inference, SHACL validation and read-only Cypher. It works without an embedding model, exposes 80+ tools over MCP, ships as a Claude Code, Codex, Grok Build, Cursor and Pi plugin, a DeepSeek Harness plugin and an Obsidian plugin, and serves the same brain over gRPC with Rust, Python and Node.js clients. MIT licensed. Latest version: v2.188.0 (2026-12-24).
 
 Key facts:
-- Module: github.com/liliang-cn/cortexdb/v2 (Go 1.25+, no CGO — modernc.org/sqlite)
+- Module: github.com/liliang-cn/cortexdb/v2 (Go 1.26+, no CGO — modernc.org/sqlite)
 - Storage: one SQLite file by default; a postgres:// DSN runs the same brain on PostgreSQL + pgvector
 - Models are optional: CortexDB never imports an LLM SDK. Without an embedder, retrieval is lexical (FTS5 with CJK bigrams, so whole-sentence Chinese and Japanese questions work) and the entity graph is still built
 - Retrieval modes: lexical, vector, hybrid, graph, ppr (Personalized PageRank, HippoRAG 2 style) and auto; lanes fuse by rank
