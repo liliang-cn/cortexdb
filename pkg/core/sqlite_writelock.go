@@ -169,6 +169,7 @@ func (c *queuedConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver
 	if err := c.turn.take(ctx); err != nil {
 		return nil, err
 	}
+	c.reloadSchema()
 	tx, err := c.beginTx(ctx, opts)
 	if err != nil {
 		c.turn.give()
@@ -298,17 +299,26 @@ const maxSchemaRetries = 20
 func (c *queuedConn) retrySchema(ctx context.Context, read bool, run func() (driver.Rows, error)) (driver.Rows, error) {
 	rows, err := run()
 	for i := 0; read && i < maxSchemaRetries && isSchemaChanged(err) && ctx.Err() == nil; i++ {
-		c.reloadSchema(ctx)
+		c.reloadSchema()
 		rows, err = run()
 	}
 	return rows, err
 }
 
-// reloadSchema has the connection read the schema again, by reading an ordinary
-// table. Without it the retry starts from the copy that was out of date, meets
-// the same change inside the full-text table and fails the same way.
-func (c *queuedConn) reloadSchema(ctx context.Context) {
-	rows, err := c.Conn.(driver.QueryerContext).QueryContext(ctx, "SELECT 1 FROM sqlite_schema LIMIT 1", nil)
+// reloadSchema has the connection read the schema again if another one changed
+// it, by reading an ordinary table, which SQLite checks and prepares again by
+// itself. Statements on full-text tables cannot be left to find the change:
+//   - a search would start its retry from the copy that was out of date, meet
+//     the change inside the full-text table and fail the same way;
+//   - a write to a table whose triggers fill a full-text table, on a connection
+//     that has searched before, fails with "no such table: messages".
+//
+// Writes call it once they have their turn, when no other connection of this
+// process can change the schema before they run, and before BEGIN, so the
+// transaction does not start with a snapshot it has only read from. An error
+// is left for the statement itself to meet.
+func (c *queuedConn) reloadSchema() {
+	rows, err := c.Conn.(driver.QueryerContext).QueryContext(context.Background(), "SELECT 1 FROM sqlite_schema LIMIT 1", nil)
 	if err == nil {
 		_ = rows.Close()
 	}
@@ -329,6 +339,7 @@ func (c *queuedConn) turnFor(ctx context.Context, writes bool) (func(), error) {
 	if err := c.turn.take(ctx); err != nil {
 		return nil, err
 	}
+	c.reloadSchema()
 	var once sync.Once
 	return func() { once.Do(c.turn.give) }, nil
 }
