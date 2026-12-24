@@ -247,6 +247,9 @@ func buildSQLFromFilter(filter *FilterExpression, paramIndex *int, metaCol strin
 	}
 
 	params := []interface{}{}
+	// The field sits inside the quotes of a JSON path, and a doubled quote is
+	// the only thing it needs to stay there.
+	field := strings.ReplaceAll(filter.Field, "'", "''")
 
 	switch filter.Operator {
 	case FilterAND:
@@ -274,38 +277,38 @@ func buildSQLFromFilter(filter *FilterExpression, paramIndex *int, metaCol strin
 	case FilterEQ:
 		*paramIndex++
 		params = append(params, filter.Value)
-		return fmt.Sprintf("json_extract(%s, '$.%s') = ?", metaCol, filter.Field), params
+		return fmt.Sprintf("json_extract(%s, '$.%s') = ?", metaCol, field), params
 
 	case FilterNE:
 		*paramIndex++
 		params = append(params, filter.Value)
-		return fmt.Sprintf("json_extract(%s, '$.%s') != ?", metaCol, filter.Field), params
+		return fmt.Sprintf("json_extract(%s, '$.%s') != ?", metaCol, field), params
 
 	case FilterGT:
 		*paramIndex++
 		params = append(params, filter.Value)
-		return fmt.Sprintf("CAST(json_extract(%s, '$.%s') AS REAL) > ?", metaCol, filter.Field), params
+		return fmt.Sprintf("CAST(json_extract(%s, '$.%s') AS REAL) > ?", metaCol, field), params
 
 	case FilterGTE:
 		*paramIndex++
 		params = append(params, filter.Value)
-		return fmt.Sprintf("CAST(json_extract(%s, '$.%s') AS REAL) >= ?", metaCol, filter.Field), params
+		return fmt.Sprintf("CAST(json_extract(%s, '$.%s') AS REAL) >= ?", metaCol, field), params
 
 	case FilterLT:
 		*paramIndex++
 		params = append(params, filter.Value)
-		return fmt.Sprintf("CAST(json_extract(%s, '$.%s') AS REAL) < ?", metaCol, filter.Field), params
+		return fmt.Sprintf("CAST(json_extract(%s, '$.%s') AS REAL) < ?", metaCol, field), params
 
 	case FilterLTE:
 		*paramIndex++
 		params = append(params, filter.Value)
-		return fmt.Sprintf("CAST(json_extract(%s, '$.%s') AS REAL) <= ?", metaCol, filter.Field), params
+		return fmt.Sprintf("CAST(json_extract(%s, '$.%s') AS REAL) <= ?", metaCol, field), params
 
 	case FilterBETWEEN:
 		values := filter.Value.([]interface{})
 		*paramIndex += 2
 		params = append(params, values[0], values[1])
-		return fmt.Sprintf("CAST(json_extract(%s, '$.%s') AS REAL) BETWEEN ? AND ?", metaCol, filter.Field), params
+		return fmt.Sprintf("CAST(json_extract(%s, '$.%s') AS REAL) BETWEEN ? AND ?", metaCol, field), params
 
 	case FilterIN:
 		values := filter.Value.([]interface{})
@@ -316,12 +319,12 @@ func buildSQLFromFilter(filter *FilterExpression, paramIndex *int, metaCol strin
 			params = append(params, v)
 		}
 		return fmt.Sprintf("json_extract(%s, '$.%s') IN (%s)",
-			metaCol, filter.Field, strings.Join(placeholders, ",")), params
+			metaCol, field, strings.Join(placeholders, ",")), params
 
 	case FilterLIKE:
 		*paramIndex++
 		params = append(params, filter.Value)
-		return fmt.Sprintf("json_extract(%s, '$.%s') LIKE ?", metaCol, filter.Field), params
+		return fmt.Sprintf("json_extract(%s, '$.%s') LIKE ?", metaCol, field), params
 
 	default:
 		return "", nil
