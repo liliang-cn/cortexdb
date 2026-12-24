@@ -8,13 +8,21 @@ All notable changes to this project will be documented in this file.
 
 - **`/debug/vars` no longer gives out the bearer token.** With `-http-addr`, `cortexdb-grpc` served `/metrics` and `/debug/vars` without authentication, and `/debug/vars` includes the process arguments, `-token` among them. Both now need a key that is confined to nothing when a token or key file is set, and the arguments are left out. If you passed the token with `-token` and used `-http-addr`, replace the token. A Prometheus scraper now has to send it.
 - **A server with no token and no keys refuses to listen past loopback.** `-allow-no-auth` (`CORTEXDB_ALLOW_NO_AUTH=1`) keeps the old behaviour. The container image listens on `0.0.0.0`, so it needs a token or that setting.
+- **Field names in `SearchWithAdvancedFilter` are escaped (SQLite).** A filter field containing a quote could change the SQL. Only Go callers that pass field names from untrusted input were affected; the servers check or bind them.
+- **Dependencies and the Go toolchain are updated** (Go 1.27.5, `grpc`, `x/net`, `x/text`), which clears the known vulnerabilities in the released binaries.
 
 ### Added
 
 - **TLS on `cortexdb-grpc`**: `-tls-cert` and `-tls-key` (`CORTEXDB_TLS_CERT`, `CORTEXDB_TLS_KEY`) cover the gRPC and HTTP ports, and `-health` follows them. `rpcserver.Options.ServerOptions` passes gRPC server options through; `httpapi.GuardOperator` puts a handler behind the API's key policy.
 
+### Changed
+
+- **The module needs Go 1.26 or later**, as the patched `x/net` and `x/text` do.
+- gRPC and REST classify errors with the same rules.
+
 ### Fixed
 
+- **A schema change on one SQLite connection no longer fails work on another.** A search could fail with `vtable constructor failed: messages_fts`, and a write, such as a memory update soon after a store's first search, with `no such table: messages` (#244).
 - The HTTP port closes connections that are slow to send a request or sit idle.
 
 ## [2.187.0] - 2026-12-24

@@ -8,6 +8,12 @@ on:
   pull_request:
     branches: [ main ]
 
+# A new push to a pull request stops the run it replaces. Runs on main and on
+# tags always finish.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   # One name for the whole Go suite, so a branch rule and the release need not
   # know how it is split. It runs even when a part failed or was cancelled: a
@@ -67,9 +73,24 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: 'go.mod'
+          cache: false
 
+      # setup-go keeps one cache for all jobs, saved by whichever ends first, so
+      # it seldom holds the packages built for the race detector: two minutes of
+      # building SQLite in every part.
+      - name: Cache the race build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ runner.os }}-race-${{ hashFiles('go.mod', 'go.sum') }}-${{ matrix.part }}
+          restore-keys: |
+            ${{ runner.os }}-race-${{ hashFiles('go.mod', 'go.sum') }}-
+
+      # Databases in memory: the tests open thousands, and wait for the disk.
       - name: Test
-        run: ./scripts/test-part.sh ${{ matrix.part }} -race -timeout 45m -coverprofile=coverage.txt -covermode=atomic
+        run: TMPDIR=/dev/shm ./scripts/test-part.sh ${{ matrix.part }} coverage.txt
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v5
