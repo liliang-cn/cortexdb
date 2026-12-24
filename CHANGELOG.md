@@ -2,6 +2,37 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.187.0] - 2026-12-24
+
+### Added
+
+- **High-dimensional `halfvec` HNSW indexing (2001–4000 dimensions) on PostgreSQL**:
+  - `PostgresStore` (`pkg/core`) and `GraphStore` (`pkg/graph`) now detect pgvector >= 0.7 and build `(vector::halfvec(N)) halfvec_cosine_ops` HNSW expression indexes while keeping full float32 `vector(N)` storage and rescoring candidates with exact float32 cosine similarity (covering 3072-dim OpenAI / Gemini models; measured 5.4× faster P50 on 5k × 3072d with 99.5% Recall@10).
+- **Partial HNSW/halfvec/binary indexes on `messages.vector`**:
+  - `PostgresStore.Init` now creates `WHERE vector IS NOT NULL` partial vector indexes on `messages`, accelerating `SearchChatHistoryScored` and semantic memory recall on PostgreSQL (measured 6.8× faster P50 on a 10k-message session with 99.67% Recall@10).
+- **PostgreSQL HNSW index configuration & `IndexTypeFlat` support**:
+  - `PostgresStore.Init` now honors `HNSWConfig.M` / `EfConstruction` (`WITH (m = ..., ef_construction = ...)`) and skips ANN index creation when `IndexTypeFlat` is configured.
+- **Quantified PostgreSQL + pgvector benchmark suite** (`pkg/core/store_postgres_bench_test.go`, opt-in via `CORTEXDB_PG_BENCH=1` + `CORTEXDB_TEST_POSTGRES`).
+
+### Performance
+
+- **pgvector 0.8+ iterative HNSW scan for filtered queries (`internal/pgscan`)**:
+  - Detects installed pgvector version and enables `hnsw.iterative_scan = strict_order` alongside `hnsw.ef_search` on pgvector >= 0.8 for filtered vector searches (`Collection`, metadata `Filter`, ACL, `PreFilter`, `Facets`, `SearchChatHistoryScored`), replacing the blanket `SET LOCAL enable_indexscan = off` fallback (preserved for pgvector < 0.8 and uncapped / >1000 queries).
+- **Single-RTT `pgx/v5` pipelining & cached `collection_id` resolution**:
+  - Pipelines `BEGIN READ ONLY` + `set_config` + `SELECT` + `ROLLBACK` into a single network round-trip via `pgx.Batch` (with `*sql.Tx` fallback for non-pgx drivers), and skips the scan transaction wrapper for unfiltered `LIMIT <= 40` queries.
+  - Resolves collection names to cached integer `collection_id` values in `WHERE` clauses so PostgreSQL consults `pg_stats` to choose B-tree vs HNSW accurately (measured 3.2×–9.5× P50 speedups across filtered 20k × 384d searches at 99%–100% Recall@K).
+
+### Fixed
+
+- **PostgreSQL connection pool leak on `Close()` (`pkg/core/registry.go`, `pkg/core/store_postgres.go`)**:
+  - Stores created via `OpenStore` / `OpenBrainStore` (`cortexdb.Open("postgres://...")`) now track pool ownership (`ownsDB`) and close their `*sql.DB` pool on `Close()` (fixing connection exhaustion `SQLSTATE 53300: too many clients already`), while caller-owned pools passed to `NewPostgresStore` remain untouched.
+- **Concurrent `VectorDim` safety in `UpsertBatchWithAdapt` (`pkg/core/store_postgres_read.go`)**:
+  - Guarded `PostgresStore.config.VectorDim` reads and auto-detection writes with a mutex so concurrent `UpsertBatchWithAdapt`, `Config`, and `Stats` calls are race-free.
+- **PostgreSQL memory vector dimension healing (`pkg/cortexdb/memory_vector_heal.go`)**:
+  - `missingMemoryVectorClause` now checks `vector IS NULL OR vector_dims(vector) != ?` on PostgreSQL so mismatched memories in unconstrained `vector` columns (`Dimensions: 0`) are detected and re-embedded.
+- **Float32 vector literal formatting (`pkg/core/store_postgres.go`)**:
+  - `PgVectorLiteral` now formats with `strconv.FormatFloat(..., 'g', -1, 32)` for clean float32 round-tripping without float64 promotion noise.
+
 ## [2.186.0] - 2026-12-21
 
 ### Added
