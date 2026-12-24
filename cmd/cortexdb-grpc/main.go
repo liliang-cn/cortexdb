@@ -298,18 +298,19 @@ func httpMux(db *cortexdb.DB, metrics *observability.Registry, opts httpapi.Opti
 	if err != nil {
 		return nil, err
 	}
-	metricsPage, err := httpapi.GuardOperator(opts, metrics.Handler())
-	if err != nil {
-		return nil, err
-	}
-	vars, err := httpapi.GuardOperator(opts, expvarHandler())
+	// Group operator endpoints behind one GuardOperator so -keys creates a
+	// single KeySource for them instead of one per route.
+	opMux := http.NewServeMux()
+	opMux.Handle("/metrics", metrics.Handler())
+	opMux.Handle("/debug/vars", expvarHandler())
+	operator, err := httpapi.GuardOperator(opts, opMux)
 	if err != nil {
 		return nil, err
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/v1/", api)
-	mux.Handle("/metrics", metricsPage)
-	mux.Handle("/debug/vars", vars)
+	mux.Handle("/metrics", operator)
+	mux.Handle("/debug/vars", operator)
 	mux.Handle("/healthz", healthHandler(db, opts.DBPath))
 	return mux, nil
 }

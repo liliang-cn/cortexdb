@@ -23,20 +23,23 @@ trap 'rm -rf "$work"' EXIT
 # deal PACKAGE JOBS JOB: runs job JOB (from 0) of JOBS of the package's tests.
 deal() {
   local pkg=$1 of=$(($2 * procs)) job=$3 name=${1##*/} listed p names failed=0
-  local pids=()
+  local pids=() slots=()
   go test -c -race -cover -covermode=atomic -o "$work/$name.test" "$pkg"
   listed=$(cd "$pkg" && GOCOVERDIR=$work "$work/$name.test" -test.list '.*')
   for ((p = 0; p < procs; p++)); do
     # Every nth name in order: neighbours in a file tend to cost alike.
     names=$(grep -E '^(Test|Example|Fuzz)' <<<"$listed" | sort |
       awk -v n="$of" -v i=$((job * procs + p)) 'NR % n == i' | paste -sd '|' -)
-    [ -n "$names" ] || { echo "no tests for process $p of $part" >&2; return 1; }
+    [ -n "$names" ] || continue
     (cd "$pkg" && exec "$work/$name.test" -test.run "^(${names})\$" -test.timeout 30m \
       -test.coverprofile "$work/$name.$p.cover") >"$work/$name.$p.log" 2>&1 &
     pids+=($!)
+    slots+=($p)
   done
-  for ((p = 0; p < procs; p++)); do
-    if wait "${pids[p]}"; then
+  [ ${#pids[@]} -gt 0 ] || { echo "no tests for $pkg in $part" >&2; return 1; }
+  for ((idx = 0; idx < ${#pids[@]}; idx++)); do
+    p=${slots[idx]}
+    if wait "${pids[idx]}"; then
       echo "ok   $pkg $((p + 1))/$procs"
     else
       failed=1

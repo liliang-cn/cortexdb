@@ -169,7 +169,10 @@ func (c *queuedConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver
 	if err := c.turn.take(ctx); err != nil {
 		return nil, err
 	}
-	c.reloadSchema()
+	if err := c.reloadSchema(ctx); err != nil {
+		c.turn.give()
+		return nil, err
+	}
 	tx, err := c.beginTx(ctx, opts)
 	if err != nil {
 		c.turn.give()
@@ -244,7 +247,11 @@ func (c *queuedConn) Begin() (driver.Tx, error) {
 }
 
 func (c *queuedConn) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {
-	st, err := c.Conn.(driver.ConnPrepareContext).PrepareContext(ctx, query)
+	dctx, stop := c.watch(ctx)
+	st, err := retrySchema(c, ctx, dctx, true, func() (driver.Stmt, error) {
+		return c.Conn.(driver.ConnPrepareContext).PrepareContext(dctx, query)
+	})
+	err = stop(err)
 	if err != nil {
 		return nil, err
 	}
@@ -272,7 +279,7 @@ func (c *queuedConn) QueryContext(ctx context.Context, query string, args []driv
 		return nil, err
 	}
 	dctx, stop := c.watch(ctx)
-	rows, err := c.retrySchema(dctx, !writesSQL(query), func() (driver.Rows, error) {
+	rows, err := retrySchema(c, ctx, dctx, !writesSQL(query), func() (driver.Rows, error) {
 		return c.Conn.(driver.QueryerContext).QueryContext(dctx, query, args)
 	})
 	err = stop(err)
@@ -288,21 +295,22 @@ func (c *queuedConn) QueryContext(ctx context.Context, query string, args []driv
 // is being prepared again.
 const maxSchemaRetries = 20
 
-// retrySchema runs a read again when another connection changed the schema
-// under it. SQLite prepares an ordinary statement again by itself, but a
+// retrySchema runs a read or prepare again when another connection changed the
+// schema under it. SQLite prepares an ordinary statement again by itself, but a
 // full-text table reads its own configuration from the database while the
 // statement is prepared, and when the schema moves at that moment the search
 // fails with SQLITE_SCHEMA, "vtable constructor failed" (#244). The error comes
 // before the first row, so nothing has been read and running it again is safe.
-// Only reads are: a string of several statements that writes may have run some
-// of them.
-func (c *queuedConn) retrySchema(ctx context.Context, read bool, run func() (driver.Rows, error)) (driver.Rows, error) {
-	rows, err := run()
-	for i := 0; read && i < maxSchemaRetries && isSchemaChanged(err) && ctx.Err() == nil; i++ {
-		c.reloadSchema()
-		rows, err = run()
+// Only reads and prepares retry: a string of several statements that writes may
+// have run some of them. ctx is the caller's context (for cancellation checks);
+// dctx is the watched context passed to the underlying driver.
+func retrySchema[T any](c *queuedConn, ctx, dctx context.Context, retryable bool, run func() (T, error)) (T, error) {
+	res, err := run()
+	for i := 0; retryable && i < maxSchemaRetries && isSchemaChanged(err) && ctx.Err() == nil; i++ {
+		_ = c.reloadSchemaWatched(dctx)
+		res, err = run()
 	}
-	return rows, err
+	return res, err
 }
 
 // reloadSchema has the connection read the schema again if another one changed
@@ -315,13 +323,24 @@ func (c *queuedConn) retrySchema(ctx context.Context, read bool, run func() (dri
 //
 // Writes call it once they have their turn, when no other connection of this
 // process can change the schema before they run, and before BEGIN, so the
-// transaction does not start with a snapshot it has only read from. An error
-// is left for the statement itself to meet.
-func (c *queuedConn) reloadSchema() {
-	rows, err := c.Conn.(driver.QueryerContext).QueryContext(context.Background(), "SELECT 1 FROM sqlite_schema LIMIT 1", nil)
+// transaction does not start with a snapshot it has only read from. Only caller
+// cancellation is returned here so a blocked lock does not hold the write turn
+// past ctx; any other error is left for the statement itself to meet.
+func (c *queuedConn) reloadSchema(ctx context.Context) error {
+	dctx, stop := c.watch(ctx)
+	err := stop(c.reloadSchemaWatched(dctx))
+	if err != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return nil
+}
+
+func (c *queuedConn) reloadSchemaWatched(dctx context.Context) error {
+	rows, err := c.Conn.(driver.QueryerContext).QueryContext(dctx, "SELECT 1 FROM sqlite_schema LIMIT 1", nil)
 	if err == nil {
 		_ = rows.Close()
 	}
+	return err
 }
 
 // isSchemaChanged reports whether err is SQLITE_SCHEMA.
@@ -339,7 +358,10 @@ func (c *queuedConn) turnFor(ctx context.Context, writes bool) (func(), error) {
 	if err := c.turn.take(ctx); err != nil {
 		return nil, err
 	}
-	c.reloadSchema()
+	if err := c.reloadSchema(ctx); err != nil {
+		c.turn.give()
+		return nil, err
+	}
 	var once sync.Once
 	return func() { once.Do(c.turn.give) }, nil
 }
@@ -509,7 +531,7 @@ func (s *queuedStmt) QueryContext(ctx context.Context, args []driver.NamedValue)
 		return nil, err
 	}
 	dctx, stop := s.conn.watch(ctx)
-	rows, err := s.conn.retrySchema(dctx, !s.writes, func() (driver.Rows, error) {
+	rows, err := retrySchema(s.conn, ctx, dctx, !s.writes, func() (driver.Rows, error) {
 		return s.Stmt.(driver.StmtQueryContext).QueryContext(dctx, args)
 	})
 	err = stop(err)
