@@ -13,7 +13,7 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/cortexdb-grpc ./cmd/cortexdb-grpc
 
-FROM alpine:3.24
+FROM alpine:3.25
 RUN apk add --no-cache ca-certificates \
  && adduser -D -u 10001 cortex \
  && mkdir -p /data && chown cortex /data
