@@ -61,9 +61,9 @@ type SkillAmendRequest struct {
 // SkillRollbackRequest reverts a Skill node to its previous revision (or a
 // specific revision number).
 type SkillRollbackRequest struct {
-	SkillName       string `json:"skill_name"`
-	TargetRevision  int    `json:"target_revision,omitempty"`
-	Reason          string `json:"reason,omitempty"`
+	SkillName      string `json:"skill_name"`
+	TargetRevision int    `json:"target_revision,omitempty"`
+	Reason         string `json:"reason,omitempty"`
 }
 
 // ObserveSkill records one execution outcome against a Skill node, updating

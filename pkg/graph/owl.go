@@ -82,9 +82,7 @@ type OversizedSameAsClass struct {
 }
 
 var (
-	keyOWLEquivalentClass    = engineTermKey(NewIRI(owlEquivalentClassIRI))
-	keyOWLEquivalentProperty = engineTermKey(NewIRI(owlEquivalentPropertyIRI))
-	termOWLSameAs            = NewIRI(owlSameAsIRI)
+	termOWLSameAs = NewIRI(owlSameAsIRI)
 )
 
 // fireOWL applies the OWL rules in which the record can be a premise. Like

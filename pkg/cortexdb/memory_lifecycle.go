@@ -56,20 +56,20 @@ type MemoryEvolveNeighborsRequest struct {
 
 // MemoryEvolveNeighborsResponse lists linked neighbor memory IDs.
 type MemoryEvolveNeighborsResponse struct {
-	MemoryID       string   `json:"memory_id"`
-	RelationType   string   `json:"relation_type"`
+	MemoryID        string   `json:"memory_id"`
+	RelationType    string   `json:"relation_type"`
 	LinkedNeighbors []string `json:"linked_neighbors,omitempty"`
-	FlaggedReview  []string `json:"flagged_review,omitempty"`
+	FlaggedReview   []string `json:"flagged_review,omitempty"`
 }
 
 // IdleMaintenanceRequest runs background consolidation, memory tiering,
 // autonomous learning GC, and graph analytics cache refresh off the hot path.
 type IdleMaintenanceRequest struct {
-	CoreLimit        int  `json:"core_limit,omitempty"`
-	LearningMaxDays  int  `json:"learning_max_age_days,omitempty"`
-	MinClusterSize   int  `json:"min_cluster_size,omitempty"`
-	RefreshPageRank  bool `json:"refresh_pagerank,omitempty"`
-	DryRun           bool `json:"dry_run,omitempty"`
+	CoreLimit       int  `json:"core_limit,omitempty"`
+	LearningMaxDays int  `json:"learning_max_age_days,omitempty"`
+	MinClusterSize  int  `json:"min_cluster_size,omitempty"`
+	RefreshPageRank bool `json:"refresh_pagerank,omitempty"`
+	DryRun          bool `json:"dry_run,omitempty"`
 }
 
 // IdleMaintenanceResponse summarizes all off-hot-path maintenance work.

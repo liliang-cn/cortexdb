@@ -577,42 +577,6 @@ func (s *SQLiteStore) Backup(ctx context.Context, filepath string) error {
 	return nil
 }
 
-// scanEmbeddingWithACL scans a row with ACL field
-func (s *SQLiteStore) scanEmbeddingWithACL(rows *sql.Rows) (*Embedding, error) {
-	var emb Embedding
-	var vectorBytes []byte
-	var metadataJSON, aclJSON []byte
-
-	err := rows.Scan(&emb.ID, &vectorBytes, &emb.Content, &emb.DocID, &metadataJSON, &aclJSON)
-	if err != nil {
-		return nil, err
-	}
-
-	// Decode vector
-	if len(vectorBytes) > 0 {
-		emb.Vector, err = encoding.DecodeVector(vectorBytes)
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	// Decode metadata
-	if len(metadataJSON) > 0 {
-		if err := json.Unmarshal(metadataJSON, &emb.Metadata); err != nil {
-			emb.Metadata = make(map[string]string)
-		}
-	}
-
-	// Decode ACL
-	if len(aclJSON) > 0 {
-		if err := json.Unmarshal(aclJSON, &emb.ACL); err != nil {
-			emb.ACL = nil
-		}
-	}
-
-	return &emb, nil
-}
-
 // currentTimeStr returns current time as ISO string
 func currentTimeStr() string {
 	return time.Now().Format(time.RFC3339)

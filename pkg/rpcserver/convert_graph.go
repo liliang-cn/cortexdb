@@ -146,6 +146,7 @@ func ontologySchemaToProto(s cortexdb.OntologySchema) *rpcv1.OntologySchema {
 func ontologySchemaFromProto(req *rpcv1.SaveOntologySchemaRequest) (cortexdb.OntologySchema, error) {
 	raw := strings.TrimSpace(req.GetSchemaJson())
 	if raw == "" {
+		//lint:ignore SA1019 reads the old fields only to refuse them
 		if len(req.GetEntityTypes()) > 0 || len(req.GetRelationTypes()) > 0 {
 			return cortexdb.OntologySchema{}, status.Error(codes.InvalidArgument,
 				"this server uses the v2 ontology and needs schema_json; entity_types and relation_types are from the pre-v2 ontology API and are no longer accepted")

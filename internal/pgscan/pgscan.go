@@ -90,14 +90,14 @@ func Setting(limit int, filtered bool) string {
 //   - Uncapped searches (limit <= 0) or limits beyond MaxEfSearch (1000) force
 //     an exact scan via `SET LOCAL enable_indexscan = off`.
 //   - Filtered searches with 0 < limit <= MaxEfSearch:
-//     - On pgvector >= 0.8 (iterativeScan == true): enable
-//       `hnsw.iterative_scan = strict_order` alongside `hnsw.ef_search` in a
-//       single round-trip so pgvector keeps scanning past ef_search until
-//       `limit` matching rows are found (while leaving B-tree / GIN index
-//       scans enabled for highly selective filters).
-//     - On older pgvector (iterativeScan == false): fall back to
-//       `SET LOCAL enable_indexscan = off` so post-filtering cannot truncate
-//       results.
+//   - On pgvector >= 0.8 (iterativeScan == true): enable
+//     `hnsw.iterative_scan = strict_order` alongside `hnsw.ef_search` in a
+//     single round-trip so pgvector keeps scanning past ef_search until
+//     `limit` matching rows are found (while leaving B-tree / GIN index
+//     scans enabled for highly selective filters).
+//   - On older pgvector (iterativeScan == false): fall back to
+//     `SET LOCAL enable_indexscan = off` so post-filtering cannot truncate
+//     results.
 //   - Unfiltered searches with 0 < limit <= MaxEfSearch widen `hnsw.ef_search`
 //     to at least `max(limit, 40)` while preserving any wider operator setting.
 func SettingFor(limit int, filtered bool, iterativeScan bool) string {

@@ -269,7 +269,7 @@ func TestLazyNodeHNSWCrossProcessInsertIntoReusedMaxRowIDAfterDelete(t *testing.
 }
 
 // Regression test for Self #1:
-// canUsePrefixRange must reject '&' suffix (whose byte+1 is '\'') and control
+// canUsePrefixRange must reject '&' suffix (whose byte+1 is '\”) and control
 // bytes like NUL, so HierarchicalCommunities works cleanly with them.
 func TestHierarchicalCommunitiesPrefixRangeSpecialChars(t *testing.T) {
 	if canUsePrefixRange("r&") {
@@ -347,10 +347,10 @@ func TestHierarchicalCommunitiesPrefixRangeSpecialChars(t *testing.T) {
 }
 
 // Regression test for Claude #5 + Self #5:
-// 1. A DotProduct store must NOT route SimilarityInGraph (or HybridSearch) through
-//    cosine-only HNSW, or a high-magnitude node with low cosine similarity gets dropped.
-// 2. An explicit HNSW index with mismatched dimensions must fall back cleanly to
-//    exact scan instead of returning an empty slice.
+//  1. A DotProduct store must NOT route SimilarityInGraph (or HybridSearch) through
+//     cosine-only HNSW, or a high-magnitude node with low cosine similarity gets dropped.
+//  2. An explicit HNSW index with mismatched dimensions must fall back cleanly to
+//     exact scan instead of returning an empty slice.
 func TestSimilarityInGraphDotProductAndHNSWDimMismatch(t *testing.T) {
 	ctx := context.Background()
 

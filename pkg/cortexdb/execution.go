@@ -80,22 +80,22 @@ const (
 
 // The properties a run or step node carries. Attributes may not reuse them.
 const (
-	execPropRunID      = "run_id"
-	execPropSeq        = "seq"
-	execPropName       = "name"
-	execPropStatus     = "status"
-	execPropTask       = "task"
-	execPropAgent      = "agent"
-	execPropOutcome    = "outcome"
-	execPropParents    = "parents"
-	execPropParentStep = "parent_step"
-	execPropInput      = "input"
-	execPropOutput     = "output"
-	execPropError      = "error"
-	execPropConfidence = "confidence"
-	execPropLatency    = "latency_ms"
-	execPropTokens      = "tokens"
-	execPropCost        = "cost_usd"
+	execPropRunID               = "run_id"
+	execPropSeq                 = "seq"
+	execPropName                = "name"
+	execPropStatus              = "status"
+	execPropTask                = "task"
+	execPropAgent               = "agent"
+	execPropOutcome             = "outcome"
+	execPropParents             = "parents"
+	execPropParentStep          = "parent_step"
+	execPropInput               = "input"
+	execPropOutput              = "output"
+	execPropError               = "error"
+	execPropConfidence          = "confidence"
+	execPropLatency             = "latency_ms"
+	execPropTokens              = "tokens"
+	execPropCost                = "cost_usd"
 	execPropModelID             = "model_id"
 	execPropEscalations         = "escalations"
 	execPropAccessRole          = "access_role"
@@ -198,9 +198,9 @@ type StepEnd struct {
 	// has one — an LLM call's, a classifier's.
 	Confidence *float64 `json:"confidence,omitempty"`
 	// LatencyMS is how long the step took. Zero measures it from BeginStep.
-	LatencyMS   int64   `json:"latency_ms,omitempty"`
-	Tokens      int64   `json:"tokens,omitempty"`
-	CostUSD     float64 `json:"cost_usd,omitempty"`
+	LatencyMS   int64           `json:"latency_ms,omitempty"`
+	Tokens      int64           `json:"tokens,omitempty"`
+	CostUSD     float64         `json:"cost_usd,omitempty"`
 	ModelID     string          `json:"model_id,omitempty"`
 	Escalations int             `json:"escalations,omitempty"`
 	Governance  *StepGovernance `json:"governance,omitempty"`
@@ -888,23 +888,23 @@ func runFromNode(n *graph.GraphNode) Run {
 func stepFromNode(n *graph.GraphNode) Step {
 	p := n.Properties
 	st := Step{
-		ID:         n.ID,
-		RunID:      propString(p, execPropRunID),
-		Seq:        int(propNumber(p, execPropSeq)),
-		Kind:       n.NodeType,
-		Name:       propString(p, execPropName),
-		Status:     propString(p, execPropStatus),
-		Input:      propString(p, execPropInput),
-		Output:     propString(p, execPropOutput),
-		Error:      propString(p, execPropError),
-		LatencyMS:  int64(propNumber(p, execPropLatency)),
+		ID:          n.ID,
+		RunID:       propString(p, execPropRunID),
+		Seq:         int(propNumber(p, execPropSeq)),
+		Kind:        n.NodeType,
+		Name:        propString(p, execPropName),
+		Status:      propString(p, execPropStatus),
+		Input:       propString(p, execPropInput),
+		Output:      propString(p, execPropOutput),
+		Error:       propString(p, execPropError),
+		LatencyMS:   int64(propNumber(p, execPropLatency)),
 		Tokens:      int64(propNumber(p, execPropTokens)),
 		CostUSD:     propNumber(p, execPropCost),
 		ModelID:     propString(p, execPropModelID),
 		Escalations: int(propNumber(p, execPropEscalations)),
 		StartedAt:   propTime(p, execPropStartedAt),
-		EndedAt:    propTime(p, execPropEndedAt),
-		Attributes: attributesOf(p),
+		EndedAt:     propTime(p, execPropEndedAt),
+		Attributes:  attributesOf(p),
 	}
 	if _, ok := p[execPropConfidence]; ok {
 		c := propNumber(p, execPropConfidence)

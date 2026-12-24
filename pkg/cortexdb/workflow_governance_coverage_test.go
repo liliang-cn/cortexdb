@@ -162,6 +162,7 @@ func TestWorkflowToolboxGovernanceAndOntologyMCPCoverage(t *testing.T) {
 	if got := SubgraphPolicyFromContext(polCtx); got == nil || len(got.AllowNodeTypes) != 2 {
 		t.Fatalf("SubgraphPolicyFromContext failed")
 	}
+	//lint:ignore SA1012 a nil context is the case under test
 	if SubgraphPolicyFromContext(nil) != nil || WithSubgraphPolicy(ctx, nil) != ctx {
 		t.Errorf("unexpected nil SubgraphPolicy handling")
 	}

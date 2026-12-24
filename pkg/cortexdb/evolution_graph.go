@@ -86,9 +86,9 @@ type EvolutionRollbackRequest struct {
 // EvolutionMetricsRequest computes continual-learning forgetting and plasticity
 // metrics from historical DiagnosticReport nodes grouped by task_category.
 type EvolutionMetricsRequest struct {
-	WindowK            int     `json:"window_k,omitempty"`
-	MaxForgetting      float64 `json:"max_forgetting,omitempty"`
-	MinResilience      float64 `json:"min_resilience,omitempty"`
+	WindowK       int     `json:"window_k,omitempty"`
+	MaxForgetting float64 `json:"max_forgetting,omitempty"`
+	MinResilience float64 `json:"min_resilience,omitempty"`
 }
 
 // EvolutionCategoryStat summarizes baseline vs recent pass rates for one task category.

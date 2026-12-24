@@ -365,7 +365,7 @@ func runTCKScenario(t *testing.T, g *GraphStore, sc tckScenario) (outcome, cause
 			expectKind = "rows"
 		case strings.Contains(st.text, "should be raised"):
 			expectKind = "error"
-		case strings.HasPrefix(st.text, "no side effects"), strings.HasPrefix(st.text, "the side effects should be"):
+			// "no side effects" and "the side effects should be" are not checked.
 		}
 	}
 	if sc.query == "" {

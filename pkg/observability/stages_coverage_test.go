@@ -14,6 +14,7 @@ func TestStagesLifecycleAndNilSafety(t *testing.T) {
 	if nilStages.Names() != nil || nilStages.Millis() != nil || nilStages.String() != "" {
 		t.Fatalf("nil Stages methods should return zero values")
 	}
+	//lint:ignore SA1012 a nil context is the case under test
 	if StagesFrom(nil) != nil || StagesFrom(context.Background()) != nil {
 		t.Fatalf("expected nil StagesFrom without collector")
 	}
@@ -58,6 +59,7 @@ func TestCallLifecycleNilSafetyAndClientEncoding(t *testing.T) {
 	}
 	nilCall.SetKey("k")
 	nilCall.SetClient(ClientInfo{Host: "h"})
+	//lint:ignore SA1012 a nil context is the case under test
 	if CallFrom(nil) != nil || RequestID(context.Background()) != "" {
 		t.Fatalf("expected empty RequestID without call")
 	}

@@ -14,12 +14,12 @@ type KnowledgeMemoryRememberResponse = MemorySaveResponse
 
 // KnowledgeMemoryRecallRequest retrieves a fused view across episodic memory and durable knowledge.
 type KnowledgeMemoryRecallRequest struct {
-	Query            string   `json:"query"`
-	UserID           string   `json:"user_id,omitempty"`
-	SessionID        string   `json:"session_id,omitempty"`
-	Scope            string   `json:"scope,omitempty"`
-	Namespace        string   `json:"namespace,omitempty"`
-	Collection       string   `json:"collection,omitempty"`
+	Query      string `json:"query"`
+	UserID     string `json:"user_id,omitempty"`
+	SessionID  string `json:"session_id,omitempty"`
+	Scope      string `json:"scope,omitempty"`
+	Namespace  string `json:"namespace,omitempty"`
+	Collection string `json:"collection,omitempty"`
 	// Project names the active project for this recall. Records explicitly
 	// tagged with a different project are excluded from pure graph-only hops
 	// and downweighted unless the query explicitly names that other project.

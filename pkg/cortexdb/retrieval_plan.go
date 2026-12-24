@@ -178,10 +178,6 @@ func autoUsesWalk(decision *RetrievalDecision, hasEmbedder bool) {
 	decision.Reason = "auto mode walked the entity graph (personalized PageRank) because the query names entities and no embedder is configured"
 }
 
-func shouldUseGraphRetrieval(mode string, disableGraph bool, query string, entityNames []string) bool {
-	return resolveRetrievalDecision(mode, disableGraph, query, entityNames, true, false, RetrievalModeLexical, "", false, false).UseGraph
-}
-
 func shouldLoadChunkEntities(mode string, disableGraph bool, query string) bool {
 	return resolveRetrievalDecision(mode, disableGraph, query, nil, true, true, RetrievalModeLexical, "", false, false).UseGraph
 }

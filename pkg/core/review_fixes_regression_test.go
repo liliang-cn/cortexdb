@@ -835,4 +835,3 @@ func TestClosedStoreUpsertAndSearchReturnErrStoreClosed(t *testing.T) {
 		t.Errorf("expected error from SearchWithFilter on closed store")
 	}
 }
-

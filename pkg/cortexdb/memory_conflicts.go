@@ -53,13 +53,13 @@ const (
 	// SearchMemory fallback for entity-less memories.
 	CandidateSourceSimilarity = "similarity"
 
-	defaultConflictScanLimit         = 50
-	maxConflictScanLimit             = 500
-	defaultMaxCandidatesPerMemory    = 5
-	defaultMaxFallbackMemories       = 100
-	conflictEntityHubProjectMinDF    = 15
-	conflictEntityHubOnlyProjectMin  = 20
-	conflictEntityHubGenericMinDF    = 200
+	defaultConflictScanLimit        = 50
+	maxConflictScanLimit            = 500
+	defaultMaxCandidatesPerMemory   = 5
+	defaultMaxFallbackMemories      = 100
+	conflictEntityHubProjectMinDF   = 15
+	conflictEntityHubOnlyProjectMin = 20
+	conflictEntityHubGenericMinDF   = 200
 )
 
 // MemoryConflictVerdict is the classification a MemoryConflictJudge assigns to
@@ -197,32 +197,32 @@ type MemoryConflictsScanResponse struct {
 type MemoryConflictResolveRequest struct {
 	// ReviewID names a ConflictReview node from contract_needs_attention or
 	// memory_conflicts_scan. Alternatively pass OldMemoryID + NewMemoryID.
-	ReviewID       string `json:"review_id,omitempty"`
-	OldMemoryID    string `json:"old_memory_id,omitempty"`
-	NewMemoryID    string `json:"new_memory_id,omitempty"`
+	ReviewID    string `json:"review_id,omitempty"`
+	OldMemoryID string `json:"old_memory_id,omitempty"`
+	NewMemoryID string `json:"new_memory_id,omitempty"`
 	// Decision is "accept" or "reject".
-	Decision       string `json:"decision"`
+	Decision string `json:"decision"`
 	// Action for Decision=="accept": "keep_new" (default), "keep_old", or "merge".
-	Action         string `json:"action,omitempty"`
+	Action string `json:"action,omitempty"`
 	// MergedContent is required when Action=="merge".
-	MergedContent  string `json:"merged_content,omitempty"`
+	MergedContent string `json:"merged_content,omitempty"`
 	// MergedMemoryID optionally names the new merged memory.
 	MergedMemoryID string `json:"merged_memory_id,omitempty"`
 	// Actor records who decided (default "reviewer").
-	Actor          string `json:"actor,omitempty"`
+	Actor string `json:"actor,omitempty"`
 	// Reason records why the finding was accepted or rejected.
-	Reason         string `json:"reason,omitempty"`
+	Reason string `json:"reason,omitempty"`
 }
 
 // MemoryConflictResolveResponse reports what ResolveMemoryConflict recorded.
 type MemoryConflictResolveResponse struct {
-	ReviewID        string   `json:"review_id"`
-	PairKey         string   `json:"pair_key"`
-	Decision        string   `json:"decision"`
-	Action          string   `json:"action,omitempty"`
-	KeptMemoryID    string   `json:"kept_memory_id,omitempty"`
-	SupersededIDs   []string `json:"superseded_ids,omitempty"`
-	MergedMemoryID  string   `json:"merged_memory_id,omitempty"`
+	ReviewID       string   `json:"review_id"`
+	PairKey        string   `json:"pair_key"`
+	Decision       string   `json:"decision"`
+	Action         string   `json:"action,omitempty"`
+	KeptMemoryID   string   `json:"kept_memory_id,omitempty"`
+	SupersededIDs  []string `json:"superseded_ids,omitempty"`
+	MergedMemoryID string   `json:"merged_memory_id,omitempty"`
 }
 
 type activeMemoryEntry struct {

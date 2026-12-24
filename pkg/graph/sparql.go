@@ -1290,10 +1290,6 @@ func writeSPARQLTermKey(key *strings.Builder, value RDFTerm) {
 	}
 }
 
-func materializeConstructTriples(templates []sparqlPattern, bindings []map[string]RDFTerm) []RDFTriple {
-	return materializeTemplateTriples(templates, bindings)
-}
-
 func materializeTemplateTriples(templates []sparqlPattern, bindings []map[string]RDFTerm) []RDFTriple {
 	return materializeTemplateTriplesWithDefaultGraph(templates, bindings, nil)
 }
