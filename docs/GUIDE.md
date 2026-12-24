@@ -1153,8 +1153,14 @@ all tools — current and future — work identically. The `UserPromptSubmit`
 auto-recall hook follows the same remote, so injected memories come from the
 same brain the tools write to, as do `--memory-html` and `--export-memory`.
 
-Transport is plaintext by design — run it over loopback, a trusted LAN, or
-Tailscale, or publish it as `https://host` behind a TLS-terminating proxy.
+Transport is plaintext unless the server is given a certificate
+(`-tls-cert` and `-tls-key`, or `CORTEXDB_TLS_CERT` and `CORTEXDB_TLS_KEY`);
+clients then use `https://host:port`, and check the certificate against the
+system's trusted roots. Without one, run it over loopback, a trusted LAN or
+Tailscale, or behind a TLS-terminating proxy. A server with no token and no
+keys refuses to listen past loopback unless started with `-allow-no-auth`.
+With `-http-addr`, `/metrics` and `/debug/vars` ask for a key that is confined
+to nothing; `/healthz` answers without one.
 With a single token, **the token is the access control**: anyone holding it has
 full read/write access. For finer control, give the server a key file
 (`CORTEXDB_KEY_FILE` or `-keys`): each key is `read-only` or `read-write` and can
@@ -1320,6 +1326,8 @@ Haiku runs on Claude Code's own model access, so no API key is needed. Language:
 | `CORTEXDB_REMOTE` | Use a shared `cortexdb-grpc` at `host:port` (plaintext) or `https://host` (TLS, behind a proxy) instead of a local file |
 | `CORTEXDB_GRPC_TOKEN` | Bearer token for that server |
 | `CORTEXDB_GRPC_ADDR` | Server listen address (default `127.0.0.1:47821`) |
+| `CORTEXDB_TLS_CERT` / `CORTEXDB_TLS_KEY` | Server: PEM certificate and key; both ports then serve TLS |
+| `CORTEXDB_ALLOW_NO_AUTH` | Server: `1` lets it listen past loopback with no token and no keys (default off) |
 | `CORTEXDB_EMBED_BASE_URL` / `CORTEXDB_EMBED_API_KEY` | `cortexdb-mcp-stdio`: OpenAI-compatible embeddings endpoint and its key (fall back to `OPENAI_BASE_URL` / `OPENAI_API_KEY`); unset = lexical mode |
 | `OPENAI_BASE_URL` / `OPENAI_API_KEY` | Server: the embeddings endpoint and key (`cortexdb-grpc` reads only these, not `CORTEXDB_EMBED_BASE_URL`); unset = lexical mode |
 | `CORTEXDB_EMBED_MODEL` / `CORTEXDB_EMBED_DIM` | Embedding model and dimension, for both (default `text-embedding-3-small` / `1536`) |

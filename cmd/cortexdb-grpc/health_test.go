@@ -37,7 +37,7 @@ func startTestServer(t *testing.T, token string) string {
 func TestProbeHealthDescribesAServingServer(t *testing.T) {
 	addr := startTestServer(t, "")
 
-	line, err := probeHealth(context.Background(), addr, "")
+	line, err := probeHealth(context.Background(), addr, "", "")
 	if err != nil {
 		t.Fatalf("probe: %v", err)
 	}
@@ -51,13 +51,13 @@ func TestProbeHealthDescribesAServingServer(t *testing.T) {
 func TestProbeHealthCarriesTheToken(t *testing.T) {
 	addr := startTestServer(t, "s3cret")
 
-	if _, err := probeHealth(context.Background(), addr, "s3cret"); err != nil {
+	if _, err := probeHealth(context.Background(), addr, "s3cret", ""); err != nil {
 		t.Fatalf("probe with the right token: %v", err)
 	}
-	if _, err := probeHealth(context.Background(), addr, "wrong"); err == nil {
+	if _, err := probeHealth(context.Background(), addr, "wrong", ""); err == nil {
 		t.Fatal("probe with the wrong token should fail, not report healthy")
 	}
-	if _, err := probeHealth(context.Background(), addr, ""); err == nil {
+	if _, err := probeHealth(context.Background(), addr, "", ""); err == nil {
 		t.Fatal("probe with no token against a guarded server should fail")
 	}
 }
@@ -71,7 +71,7 @@ func TestProbeHealthFailsWhenNothingIsListening(t *testing.T) {
 	addr := lis.Addr().String()
 	_ = lis.Close()
 
-	if _, err := probeHealth(context.Background(), addr, ""); err == nil {
+	if _, err := probeHealth(context.Background(), addr, "", ""); err == nil {
 		t.Fatal("probe against a dead address should fail")
 	}
 }

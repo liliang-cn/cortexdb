@@ -871,8 +871,12 @@ export CORTEXDB_GRPC_TOKEN="<同一个 token>"
 自动召回 hook 走同一个远端，因此注入的记忆和工具写入的是同一个大脑；
 `--memory-html` 和 `--export-memory` 同样如此。
 
-传输是明文的，这是设计使然 —— 只能跑在环回、可信 LAN 或 Tailscale 上，或者放在
-做 TLS 终结的反向代理后面，以 `https://host` 发布。只用单个 token 时，**token 就是
+除非给服务端一张证书（`-tls-cert` 和 `-tls-key`，或 `CORTEXDB_TLS_CERT` 和
+`CORTEXDB_TLS_KEY`），传输是明文的；有证书时客户端用 `https://host:port`，并按系统
+信任的根证书校验。没有证书时，只能跑在环回、可信 LAN 或 Tailscale 上，或者放在做 TLS
+终结的反向代理后面。既没有 token 也没有 key 的服务端拒绝监听环回以外的地址，除非用
+`-allow-no-auth` 启动。开启 `-http-addr` 后，`/metrics` 和 `/debug/vars` 需要一个不受
+限定的 key；`/healthz` 不需要。只用单个 token 时，**token 就是
 全部的访问控制**：拿到它就有完整读写权。要更细的控制，给服务端一个 key 文件
 （`CORTEXDB_KEY_FILE` 或 `-keys`）：每个 key 是 `read-only` 或 `read-write`，还可以
 限定在某些 user id、记忆 scope、namespace 和 collection 上。服务端会在 key 文件变化时
@@ -1008,6 +1012,8 @@ haiku 用的是 Claude Code 自己的模型额度，不需要 API key。语言�
 | `CORTEXDB_REMOTE` | 连到共享的 `cortexdb-grpc`，不用本地文件：`host:port` 是明文，`https://host` 走 TLS（放在反向代理后面时用） |
 | `CORTEXDB_GRPC_TOKEN` | 该服务的 Bearer token |
 | `CORTEXDB_GRPC_ADDR` | 服务端监听地址（默认 `127.0.0.1:47821`） |
+| `CORTEXDB_TLS_CERT` / `CORTEXDB_TLS_KEY` | 服务端：PEM 证书和私钥；设置后两个端口都走 TLS |
+| `CORTEXDB_ALLOW_NO_AUTH` | 服务端：`1` 允许在没有 token 和 key 时监听环回以外的地址（默认关闭） |
 | `CORTEXDB_EMBED_BASE_URL` / `CORTEXDB_EMBED_API_KEY` | `cortexdb-mcp-stdio`：OpenAI 兼容的 embeddings 端点和它的 key（没设时退回 `OPENAI_BASE_URL` / `OPENAI_API_KEY`）；不设就是词法模式 |
 | `OPENAI_BASE_URL` / `OPENAI_API_KEY` | 服务端：embeddings 端点和 key（`cortexdb-grpc` 只读这两个，不读 `CORTEXDB_EMBED_BASE_URL`）；不设就是词法模式 |
 | `CORTEXDB_EMBED_MODEL` / `CORTEXDB_EMBED_DIM` | embedding 模型和维度，两边都读（默认 `text-embedding-3-small` / `1536`） |
