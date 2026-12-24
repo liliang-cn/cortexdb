@@ -139,10 +139,13 @@ predictable. `'simple'` rather than `'english'` on purpose: `unicode61` does not
 stem or drop stopwords, and a backend that quietly stemmed would return
 different rows for the same query depending on where it ran.
 
-- **pgvector will not index past 2000 dimensions.** A 4096-dimensional model
-  still works and still returns correct results — as an exact scan, linear in
-  table size. The store says so in its log rather than leaving you to infer it
-  from a latency graph.
+- **pgvector's indexes have a width limit.** Up to 2000 dimensions CortexDB
+  builds an ordinary HNSW index; from 2001 to 4000, a `halfvec` one, which needs
+  pgvector 0.7 or later. A wider model, such as a 4096-dimensional one, still
+  works and still returns correct results — as an exact scan, linear in table
+  size. The store says so in its log rather than leaving you to infer it from a
+  latency graph. `IndexTypeBinary` can index embeddings and messages up to
+  64,000 dimensions, but not graph node vectors.
 - **pgvector is optional.** The account CortexDB connects with may not be
   allowed to `CREATE EXTENSION`. A missing extension degrades the graph's vector
   search to the in-Go scan that was already there and says so once, rather than

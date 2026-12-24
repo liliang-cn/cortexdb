@@ -152,8 +152,10 @@ db, _ = cortexdb.Open(cortexdb.DefaultConfig("postgres://u:pw@host:5432/cortex")
   add an IPC round trip per search and make transactions impossible.
 - Real differences: lexical search maps FTS5 `unicode61` → `tsvector @@
   plainto_tsquery('simple')` and the CJK trigram companion → `LIKE` + `pg_trgm`
-  (`pkg/core/fts_postgres.go` carries the table); pgvector refuses to index past
-  2000 dimensions, so a wider model falls back to an exact scan and says so;
+  (`pkg/core/fts_postgres.go` carries the table); pgvector's HNSW index takes
+  up to 2000 dimensions, or 4000 as `halfvec` (pgvector >= 0.7); a wider model
+  falls back to an exact scan and says so (`IndexTypeBinary` indexes embeddings
+  and messages, not graph nodes, up to 64,000);
   pgvector itself is optional and a missing extension degrades to the in-Go scan.
 - PostgreSQL tests are opt-in and loudly skipped:
   `CORTEXDB_TEST_POSTGRES="postgres://..." go test ./...` turns them on in
