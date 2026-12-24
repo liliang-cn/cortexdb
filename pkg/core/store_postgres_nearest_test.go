@@ -154,8 +154,11 @@ func TestAPostgresVectorSearchReturnsWhatItAsksFor(t *testing.T) {
 		}
 	}
 	rareFacet := map[string]FacetFilter{"tag": {Type: FilterTypeEquals, Values: []interface{}{"rare"}}}
-	// index: the HNSW index answers (an unfiltered search of up to 1000);
-	// otherwise the ranking is exact and the index is not read.
+	iter := s.iterativeScan
+	// index: unfiltered searches of up to 1000 always use HNSW; filtered
+	// searches with a SQL LIMIT of up to 1000 use HNSW via iterative_scan on
+	// pgvector >= 0.8 and fall back to exact ranking on older pgvector;
+	// uncapped or >1000 searches are always exact.
 	for _, tc := range []struct {
 		name  string
 		run   func() ([]ScoredEmbedding, error)
@@ -169,13 +172,13 @@ func TestAPostgresVectorSearchReturnsWhatItAsksFor(t *testing.T) {
 		{"top 1000", search(SearchOptions{TopK: 1000}), f.nearest(1000, 2, any3000), true},
 		{"top 1500", search(SearchOptions{TopK: 1500}), f.nearest(1500, 2, any3000), false},
 		{"top 100 above 0.2", search(SearchOptions{TopK: 100, Threshold: 0.2}), f.nearest(100, 0.8, any3000), true},
-		{"collection, top 5", search(SearchOptions{TopK: 5, Collection: "small"}), f.nearest(5, 2, rare), false},
-		{"collection, top 100", search(SearchOptions{TopK: 100, Collection: "small"}), f.nearest(100, 2, rare), false},
-		{"large collection, top 100", search(SearchOptions{TopK: 100, Collection: "big"}), f.nearest(100, 2, common), false},
-		{"metadata, top 5", search(SearchOptions{TopK: 5, Filter: map[string]string{"tag": "rare"}}), f.nearest(5, 2, rare), false},
+		{"collection, top 5", search(SearchOptions{TopK: 5, Collection: "small"}), f.nearest(5, 2, rare), iter},
+		{"collection, top 100", search(SearchOptions{TopK: 100, Collection: "small"}), f.nearest(100, 2, rare), iter},
+		{"large collection, top 100", search(SearchOptions{TopK: 100, Collection: "big"}), f.nearest(100, 2, common), iter},
+		{"metadata, top 5", search(SearchOptions{TopK: 5, Filter: map[string]string{"tag": "rare"}}), f.nearest(5, 2, rare), iter},
 		{"acl, top 5", func() ([]ScoredEmbedding, error) {
 			return s.SearchWithACL(ctx, f.q, []string{"rare"}, SearchOptions{TopK: 5})
-		}, f.nearest(5, 2, rare), false},
+		}, f.nearest(5, 2, rare), iter},
 		{"advanced, default top_k", func() ([]ScoredEmbedding, error) {
 			return s.SearchWithAdvancedFilter(ctx, f.q, AdvancedSearchOptions{})
 		}, f.nearest(10, 2, any3000), true},
@@ -185,7 +188,7 @@ func TestAPostgresVectorSearchReturnsWhatItAsksFor(t *testing.T) {
 		{"pre-filter, top 5", func() ([]ScoredEmbedding, error) {
 			return s.SearchWithAdvancedFilter(ctx, f.q, AdvancedSearchOptions{SearchOptions: SearchOptions{TopK: 5},
 				PreFilter: &FilterExpression{Operator: FilterEQ, Field: "tag", Value: "rare"}})
-		}, f.nearest(5, 2, rare), false},
+		}, f.nearest(5, 2, rare), iter},
 		{"post-filter, top 5", func() ([]ScoredEmbedding, error) {
 			return s.SearchWithAdvancedFilter(ctx, f.q, AdvancedSearchOptions{SearchOptions: SearchOptions{TopK: 5},
 				PostFilter: &FilterExpression{Operator: FilterEQ, Field: "tag", Value: "rare"}})
@@ -201,9 +204,9 @@ func TestAPostgresVectorSearchReturnsWhatItAsksFor(t *testing.T) {
 		}, f.nearest(0, 0.8, any3000), false},
 		{"faceted, top 100", facets(FacetedSearchOptions{SearchOptions: SearchOptions{TopK: 100}}), f.nearest(100, 2, any3000), true},
 		{"faceted above 0.2, top 100", facets(FacetedSearchOptions{SearchOptions: SearchOptions{TopK: 100, Threshold: 0.2}}), f.nearest(100, 0.8, any3000), false},
-		{"faceted, collection, top 5", facets(FacetedSearchOptions{SearchOptions: SearchOptions{TopK: 5, Collection: "small"}}), f.nearest(5, 2, rare), false},
-		{"faceted, metadata, top 5", facets(FacetedSearchOptions{SearchOptions: SearchOptions{TopK: 5, Filter: map[string]string{"tag": "rare"}}}), f.nearest(5, 2, rare), false},
-		{"faceted rare, top 5", facets(FacetedSearchOptions{SearchOptions: SearchOptions{TopK: 5}, Facets: rareFacet}), f.nearest(5, 2, rare), false},
+		{"faceted, collection, top 5", facets(FacetedSearchOptions{SearchOptions: SearchOptions{TopK: 5, Collection: "small"}}), f.nearest(5, 2, rare), iter},
+		{"faceted, metadata, top 5", facets(FacetedSearchOptions{SearchOptions: SearchOptions{TopK: 5, Filter: map[string]string{"tag": "rare"}}}), f.nearest(5, 2, rare), iter},
+		{"faceted rare, top 5", facets(FacetedSearchOptions{SearchOptions: SearchOptions{TopK: 5}, Facets: rareFacet}), f.nearest(5, 2, rare), iter},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := f.indexScans(t)

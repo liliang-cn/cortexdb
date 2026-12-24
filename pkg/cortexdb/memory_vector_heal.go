@@ -198,12 +198,16 @@ func (db *DB) EmbedderStatus(ctx context.Context) (EmbedderStatus, error) {
 	return status, nil
 }
 
-// missingMemoryVectorClause selects memory rows whose vector is absent or, on
-// SQLite, the wrong size for the embedder: a stored vector there is a 4-byte
-// length header plus float32s, so the byte length names the dimension without
-// decoding. A PostgreSQL column is vector(N) and cannot hold the wrong size.
+// missingMemoryVectorClause selects memory rows whose vector is absent or the
+// wrong width for the embedder. SQLite infers width from the 4-byte length
+// header plus float32 payload; PostgreSQL asks vector_dims() so both fixed
+// vector(N) and unconstrained vector columns (created when Dimensions == 0)
+// report mismatched memories consistently.
 func (db *DB) missingMemoryVectorClause() (string, []any) {
 	if db.Dialect().Kind() == sqldialect.Postgres {
+		if dim := db.embedder.Dim(); dim > 0 {
+			return `session_id LIKE 'memory:%' AND (vector IS NULL OR vector_dims(vector) != ?)`, []any{dim}
+		}
 		return `session_id LIKE 'memory:%' AND vector IS NULL`, nil
 	}
 	return `session_id LIKE 'memory:%' AND (vector IS NULL OR length(vector) != ?)`, []any{4 + 4*db.embedder.Dim()}

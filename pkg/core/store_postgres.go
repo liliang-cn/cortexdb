@@ -26,9 +26,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/liliang-cn/cortexdb/v2/internal/chunkset"
+	"github.com/liliang-cn/cortexdb/v2/internal/pgscan"
 	"github.com/liliang-cn/cortexdb/v2/pkg/sqldialect"
 )
 
@@ -44,17 +47,27 @@ func unimplemented(method string) error {
 // PostgresStore implements the vector core of Store on PostgreSQL + pgvector.
 type PostgresStore struct {
 	db     *sql.DB
+	ownsDB bool
+	mu     sync.RWMutex
 	config Config
+	colIDs map[string]int
 
 	// indexed reports whether an ANN index serves searches. False means exact
-	// scan — correct, and linear. pgvector will not index past 2000
-	// dimensions, so a 4096-dimensional model lands here.
+	// scan — correct, and linear.
 	indexed bool
 	// why explains a false `indexed`, in words for whoever reads the log.
 	why string
 	// binary reports that the ANN index is the IndexTypeBinary bit index
 	// (store_postgres_binary.go), so unfiltered searches go through it.
 	binary bool
+	// halfvec reports that the ANN index is an HNSW expression index over
+	// vector::halfvec(N) (used for 2001..4000 dimensions on pgvector >= 0.7).
+	halfvec bool
+	// iterativeScan reports that pgvector >= 0.8 supports hnsw.iterative_scan
+	// so filtered vector queries can use HNSW without post-filter truncation.
+	iterativeScan bool
+	// pgvectorVersion caches the installed extension version string from Init.
+	pgvectorVersion string
 }
 
 // NewPostgresStore wraps an open database. The caller owns the pool: a
@@ -64,6 +77,14 @@ func NewPostgresStore(db *sql.DB, config Config) *PostgresStore {
 		config.SimilarityFn = CosineSimilarity
 	}
 	return &PostgresStore{db: db, config: config}
+}
+
+// newOwnedPostgresStore wraps a pool opened by OpenStore / OpenBrainStore so
+// Close shuts down the pool instead of leaking idle connections.
+func newOwnedPostgresStore(db *sql.DB, config Config) *PostgresStore {
+	s := NewPostgresStore(db, config)
+	s.ownsDB = true
+	return s
 }
 
 // Indexed reports what search will actually do, and why if it is not what you
@@ -194,34 +215,105 @@ func (s *PostgresStore) Init(ctx context.Context) error {
 // buildVectorIndex creates the ANN index when pgvector can carry one, and
 // records why when it cannot.
 func (s *PostgresStore) buildVectorIndex(ctx context.Context) error {
+	s.pgvectorVersion = pgscan.ExtensionVersion(ctx, s.db)
+	s.iterativeScan = pgscan.SupportsIterativeScan(s.pgvectorVersion)
+	s.halfvec = false
+	s.binary = false
+
+	if s.config.IndexType == IndexTypeFlat {
+		s.indexed, s.why = false, "IndexTypeFlat configured: search is exact"
+		return nil
+	}
 	if s.config.IndexType == IndexTypeBinary {
 		return s.buildBinaryIndex(ctx)
 	}
-	dim := s.config.VectorDim
+	dim := s.vectorDim()
+	withClause := pgHNSWWithClause(s.config.HNSW)
 	switch {
 	case dim <= 0:
 		s.indexed, s.why = false, "no fixed dimension yet: an ANN index needs one, so search is exact"
 		return nil
-	case dim > pgVectorMaxIndexedDims:
+	case dim <= pgVectorMaxIndexedDims:
+		_, err := s.db.ExecContext(ctx, fmt.Sprintf(`CREATE INDEX IF NOT EXISTS idx_embeddings_vec
+			ON embeddings USING hnsw (vector vector_cosine_ops)%s`, withClause))
+		if err != nil {
+			// Not fatal: an unindexed store still answers correctly.
+			s.indexed, s.why = false, "index not built, search is exact: "+err.Error()
+			return nil
+		}
+		// Partial HNSW index for memory/chat semantic recall (messages.vector
+		// is nullable for text-only messages). Non-fatal if it cannot be built.
+		_, _ = s.db.ExecContext(ctx, fmt.Sprintf(`CREATE INDEX IF NOT EXISTS idx_messages_vec
+			ON messages USING hnsw (vector vector_cosine_ops)%s
+			WHERE vector IS NOT NULL`, withClause))
+		s.indexed, s.why = true, ""
+		return nil
+	case dim <= pgHalfvecMaxIndexedDims:
+		if !pgscan.SupportsHalfvec(s.pgvectorVersion) {
+			s.indexed, s.why = false, fmt.Sprintf(
+				"%d dimensions is past pgvector's %d-dimension float vector index limit (pgvector >= 0.7 needed for halfvec), so search is exact",
+				dim, pgVectorMaxIndexedDims)
+			return nil
+		}
+		_, err := s.db.ExecContext(ctx, fmt.Sprintf(`CREATE INDEX IF NOT EXISTS idx_embeddings_vec_hv
+			ON embeddings USING hnsw ((vector::halfvec(%d)) halfvec_cosine_ops)%s`, dim, withClause))
+		if err != nil {
+			s.indexed, s.why = false, "halfvec index not built, search is exact: "+err.Error()
+			return nil
+		}
+		_, _ = s.db.ExecContext(ctx, fmt.Sprintf(`CREATE INDEX IF NOT EXISTS idx_messages_vec_hv
+			ON messages USING hnsw ((vector::halfvec(%d)) halfvec_cosine_ops)%s
+			WHERE vector IS NOT NULL`, dim, withClause))
+		s.indexed, s.halfvec, s.why = true, true, ""
+		return nil
+	default:
 		s.indexed, s.why = false, fmt.Sprintf(
-			"%d dimensions is past pgvector's %d-dimension index limit, so search is exact",
-			dim, pgVectorMaxIndexedDims)
+			"%d dimensions is past pgvector's %d-dimension halfvec index limit (use IndexTypeBinary for up to %d dimensions), so search is exact",
+			dim, pgHalfvecMaxIndexedDims, pgBitMaxIndexedDims)
 		return nil
 	}
-	_, err := s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_embeddings_vec
-		ON embeddings USING hnsw (vector vector_cosine_ops)`)
-	if err != nil {
-		// Not fatal: an unindexed store still answers correctly.
-		s.indexed, s.why = false, "index not built, search is exact: "+err.Error()
-		return nil
+}
+
+// pgHNSWWithClause builds an optional ` WITH (m = ..., ef_construction = ...)`
+// clause from HNSWConfig when positive parameters are supplied.
+func pgHNSWWithClause(cfg HNSWConfig) string {
+	var parts []string
+	if cfg.M > 0 {
+		parts = append(parts, fmt.Sprintf("m = %d", cfg.M))
 	}
-	s.indexed, s.why = true, ""
-	return nil
+	if cfg.EfConstruction > 0 {
+		parts = append(parts, fmt.Sprintf("ef_construction = %d", cfg.EfConstruction))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return " WITH (" + strings.Join(parts, ", ") + ")"
 }
 
 // pgVectorMaxIndexedDims mirrors pkg/graph: HNSW and IVFFlat both refuse a
-// `vector` column wider than this.
+// float32 `vector` column wider than this.
 const pgVectorMaxIndexedDims = 2000
+
+// pgHalfvecMaxIndexedDims is pgvector 0.7+'s HNSW dimension limit for halfvec.
+const pgHalfvecMaxIndexedDims = 4000
+
+func (s *PostgresStore) vectorDim() int {
+	s.mu.RLock()
+	dim := s.config.VectorDim
+	s.mu.RUnlock()
+	return dim
+}
+
+func (s *PostgresStore) halfvecShortlist(topK int) int {
+	shortlist := topK * 2
+	if shortlist < pgscan.DefaultEfSearch {
+		shortlist = pgscan.DefaultEfSearch
+	}
+	if shortlist > pgscan.MaxEfSearch {
+		shortlist = pgscan.MaxEfSearch
+	}
+	return shortlist
+}
 
 func (s *PostgresStore) Upsert(ctx context.Context, emb *Embedding) error {
 	if emb == nil || emb.ID == "" {
@@ -353,9 +445,15 @@ func (s *PostgresStore) search(ctx context.Context, query []float32, opts Search
 	where := []string{}
 	args := []any{PgVectorLiteral(query)}
 	if opts.Collection != "" {
-		args = append(args, opts.Collection)
-		where = append(where, fmt.Sprintf(
-			"collection_id = (SELECT id FROM collections WHERE name = $%d)", len(args)))
+		colID, ok, err := s.resolveCollectionID(ctx, opts.Collection)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, nil
+		}
+		args = append(args, colID)
+		where = append(where, fmt.Sprintf("collection_id = $%d", len(args)))
 	}
 	// Metadata equality filters, pushed into the jsonb containment operator so
 	// the GIN index can serve them rather than every row being decoded in Go.
@@ -379,43 +477,52 @@ func (s *PostgresStore) search(ctx context.Context, query []float32, opts Search
 	if len(where) > 0 {
 		clause = " WHERE " + strings.Join(where, " AND ")
 	}
-	args = append(args, topK)
-	// pgSearchColumns and scanPgScored rather than a third hand-written
-	// projection: this one had drifted from the other two and dropped the
-	// collection name, so a plain vector search returned rows whose Collection
-	// was empty while the same rows from the keyword arm carried it.
-	q := fmt.Sprintf(`
-		SELECT %s, 1 - (vector <=> $1) AS score
-		FROM embeddings%s
-		ORDER BY %s
-		LIMIT $%d`, pgSearchColumns, clause, order, len(args))
 
-	tx, err := s.beginVectorScan(ctx, topK, clause != "")
-	if err != nil {
-		return nil, err
+	var (
+		q         string
+		scanLimit = topK
+	)
+	if s.halfvec && ids == "" && topK <= pgscan.MaxEfSearch {
+		dim := s.vectorDim()
+		shortlist := s.halfvecShortlist(topK)
+		scanLimit = shortlist
+		args = append(args, shortlist, topK)
+		q = fmt.Sprintf(`
+			SELECT %[1]s, 1 - (vector <=> $1) AS score
+			FROM (SELECT * FROM embeddings%[2]s
+			      ORDER BY (vector::halfvec(%[3]d)) <=> ($1::halfvec(%[3]d))
+			      LIMIT $%[4]d) AS embeddings
+			ORDER BY vector <=> $1
+			LIMIT $%[5]d`, pgSearchColumns, clause, dim, len(args)-1, len(args))
+	} else {
+		args = append(args, topK)
+		// pgSearchColumns and scanPgScored rather than a third hand-written
+		// projection: this one had drifted from the other two and dropped the
+		// collection name, so a plain vector search returned rows whose Collection
+		// was empty while the same rows from the keyword arm carried it.
+		q = fmt.Sprintf(`
+			SELECT %s, 1 - (vector <=> $1) AS score
+			FROM embeddings%s
+			ORDER BY %s
+			LIMIT $%d`, pgSearchColumns, clause, order, len(args))
 	}
-	defer tx.Rollback() //nolint:errcheck // read-only
-	rows, err := tx.QueryContext(ctx, q, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
 
 	var out []ScoredEmbedding
-	for rows.Next() {
-		e, err := scanPgScored(rows)
+	err := s.queryVectorRows(ctx, scanLimit, clause != "", q, args, func(rs rowScanner) (bool, error) {
+		e, err := scanPgScored(rs)
 		if err != nil {
-			return nil, err
+			return false, err
 		}
 		// Applied here rather than in SQL: the threshold is on similarity and
 		// the ORDER BY is on distance, so a WHERE would have to restate the
 		// conversion and the two could drift.
 		if opts.Threshold > 0 && e.Score < opts.Threshold {
-			continue
+			return true, nil
 		}
 		out = append(out, e)
-	}
-	return out, rows.Err()
+		return true, nil
+	})
+	return out, err
 }
 
 // RangeSearch returns everything within `radius` of the query, closest first.
@@ -498,11 +605,16 @@ func (s *PostgresStore) Stats(ctx context.Context) (StoreStats, error) {
 	err := s.db.QueryRowContext(ctx, `
 		SELECT count(*), COALESCE(pg_total_relation_size('embeddings'), 0) FROM embeddings`).
 		Scan(&stats.Count, &stats.Size)
-	stats.Dimensions = s.config.VectorDim
+	stats.Dimensions = s.vectorDim()
 	return stats, err
 }
 
-func (s *PostgresStore) Close() error { return nil } // the pool belongs to the caller
+func (s *PostgresStore) Close() error {
+	if s.ownsDB && s.db != nil {
+		return s.db.Close()
+	}
+	return nil // caller owns the pool passed to NewPostgresStore
+}
 
 // GetSimilarityFunc is how this store compares two vectors.
 //
@@ -528,6 +640,7 @@ func (s *PostgresStore) CreateCollection(ctx context.Context, name string, dimen
 	if err != nil {
 		return nil, err
 	}
+	s.cacheCollectionID(c.Name, c.ID)
 	return &c, nil
 }
 
@@ -567,7 +680,43 @@ func (s *PostgresStore) DeleteCollection(ctx context.Context, name string) error
 		return fmt.Errorf("refusing to delete the default collection")
 	}
 	_, err := s.db.ExecContext(ctx, `DELETE FROM collections WHERE name = $1`, name)
+	if err == nil {
+		s.mu.Lock()
+		delete(s.colIDs, name)
+		s.mu.Unlock()
+	}
 	return err
+}
+
+func (s *PostgresStore) cacheCollectionID(name string, id int) {
+	s.mu.Lock()
+	if s.colIDs == nil {
+		s.colIDs = make(map[string]int)
+	}
+	s.colIDs[name] = id
+	s.mu.Unlock()
+}
+
+// resolveCollectionID maps a collection name to its integer primary key so
+// vector queries bind `collection_id = $n` directly rather than an InitPlan
+// subquery. Binding the integer lets PostgreSQL read pg_stats.most_common_freqs
+// for that collection and pick B-tree vs HNSW accurately.
+func (s *PostgresStore) resolveCollectionID(ctx context.Context, name string) (int, bool, error) {
+	s.mu.RLock()
+	id, ok := s.colIDs[name]
+	s.mu.RUnlock()
+	if ok {
+		return id, true, nil
+	}
+	err := s.db.QueryRowContext(ctx, `SELECT id FROM collections WHERE name = $1`, name).Scan(&id)
+	if err == sql.ErrNoRows {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	s.cacheCollectionID(name, id)
+	return id, true, nil
 }
 
 // --- Documents ---------------------------------------------------------------
@@ -743,6 +892,8 @@ func (s *PostgresStore) TrainIndex(context.Context, int) error {
 
 // PgVectorLiteral renders a vector the way pgvector parses it: [1,2,3].
 // Always passed as a bound parameter, so it is a value and never SQL.
+// Formats floats with 'g' at 32-bit precision so float32 values round-trip
+// cleanly without float64 promotion noise.
 func PgVectorLiteral(vec []float32) string {
 	var b strings.Builder
 	b.Grow(len(vec)*8 + 2)
@@ -751,7 +902,7 @@ func PgVectorLiteral(vec []float32) string {
 		if i > 0 {
 			b.WriteByte(',')
 		}
-		fmt.Fprintf(&b, "%g", v)
+		b.WriteString(strconv.FormatFloat(float64(v), 'g', -1, 32))
 	}
 	b.WriteByte(']')
 	return b.String()

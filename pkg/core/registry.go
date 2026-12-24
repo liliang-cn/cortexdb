@@ -98,15 +98,15 @@ func init() {
 		return NewWithConfig(config)
 	})
 
-	// Opens its own pool from the DSN. A caller that wants to own the pool —
-	// to set its own limits, or to share it with the graph store — builds
-	// NewPostgresStore directly instead.
+	// Opens its own pool from the DSN, so the store owns it and Close shuts it
+	// down. A caller that wants to own the pool — to set its own limits, or to
+	// share it with the graph store — builds NewPostgresStore directly instead.
 	_ = RegisterStore(string(sqldialect.Postgres), func(dsn string, config Config) (Store, error) {
 		db, err := sql.Open("pgx", dsn)
 		if err != nil {
 			return nil, fmt.Errorf("postgres: %w", err)
 		}
-		return NewPostgresStore(db, config), nil
+		return newOwnedPostgresStore(db, config), nil
 	})
 }
 

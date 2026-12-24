@@ -27,11 +27,12 @@ import (
 	"github.com/liliang-cn/cortexdb/v2/internal/encoding"
 )
 
-// Config reports how this store was built. SQLiteStore takes its read lock
-// here; this store keeps no state behind a lock, so the copy is the whole of
-// it.
+// Config reports how this store was built.
 func (s *PostgresStore) Config() Config {
-	return s.config
+	s.mu.RLock()
+	cfg := s.config
+	s.mu.RUnlock()
+	return cfg
 }
 
 // GetDB hands out the raw handle for the sibling packages that keep their own
@@ -153,7 +154,7 @@ func (s *PostgresStore) UpsertBatchTx(ctx context.Context, tx *sql.Tx, embs []*E
 	if len(embs) == 0 {
 		return nil
 	}
-	vectorDim := s.config.VectorDim
+	vectorDim := s.vectorDim()
 
 	colIDs, err := pgResolveCollectionIDs(ctx, tx, embs)
 	if err != nil {
@@ -360,13 +361,16 @@ func (s *PostgresStore) UpsertBatchWithAdapt(ctx context.Context, embs []*Embedd
 		return nil
 	}
 
+	s.mu.Lock()
 	currentDim := s.config.VectorDim
 	if currentDim == 0 {
 		currentDim = len(embs[0].Vector)
 		s.config.VectorDim = currentDim
 	}
+	adaptPolicy := s.config.AutoDimAdapt
+	s.mu.Unlock()
 
-	adapter := NewDimensionAdapter(s.config.AutoDimAdapt)
+	adapter := NewDimensionAdapter(adaptPolicy)
 	for i, emb := range embs {
 		if emb == nil {
 			return wrapError("upsert_batch_with_adapt", fmt.Errorf("invalid embedding at index %d: %w", i, encoding.ErrInvalidVector))

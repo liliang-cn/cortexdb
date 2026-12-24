@@ -30,6 +30,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/liliang-cn/cortexdb/v2/internal/pgscan"
 )
 
 // --- RangeSearch -------------------------------------------------------------
@@ -84,7 +86,13 @@ func (s *PostgresStore) rangeSearch(ctx context.Context, query []float32, radius
 	// euclidean branch that could never run.
 	score := fmt.Sprintf("1 - (vector <=> %s)", vec)
 
-	where := s.optionWhere(args, opts)
+	where, ok, err := s.optionWhereCtx(ctx, args, opts)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, nil
+	}
 	where = append(where, pgRangeDistance(score)+" <= "+args.add(float64(radius))+"::double precision")
 
 	q := fmt.Sprintf(`
@@ -107,33 +115,23 @@ func (s *PostgresStore) rangeSearch(ctx context.Context, query []float32, radius
 	}
 
 	// Always filtered, by the radius: ranked exactly, whatever the limit.
-	tx, err := s.beginVectorScan(ctx, 0, true)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback() //nolint:errcheck // read-only
-	rows, err := tx.QueryContext(ctx, q, args.vals...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
 	var out []ScoredEmbedding
-	for rows.Next() {
-		e, err := scanPgScored(rows)
+	err = s.queryVectorRows(ctx, 0, true, q, args.vals, func(rs rowScanner) (bool, error) {
+		e, err := scanPgScored(rs)
 		if err != nil {
-			return nil, err
+			return false, err
 		}
 		// The predicate above already excluded this row's opposites, so this
 		// re-check normally passes. It is here so the radius test on both
 		// backends goes through rangeDistance and cannot be changed in one
 		// place only.
 		if rangeDistance(pgCosineFixedPoint, e.Score) > float64(radius) {
-			continue
+			return true, nil
 		}
 		out = append(out, e)
-	}
-	return out, rows.Err()
+		return true, nil
+	})
+	return out, err
 }
 
 // BatchRangeSearch performs range search for multiple queries.
@@ -212,7 +210,13 @@ func (s *PostgresStore) searchWithFacets(ctx context.Context, query []float32, o
 	// `metadata @> $n::jsonb` is the same test SQLite's
 	// `json_extract(metadata, '$.k') = ?` makes for a string value, and it is
 	// the one the GIN index serves.
-	where := s.optionWhere(args, opts.SearchOptions)
+	where, ok, err := s.optionWhereCtx(ctx, args, opts.SearchOptions)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, nil
+	}
 	where = append(where, pgFacetConditions(opts.Facets, args)...)
 
 	clause := ""
@@ -233,43 +237,47 @@ func (s *PostgresStore) searchWithFacets(ctx context.Context, query []float32, o
 	// applied first would return fewer than TopK rows while qualifying rows
 	// sat just past the cut — which is not what SQLite does: it thresholds the
 	// whole candidate set and then takes TopK.
-	limit, sqlLimit := "", 0
-	if opts.Threshold <= 0 {
-		limit, sqlLimit = " LIMIT "+args.add(topK), topK
+	var (
+		q        string
+		sqlLimit int
+	)
+	if opts.Threshold <= 0 && s.halfvec && topK <= pgscan.MaxEfSearch {
+		dim := s.vectorDim()
+		shortlist := s.halfvecShortlist(topK)
+		sqlLimit = shortlist
+		q = fmt.Sprintf(`
+			SELECT %[1]s, 1 - (vector <=> %[2]s) AS score
+			FROM (SELECT * FROM embeddings%[3]s
+			      ORDER BY (vector::halfvec(%[4]d)) <=> (%[2]s::halfvec(%[4]d))
+			      LIMIT %[5]s) AS embeddings
+			ORDER BY vector <=> %[2]s
+			LIMIT %[6]s`,
+			pgSearchColumns, vec, clause, dim, args.add(shortlist), args.add(topK))
+	} else {
+		limit := ""
+		if opts.Threshold <= 0 {
+			limit, sqlLimit = " LIMIT "+args.add(topK), topK
+		}
+		q = fmt.Sprintf(`
+			SELECT %[1]s, 1 - (vector <=> %[2]s) AS score
+			FROM embeddings%[3]s
+			ORDER BY vector <=> %[2]s%[4]s`,
+			pgSearchColumns, vec, clause, limit)
 	}
-
-	q := fmt.Sprintf(`
-		SELECT %[1]s, 1 - (vector <=> %[2]s) AS score
-		FROM embeddings%[3]s
-		ORDER BY vector <=> %[2]s%[4]s`,
-		pgSearchColumns, vec, clause, limit)
-
-	tx, err := s.beginVectorScan(ctx, sqlLimit, clause != "")
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback() //nolint:errcheck // read-only
-	rows, err := tx.QueryContext(ctx, q, args.vals...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
 
 	var out []ScoredEmbedding
-	for rows.Next() {
-		e, err := scanPgScored(rows)
+	err = s.queryVectorRows(ctx, sqlLimit, clause != "", q, args.vals, func(rs rowScanner) (bool, error) {
+		e, err := scanPgScored(rs)
 		if err != nil {
-			return nil, err
+			return false, err
 		}
 		if opts.Threshold > 0 && e.Score < opts.Threshold {
-			continue
+			return true, nil
 		}
 		out = append(out, e)
-		if len(out) >= topK {
-			break
-		}
-	}
-	return out, rows.Err()
+		return len(out) < topK, nil
+	})
+	return out, err
 }
 
 // computeFacetCounts counts distinct values per facet field.

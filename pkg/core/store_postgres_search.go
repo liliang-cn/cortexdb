@@ -36,6 +36,7 @@ import (
 	"strings"
 
 	"github.com/liliang-cn/cortexdb/v2/internal/chunkset"
+	"github.com/liliang-cn/cortexdb/v2/internal/pgscan"
 )
 
 // --- placeholder bookkeeping -------------------------------------------------
@@ -99,7 +100,14 @@ func (s *PostgresStore) searchWithACL(ctx context.Context, query []float32, acl 
 	}
 
 	where := []string{"(" + visible + ")"}
-	where = append(where, s.optionWhere(args, opts)...)
+	optWhere, ok, err := s.optionWhereCtx(ctx, args, opts)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, nil
+	}
+	where = append(where, optWhere...)
 
 	return s.runVectorSearch(ctx, args, vec, where, opts, nil)
 }
@@ -225,7 +233,14 @@ func (s *PostgresStore) lexicalArm(ctx context.Context, textQuery string, opts H
 	// unrestricted it answers a question about one collection with rows from
 	// another, and with no vector supplied it is the only arm, so the filter
 	// the caller asked for would have no effect at all.
-	where = append(where, s.optionWhere(args, opts.SearchOptions)...)
+	optWhere, ok, err := s.optionWhereCtx(ctx, args, opts.SearchOptions)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, nil
+	}
+	where = append(where, optWhere...)
 
 	if ids := chunkset.JSON(ctx); ids != "" {
 		where = append(where, "id IN (SELECT jsonb_array_elements_text("+args.add(ids)+"::jsonb))")
@@ -321,7 +336,14 @@ func (s *PostgresStore) searchWithAdvancedFilter(ctx context.Context, query []fl
 			where = append(where, "("+clause+")")
 		}
 	}
-	where = append(where, s.optionWhere(args, opts.SearchOptions)...)
+	optWhere, ok, err := s.optionWhereCtx(ctx, args, opts.SearchOptions)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, nil
+	}
+	where = append(where, optWhere...)
 
 	return s.runVectorSearch(ctx, args, vec, where, opts.SearchOptions, opts.PostFilter)
 }
@@ -340,6 +362,32 @@ const pgSearchColumns = `id, collection_id, content, doc_id, metadata, acl, ` +
 	// A correlated subquery rather than a LEFT JOIN so the two arms above keep
 	// their unqualified column names and their plans.
 	`COALESCE((SELECT name FROM collections WHERE collections.id = embeddings.collection_id), '') AS collection_name`
+
+// optionWhereCtx resolves opts.Collection to its integer id so PostgreSQL's
+// planner can consult pg_stats for that specific collection. Returns ok=false
+// when the named collection does not exist (no rows can match).
+func (s *PostgresStore) optionWhereCtx(ctx context.Context, args *pgArgs, opts SearchOptions) ([]string, bool, error) {
+	var where []string
+	if opts.Collection != "" {
+		colID, ok, err := s.resolveCollectionID(ctx, opts.Collection)
+		if err != nil {
+			return nil, false, err
+		}
+		if !ok {
+			return nil, false, nil
+		}
+		where = append(where, fmt.Sprintf("collection_id = %s", args.add(colID)))
+	}
+	if len(opts.Filter) > 0 {
+		filter, err := json.Marshal(opts.Filter)
+		if err != nil {
+			where = append(where, "FALSE")
+			return where, true, nil
+		}
+		where = append(where, fmt.Sprintf("metadata @> %s::jsonb", args.add(string(filter))))
+	}
+	return where, true, nil
+}
 
 // optionWhere renders the parts of SearchOptions that are conditions rather
 // than scoring: the collection and the metadata equality filter.
@@ -397,51 +445,55 @@ func (s *PostgresStore) runVectorSearch(
 	if len(where) > 0 {
 		clause = " WHERE " + strings.Join(where, " AND ")
 	}
-	limit, sqlLimit := "", 0
-	if post == nil {
-		limit, sqlLimit = " LIMIT "+args.add(topK), topK
+	var (
+		q        string
+		sqlLimit int
+	)
+	if post == nil && s.halfvec && topK <= pgscan.MaxEfSearch {
+		dim := s.vectorDim()
+		shortlist := s.halfvecShortlist(topK)
+		sqlLimit = shortlist
+		q = fmt.Sprintf(`
+			SELECT %[1]s, 1 - (vector <=> %[2]s) AS score
+			FROM (SELECT * FROM embeddings%[3]s
+			      ORDER BY (vector::halfvec(%[4]d)) <=> (%[2]s::halfvec(%[4]d))
+			      LIMIT %[5]s) AS embeddings
+			ORDER BY vector <=> %[2]s
+			LIMIT %[6]s`,
+			pgSearchColumns, vec, clause, dim, args.add(shortlist), args.add(topK))
+	} else {
+		limit := ""
+		if post == nil {
+			limit, sqlLimit = " LIMIT "+args.add(topK), topK
+		}
+		q = fmt.Sprintf(`
+			SELECT %[1]s, 1 - (vector <=> %[2]s) AS score
+			FROM embeddings%[3]s
+			ORDER BY vector <=> %[2]s%[4]s`,
+			pgSearchColumns, vec, clause, limit)
 	}
-
-	q := fmt.Sprintf(`
-		SELECT %[1]s, 1 - (vector <=> %[2]s) AS score
-		FROM embeddings%[3]s
-		ORDER BY vector <=> %[2]s%[4]s`,
-		pgSearchColumns, vec, clause, limit)
-
-	tx, err := s.beginVectorScan(ctx, sqlLimit, clause != "")
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback() //nolint:errcheck // read-only
-	rows, err := tx.QueryContext(ctx, q, args.vals...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
 
 	compiledPost := compileFilter(post)
 	var out []ScoredEmbedding
-	for rows.Next() {
-		e, err := scanPgScored(rows)
+	err := s.queryVectorRows(ctx, sqlLimit, clause != "", q, args.vals, func(rs rowScanner) (bool, error) {
+		e, err := scanPgScored(rs)
 		if err != nil {
-			return nil, err
+			return false, err
 		}
 		if opts.Threshold > 0 && e.Score < opts.Threshold {
-			continue
+			return true, nil
 		}
 		if compiledPost != nil && !compiledPost.evalStringMap(e.Metadata) {
-			continue
+			return true, nil
 		}
 		out = append(out, e)
-		if len(out) >= topK {
-			break
-		}
-	}
-	return out, rows.Err()
+		return len(out) < topK, nil
+	})
+	return out, err
 }
 
 // scanPgScored reads one row of pgSearchColumns plus its score.
-func scanPgScored(rows *sql.Rows) (ScoredEmbedding, error) {
+func scanPgScored(rows rowScanner) (ScoredEmbedding, error) {
 	var (
 		e        ScoredEmbedding
 		docID    sql.NullString

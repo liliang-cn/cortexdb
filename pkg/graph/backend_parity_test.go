@@ -206,7 +206,8 @@ func TestTheDimensionCapIsReportedNotHidden(t *testing.T) {
 		wantIndexed bool
 	}{
 		{"768 (embeddinggemma)", 768, true},
-		{"2000 (exactly at the limit)", 2000, true},
+		{"2000 (exactly at the float limit)", 2000, true},
+		{"3072 (halfvec index)", 3072, true},
 		{"4096 (qwen3-embedding)", 4096, false},
 		{"0 (dimension not yet known)", 0, false},
 	} {

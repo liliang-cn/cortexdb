@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/liliang-cn/cortexdb/v2/internal/memorygate"
+	"github.com/liliang-cn/cortexdb/v2/internal/pgscan"
 	"github.com/liliang-cn/cortexdb/v2/pkg/sqldialect"
 )
 
@@ -177,34 +178,55 @@ func (s *PostgresStore) searchChatHistoryScored(ctx context.Context, queryVec []
 	if memorygate.Enabled(ctx) {
 		gate = memorygate.Clause(sqldialect.For(sqldialect.Postgres), "metadata")
 	}
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, session_id, role, content, vector, metadata, created_at,
-		       1 - (vector <=> $1) AS score
-		FROM messages
-		WHERE session_id = $2 AND vector IS NOT NULL`+gate+`
-		-- created_at breaks ties so a tied pair does not come back in a
-		-- different order on every call. SQLite's tie order is insertion
-		-- order, which is what this reproduces.
-		ORDER BY vector <=> $1, created_at
-		LIMIT $3`,
-		PgVectorLiteral(queryVec), sessionID, limit)
+	var (
+		q         string
+		args      []any
+		scanLimit = limit
+	)
+	if s.halfvec && limit <= pgscan.MaxEfSearch {
+		dim := s.vectorDim()
+		shortlist := s.halfvecShortlist(limit)
+		scanLimit = shortlist
+		q = fmt.Sprintf(`
+			SELECT id, session_id, role, content, vector::text, metadata, created_at,
+			       1 - (vector <=> $1) AS score
+			FROM (SELECT * FROM messages
+			      WHERE session_id = $2 AND vector IS NOT NULL`+gate+`
+			      ORDER BY (vector::halfvec(%[1]d)) <=> ($1::halfvec(%[1]d))
+			      LIMIT $3) AS messages
+			ORDER BY vector <=> $1, created_at
+			LIMIT $4`, dim)
+		args = []any{PgVectorLiteral(queryVec), sessionID, shortlist, limit}
+	} else {
+		q = `
+			SELECT id, session_id, role, content, vector::text, metadata, created_at,
+			       1 - (vector <=> $1) AS score
+			FROM messages
+			WHERE session_id = $2 AND vector IS NOT NULL` + gate + `
+			-- created_at breaks ties so a tied pair does not come back in a
+			-- different order on every call. SQLite's tie order is insertion
+			-- order, which is what this reproduces.
+			ORDER BY vector <=> $1, created_at
+			LIMIT $3`
+		args = []any{PgVectorLiteral(queryVec), sessionID, limit}
+	}
+
+	result := make([]ScoredMessage, 0, limit)
+	err := s.queryVectorRows(ctx, scanLimit, true, q, args, func(rs rowScanner) (bool, error) {
+		var score float64
+		msg, err := scanPgMessage(func(dest ...any) error {
+			return rs.Scan(append(dest, &score)...)
+		})
+		if err != nil {
+			return true, nil
+		}
+		result = append(result, ScoredMessage{Message: msg, Score: score})
+		return true, nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	result := make([]ScoredMessage, 0, limit)
-	for rows.Next() {
-		var score float64
-		msg, err := scanPgMessage(func(dest ...any) error {
-			return rows.Scan(append(dest, &score)...)
-		})
-		if err != nil {
-			continue
-		}
-		result = append(result, ScoredMessage{Message: msg, Score: score})
-	}
-	return result, rows.Err()
+	return result, nil
 }
 
 // SearchChatHistory returns the messages alone, for callers that never needed

@@ -20,25 +20,28 @@ package graph
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"fmt"
 	"log"
 	"math"
 	"strconv"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/liliang-cn/cortexdb/v2/internal/encoding"
 	"github.com/liliang-cn/cortexdb/v2/internal/pgscan"
 	"github.com/liliang-cn/cortexdb/v2/pkg/sqldialect"
 )
 
-// pgvectorMaxIndexedDims is where pgvector stops being able to index.
-//
-// HNSW and IVFFlat both refuse a `vector` column wider than this (halfvec
-// reaches 4000, bit 64000). It matters here because it is not hypothetical:
-// the qwen3-embedding model on the t2m gateway is 4096-dimensional, so a brain
-// configured with it gets exact search and no index — which is a real answer,
-// but only if the system says so instead of quietly being slow.
-const pgvectorMaxIndexedDims = 2000
+// pgvectorMaxIndexedDims is where pgvector stops being able to index float32
+// `vector` columns. halfvec extends HNSW to 4000 dimensions (pgvector >= 0.7),
+// covering 3072-dimensional models (OpenAI text-embedding-3-large, Gemini);
+// 4096-dimensional models (qwen3-embedding) still fall back to exact search.
+const (
+	pgvectorMaxIndexedDims = 2000
+	pgvectorMaxHalfvecDims = 4000
+)
 
 // vectorCapability is what this backend can actually do, reported rather than
 // assumed.
@@ -52,6 +55,9 @@ type vectorCapability struct {
 	// Indexed is true when an ANN index serves the search. False means exact
 	// search: correct, and linear in table size.
 	Indexed bool
+	// Halfvec is true when the ANN index is an HNSW expression index over
+	// embedding::halfvec(Dimensions) (used for 2001..4000 dimensions).
+	Halfvec bool
 	// Dimensions the table was created for; 0 when unconstrained.
 	Dimensions int
 	// Reason explains a false in either flag, in words meant for a human
@@ -107,22 +113,38 @@ func (g *GraphStore) initPgVector(ctx context.Context, dim int) vectorCapability
 	case dim <= 0:
 		cap.Reason = "no fixed dimension: an index needs one, so search is exact"
 		return cap
-	case dim > pgvectorMaxIndexedDims:
+	case dim <= pgvectorMaxIndexedDims:
+		// Cosine, to match the similarity the rest of the graph scores with.
+		idx := `CREATE INDEX IF NOT EXISTS idx_graph_node_vectors_cos
+		        ON graph_node_vectors USING hnsw (embedding vector_cosine_ops)`
+		if _, err := g.db.ExecContext(ctx, idx); err != nil {
+			cap.Reason = "index not built, search is exact: " + err.Error()
+			return cap
+		}
+		cap.Indexed = true
+		return cap
+	case dim <= pgvectorMaxHalfvecDims:
+		if !pgscan.SupportsHalfvec(pgscan.ExtensionVersion(ctx, g.db)) {
+			cap.Reason = fmt.Sprintf(
+				"%d dimensions exceeds pgvector's %d-dimension float vector index limit (pgvector >= 0.7 needed for halfvec), so search is exact",
+				dim, pgvectorMaxIndexedDims)
+			return cap
+		}
+		idx := fmt.Sprintf(`CREATE INDEX IF NOT EXISTS idx_graph_node_vectors_hv
+		        ON graph_node_vectors USING hnsw ((embedding::halfvec(%d)) halfvec_cosine_ops)`, dim)
+		if _, err := g.db.ExecContext(ctx, idx); err != nil {
+			cap.Reason = "halfvec index not built, search is exact: " + err.Error()
+			return cap
+		}
+		cap.Indexed = true
+		cap.Halfvec = true
+		return cap
+	default:
 		cap.Reason = fmt.Sprintf(
-			"%d dimensions exceeds pgvector's %d-dimension index limit, so search is exact",
-			dim, pgvectorMaxIndexedDims)
+			"%d dimensions exceeds pgvector's %d-dimension halfvec index limit, so search is exact",
+			dim, pgvectorMaxHalfvecDims)
 		return cap
 	}
-
-	// Cosine, to match the similarity the rest of the graph scores with.
-	idx := `CREATE INDEX IF NOT EXISTS idx_graph_node_vectors_cos
-	        ON graph_node_vectors USING hnsw (embedding vector_cosine_ops)`
-	if _, err := g.db.ExecContext(ctx, idx); err != nil {
-		cap.Reason = "index not built, search is exact: " + err.Error()
-		return cap
-	}
-	cap.Indexed = true
-	return cap
 }
 
 // mirrorable reports whether a vector can be in graph_node_vectors, whose
@@ -293,9 +315,106 @@ func (g *GraphStore) pgVectorCandidates(ctx context.Context, query *HybridQuery,
 	return out, nil
 }
 
-// pgNearestIDs is the ids of the limit nodes nearest vec, read in a
-// transaction of their own so the scan reaches limit (pgscan.Setting).
+// pgNearestIDs is the ids of the limit nodes nearest vec. Uses a dedicated
+// transaction with pgscan.Setting when limit exceeds pgvector's default
+// ef_search (40) or is uncapped, and queries directly otherwise to avoid extra
+// round-trips.
 func (g *GraphStore) pgNearestIDs(ctx context.Context, vec []float32, limit int) ([]string, error) {
+	query := `
+		SELECT node_id FROM graph_node_vectors
+		ORDER BY embedding <=> ?
+		LIMIT ?`
+	if g.vecCap.Halfvec && g.vecCap.Dimensions > 0 && limit > 0 && limit <= pgscan.MaxEfSearch {
+		query = fmt.Sprintf(`
+			SELECT node_id FROM graph_node_vectors
+			ORDER BY (embedding::halfvec(%[1]d)) <=> (?::halfvec(%[1]d))
+			LIMIT ?`, g.vecCap.Dimensions)
+	}
+	rebound := g.dialect.Rebind(query)
+	lit := pgVectorLiteral(vec)
+
+	if !pgscan.NeedsScanTx(limit, false) {
+		rows, err := g.db.QueryContext(ctx, rebound, lit, limit)
+		if err != nil {
+			return nil, err
+		}
+		return scanIDs(rows)
+	}
+
+	// Fast path: pipeline BEGIN READ ONLY + SET LOCAL + SELECT + ROLLBACK in
+	// a single network round-trip on pgx/v5/stdlib.
+	conn, err := g.db.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+
+	usedPipeline := false
+	var ids []string
+	var pipeErr error
+	rawErr := conn.Raw(func(driverConn any) error {
+		sc, ok := driverConn.(*stdlib.Conn)
+		if !ok {
+			return nil
+		}
+		usedPipeline = true
+		pgConn := sc.Conn()
+		var batch pgx.Batch
+		batch.Queue("BEGIN READ ONLY")
+		batch.Queue(pgscan.Setting(limit, false))
+		batch.Queue(rebound, lit, limit)
+		batch.Queue("ROLLBACK")
+		br := pgConn.SendBatch(ctx, &batch)
+		if _, err := br.Exec(); err != nil {
+			_ = br.Close()
+			pipeErr = err
+			return ensureCleanGraphTx(ctx, pgConn)
+		}
+		if _, err := br.Exec(); err != nil {
+			_ = br.Close()
+			pipeErr = err
+			return ensureCleanGraphTx(ctx, pgConn)
+		}
+		pgRows, err := br.Query()
+		if err != nil {
+			_ = br.Close()
+			pipeErr = err
+			return ensureCleanGraphTx(ctx, pgConn)
+		}
+		for pgRows.Next() {
+			var id string
+			if err := pgRows.Scan(&id); err != nil {
+				pgRows.Close()
+				_ = br.Close()
+				pipeErr = err
+				return ensureCleanGraphTx(ctx, pgConn)
+			}
+			ids = append(ids, id)
+		}
+		if err := pgRows.Err(); err != nil {
+			pgRows.Close()
+			_ = br.Close()
+			pipeErr = err
+			return ensureCleanGraphTx(ctx, pgConn)
+		}
+		pgRows.Close()
+		_, rbErr := br.Exec()
+		closeErr := br.Close()
+		if rbErr != nil || closeErr != nil {
+			return ensureCleanGraphTx(ctx, pgConn)
+		}
+		return nil
+	})
+	if usedPipeline {
+		if pipeErr != nil {
+			return nil, pipeErr
+		}
+		return ids, rawErr
+	}
+	if rawErr != nil {
+		return nil, rawErr
+	}
+
 	tx, err := g.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -304,14 +423,21 @@ func (g *GraphStore) pgNearestIDs(ctx context.Context, vec []float32, limit int)
 	if _, err := tx.ExecContext(ctx, pgscan.Setting(limit, false)); err != nil {
 		return nil, err
 	}
-	rows, err := tx.QueryContext(ctx, g.dialect.Rebind(`
-		SELECT node_id FROM graph_node_vectors
-		ORDER BY embedding <=> ?
-		LIMIT ?`), pgVectorLiteral(vec), limit)
+	rows, err := tx.QueryContext(ctx, rebound, lit, limit)
 	if err != nil {
 		return nil, err
 	}
 	return scanIDs(rows)
+}
+
+func ensureCleanGraphTx(ctx context.Context, pgConn *pgx.Conn) error {
+	if pgConn.PgConn().TxStatus() == 'I' {
+		return nil
+	}
+	if _, err := pgConn.Exec(context.WithoutCancel(ctx), "ROLLBACK"); err != nil {
+		return driver.ErrBadConn
+	}
+	return nil
 }
 
 func scanIDs(rows *sql.Rows) ([]string, error) {

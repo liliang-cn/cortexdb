@@ -36,7 +36,8 @@ const pgBitMaxIndexedDims = 64000
 // buildBinaryIndex creates the bit index. It records why not when it cannot,
 // and search stays exact.
 func (s *PostgresStore) buildBinaryIndex(ctx context.Context) error {
-	dim := s.config.VectorDim
+	dim := s.vectorDim()
+	withClause := pgHNSWWithClause(s.config.HNSW)
 	switch {
 	case dim <= 0:
 		s.indexed, s.binary, s.why = false, false, "no fixed dimension yet: a binary index needs one, so search is exact"
@@ -47,12 +48,15 @@ func (s *PostgresStore) buildBinaryIndex(ctx context.Context) error {
 		return nil
 	}
 	_, err := s.db.ExecContext(ctx, fmt.Sprintf(`CREATE INDEX IF NOT EXISTS idx_embeddings_vec_bq
-		ON embeddings USING hnsw ((binary_quantize(vector)::bit(%d)) bit_hamming_ops)`, dim))
+		ON embeddings USING hnsw ((binary_quantize(vector)::bit(%d)) bit_hamming_ops)%s`, dim, withClause))
 	if err != nil {
 		// pgvector before 0.7 has no binary_quantize. Not fatal.
 		s.indexed, s.binary, s.why = false, false, "binary index not built, search is exact: "+err.Error()
 		return nil
 	}
+	_, _ = s.db.ExecContext(ctx, fmt.Sprintf(`CREATE INDEX IF NOT EXISTS idx_messages_vec_bq
+		ON messages USING hnsw ((binary_quantize(vector)::bit(%d)) bit_hamming_ops)%s
+		WHERE vector IS NOT NULL`, dim, withClause))
 	s.indexed, s.binary, s.why = true, true, ""
 	return nil
 }
@@ -67,38 +71,24 @@ func (s *PostgresStore) binaryOversample() int {
 // searchBinary is the unfiltered search through the bit index.
 func (s *PostgresStore) searchBinary(ctx context.Context, query []float32, topK int, threshold float64) ([]ScoredEmbedding, error) {
 	shortlist := topK * s.binaryOversample()
-	// The shortlist is the bit index's LIMIT: up to 1000 rows it widens the
-	// scan, past that it is ranked exactly (pgvector refuses a wider scan).
-	tx, err := s.beginVectorScan(ctx, shortlist, false)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback() //nolint:errcheck // read-only; rollback after commit is a no-op
 	q := fmt.Sprintf(`
 		SELECT %[1]s, 1 - (vector <=> $1) AS score
 		FROM (SELECT * FROM embeddings
 		      ORDER BY binary_quantize(vector)::bit(%[2]d) <~> binary_quantize($1::vector(%[2]d))
 		      LIMIT $2) AS embeddings
 		ORDER BY vector <=> $1
-		LIMIT $3`, pgSearchColumns, s.config.VectorDim)
-	rows, err := tx.QueryContext(ctx, q, PgVectorLiteral(query), shortlist, topK)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
+		LIMIT $3`, pgSearchColumns, s.vectorDim())
 	var out []ScoredEmbedding
-	for rows.Next() {
-		e, err := scanPgScored(rows)
+	err := s.queryVectorRows(ctx, shortlist, false, q, []any{PgVectorLiteral(query), shortlist, topK}, func(rs rowScanner) (bool, error) {
+		e, err := scanPgScored(rs)
 		if err != nil {
-			return nil, err
+			return false, err
 		}
 		if threshold > 0 && e.Score < threshold {
-			continue
+			return true, nil
 		}
 		out = append(out, e)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return out, tx.Commit()
+		return true, nil
+	})
+	return out, err
 }
