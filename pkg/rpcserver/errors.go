@@ -1,55 +1,34 @@
 package rpcserver
 
 import (
-	"context"
-	"errors"
-	"strings"
-
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/liliang-cn/cortexdb/v2/pkg/cortexdb"
+	"github.com/liliang-cn/cortexdb/v2/internal/errkind"
 )
 
-// toStatus maps facade errors onto canonical gRPC codes.
+// toStatus maps facade errors onto canonical gRPC codes. What an error means
+// is errkind's to say, for this server and pkg/httpapi alike.
 func toStatus(err error) error {
 	if err == nil {
 		return nil
 	}
-	if errors.Is(err, context.Canceled) {
-		return status.Error(codes.Canceled, err.Error())
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return status.Error(codes.DeadlineExceeded, err.Error())
-	}
-	// Checked before the message sniffing below, which only recognises a few
-	// stock phrases and would otherwise report a caller's malformed schema as
-	// an internal server fault.
-	if errors.Is(err, cortexdb.ErrInvalidOntology) {
-		return status.Error(codes.InvalidArgument, err.Error())
-	}
-	// A conditional write refused: the caller's condition, not the server.
-	if errors.Is(err, cortexdb.ErrPreconditionFailed) {
-		return status.Error(codes.FailedPrecondition, err.Error())
-	}
-	if errors.Is(err, cortexdb.ErrConflictingConditions) {
-		return status.Error(codes.InvalidArgument, err.Error())
-	}
-	// A recall-log tool on a brain started without the log: nothing failed,
-	// the request needs a log this brain does not keep.
-	if errors.Is(err, cortexdb.ErrRecallLogOff) {
-		return status.Error(codes.FailedPrecondition, err.Error())
-	}
-	msg := err.Error()
-	lower := strings.ToLower(msg)
-	switch {
-	case strings.Contains(lower, "not found"):
-		return status.Error(codes.NotFound, msg)
-	case strings.Contains(lower, "is required"),
-		strings.Contains(lower, "empty text"),
-		strings.Contains(lower, "invalid"):
-		return status.Error(codes.InvalidArgument, msg)
+	return status.Error(codeFor(errkind.Of(err)), err.Error())
+}
+
+func codeFor(kind errkind.Kind) codes.Code {
+	switch kind {
+	case errkind.Canceled:
+		return codes.Canceled
+	case errkind.Deadline:
+		return codes.DeadlineExceeded
+	case errkind.Invalid:
+		return codes.InvalidArgument
+	case errkind.NotFound:
+		return codes.NotFound
+	case errkind.ConditionFailed, errkind.Unavailable:
+		return codes.FailedPrecondition
 	default:
-		return status.Error(codes.Internal, msg)
+		return codes.Internal
 	}
 }

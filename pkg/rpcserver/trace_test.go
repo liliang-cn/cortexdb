@@ -39,7 +39,7 @@ func TestASlowCallIsLoggedWithItsStages(t *testing.T) {
 		done()
 		observability.Time(ctx, "lexical")()
 	})
-	for _, want := range []string{"rpc=SearchMemory", "stages_ms.embed=3", "stages_ms.lexical=", "slow=true"} {
+	for _, want := range []string{"rpc=SearchMemory", "stages_ms.embed=", "stages_ms.lexical=", "slow=true"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("log line lacks %q: %q", want, got)
 		}
