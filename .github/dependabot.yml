@@ -1,0 +1,25 @@
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule: { interval: weekly }
+    groups:
+      go: { patterns: ["*"], update-types: [minor, patch] }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+    groups:
+      actions: { patterns: ["*"] }
+  - package-ecosystem: docker
+    directory: /deploy/docker
+    schedule: { interval: weekly }
+  - package-ecosystem: cargo
+    directory: /clients/rust
+    schedule: { interval: weekly }
+    groups:
+      rust: { patterns: ["*"], update-types: [minor, patch] }
+  - package-ecosystem: npm
+    directories: ["/pkg/liveview/ui", "/clients/node", "/plugins/*"]
+    schedule: { interval: weekly }
+    groups:
+      npm: { patterns: ["*"], update-types: [minor, patch] }

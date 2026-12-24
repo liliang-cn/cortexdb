@@ -52,10 +52,6 @@ type SparseRoute struct {
 	Utterances []string
 	Handler    RouteHandler
 	Metadata   map[string]string
-
-	cachedVectors map[string]float64
-	cachedOnce    sync.Once
-	cachedErr     error
 }
 
 // SparseConfig holds configuration for sparse router.

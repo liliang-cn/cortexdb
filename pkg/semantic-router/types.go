@@ -27,7 +27,6 @@ type Route struct {
 	// cachedVectors stores pre-computed embeddings for utterances
 	cachedVectors [][]float32
 	cachedMu      sync.Mutex
-	cachedErr     error
 }
 
 // RouteHandler is a function that handles a matched route.

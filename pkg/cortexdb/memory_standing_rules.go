@@ -399,16 +399,6 @@ func (db *DB) globalMemories(ctx context.Context, where string, args ...any) ([]
 	return out, rows.Err()
 }
 
-// standingCurrentGlobal is standingRuleMatch without the type and the
-// importance: global, and current.
-func standingCurrentGlobal(m MemoryRecord) bool {
-	scope := m.Scope
-	if scope == "" {
-		scope = scopeFromBucketID(m.SessionID)
-	}
-	return scope == MemoryScopeGlobal && !memorySuperseded(m) && !memoryExpired(m) && m.ReviewStatus != ReviewRejected
-}
-
 // standingProjectElsewhere reports whether a rule names a project other than
 // the session's (project is a standingProjectKey).
 func standingProjectElsewhere(m MemoryRecord, project string) bool {

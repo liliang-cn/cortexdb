@@ -389,32 +389,6 @@ func (s *PostgresStore) optionWhereCtx(ctx context.Context, args *pgArgs, opts S
 	return where, true, nil
 }
 
-// optionWhere renders the parts of SearchOptions that are conditions rather
-// than scoring: the collection and the metadata equality filter.
-//
-// Both are pushed into SQL — the filter through the jsonb containment operator
-// the GIN index serves — rather than dropped the way the SQLite ACL and
-// advanced paths drop opts.Filter today. A condition the caller supplied and
-// the store ignores is a wrong answer that looks like a right one.
-func (s *PostgresStore) optionWhere(args *pgArgs, opts SearchOptions) []string {
-	var where []string
-	if opts.Collection != "" {
-		where = append(where, fmt.Sprintf(
-			"collection_id = (SELECT id FROM collections WHERE name = %s)", args.add(opts.Collection)))
-	}
-	if len(opts.Filter) > 0 {
-		filter, err := json.Marshal(opts.Filter)
-		if err != nil {
-			// map[string]string cannot fail to marshal; a condition that
-			// vanished here would be worse than one that never matched.
-			where = append(where, "FALSE")
-			return where
-		}
-		where = append(where, fmt.Sprintf("metadata @> %s::jsonb", args.add(string(filter))))
-	}
-	return where
-}
-
 // runVectorSearch executes an ordered vector scan with the given conditions and
 // applies whatever cannot be said in SQL.
 //
@@ -517,16 +491,6 @@ func scanPgScored(rows rowScanner) (ScoredEmbedding, error) {
 		}
 	}
 	return e, nil
-}
-
-// metadataAsAny widens the stored metadata for evaluateFilter, which compares
-// across types.
-func metadataAsAny(meta map[string]string) map[string]interface{} {
-	out := make(map[string]interface{}, len(meta))
-	for k, v := range meta {
-		out[k] = v
-	}
-	return out
 }
 
 // --- compiling a FilterExpression to SQL -------------------------------------

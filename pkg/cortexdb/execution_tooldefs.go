@@ -23,15 +23,15 @@ import (
 // end in one argument object.
 type ExecutionStepRecordRequest struct {
 	StepStart
-	Status     string   `json:"status,omitempty"`
-	Output     string   `json:"output,omitempty"`
-	Error      string   `json:"error,omitempty"`
-	Confidence *float64 `json:"confidence,omitempty"`
-	LatencyMS   int64   `json:"latency_ms,omitempty"`
-	Tokens      int64   `json:"tokens,omitempty"`
-	CostUSD     float64 `json:"cost_usd,omitempty"`
-	ModelID     string  `json:"model_id,omitempty"`
-	Escalations int     `json:"escalations,omitempty"`
+	Status      string   `json:"status,omitempty"`
+	Output      string   `json:"output,omitempty"`
+	Error       string   `json:"error,omitempty"`
+	Confidence  *float64 `json:"confidence,omitempty"`
+	LatencyMS   int64    `json:"latency_ms,omitempty"`
+	Tokens      int64    `json:"tokens,omitempty"`
+	CostUSD     float64  `json:"cost_usd,omitempty"`
+	ModelID     string   `json:"model_id,omitempty"`
+	Escalations int      `json:"escalations,omitempty"`
 }
 
 // ExecutionStepEndRequest is execution_step_end.
@@ -103,11 +103,11 @@ func toolStepStartProperties() map[string]any {
 
 func toolStepEndProperties() map[string]any {
 	return map[string]any{
-		"status":     toolEnumSchema("done (default) or failed.", ExecutionDone, ExecutionFailed),
-		"output":     toolStringSchema("What came out, as text."),
-		"error":      toolStringSchema("Why a failed step failed."),
-		"confidence": toolNumberSchema("The step's own confidence in its output, 0..1."),
-		"latency_ms": toolIntegerSchema("How long it took. Omit to measure from the begin call."),
+		"status":      toolEnumSchema("done (default) or failed.", ExecutionDone, ExecutionFailed),
+		"output":      toolStringSchema("What came out, as text."),
+		"error":       toolStringSchema("Why a failed step failed."),
+		"confidence":  toolNumberSchema("The step's own confidence in its output, 0..1."),
+		"latency_ms":  toolIntegerSchema("How long it took. Omit to measure from the begin call."),
 		"tokens":      toolIntegerSchema("Tokens the step used."),
 		"cost_usd":    toolNumberSchema("What the step cost."),
 		"model_id":    toolStringSchema("Model identifier that produced the step."),

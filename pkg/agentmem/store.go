@@ -24,7 +24,6 @@ type Store struct {
 	// the handle it shares with pkg/graph and pkg/cortexdb.
 	dialect sqldialect.Dialect
 
-	mu           sync.Mutex
 	initOnce     sync.Once
 	initErr      error
 	useFTS       bool

@@ -1296,13 +1296,6 @@ func memoryExpired(record MemoryRecord) bool {
 	return record.ExpiresAt.Before(time.Now().UTC())
 }
 
-// saveMemoryGraph writes the entities and relations a caller attached to a
-// memory's memory:<id> node.
-func (db *DB) saveMemoryGraph(ctx context.Context, req MemorySaveRequest) error {
-	_, _, err := db.saveMemoryGraphWithStats(ctx, req)
-	return err
-}
-
 // memoryGraphNodePrefix namespaces memory nodes in the graph the way entity: and
 // chunk: namespace theirs.
 const memoryGraphNodePrefix = "memory:"

@@ -1237,17 +1237,3 @@ func (s *System) loadPersistedBanks(ctx context.Context) error {
 
 	return nil
 }
-
-// nodeToBank converts a graph node to a Bank helper
-func (s *System) nodeToBank(node *graph.GraphNode) *Bank {
-	if node.NodeType != "bank" {
-		return nil
-	}
-
-	return &Bank{
-		ID:          node.ID,
-		Name:        node.Content,
-		Description: node.Content,
-		CreatedAt:   node.CreatedAt.Unix(),
-	}
-}

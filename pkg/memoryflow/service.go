@@ -485,7 +485,6 @@ func buildExchanges(transcript Transcript) []string {
 }
 
 func buildTranscriptEpisodes(transcript Transcript) []transcriptEpisodeDraft {
-	var exchanges []string
 	var current []string
 	var currentTurns []TranscriptTurn
 	var drafts []transcriptEpisodeDraft
@@ -498,7 +497,6 @@ func buildTranscriptEpisodes(transcript Transcript) []transcriptEpisodeDraft {
 		role := firstNonEmpty(strings.TrimSpace(turn.Role), "unknown")
 		line := strings.ToUpper(role) + ": " + content
 		if strings.EqualFold(role, "user") && len(current) > 0 {
-			exchanges = append(exchanges, strings.Join(current, "\n"))
 			drafts = append(drafts, transcriptEpisodeDraft{
 				Content: strings.Join(current, "\n"),
 				Turns:   append([]TranscriptTurn(nil), currentTurns...),
@@ -510,7 +508,6 @@ func buildTranscriptEpisodes(transcript Transcript) []transcriptEpisodeDraft {
 		currentTurns = append(currentTurns, turn)
 	}
 	if len(current) > 0 {
-		exchanges = append(exchanges, strings.Join(current, "\n"))
 		drafts = append(drafts, transcriptEpisodeDraft{
 			Content: strings.Join(current, "\n"),
 			Turns:   append([]TranscriptTurn(nil), currentTurns...),

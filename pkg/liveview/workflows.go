@@ -32,9 +32,9 @@ type WorkflowOverview struct {
 
 // WorkflowDetail is the JSON payload returned by GET /api/workflows/get?id=...
 type WorkflowDetail struct {
-	Instance     cortexdb.WorkflowInstance        `json:"instance"`
-	Observations []cortexdb.WorkflowObservation   `json:"observations"`
-	VerticalRefs map[string][]string              `json:"vertical_refs,omitempty"`
+	Instance     cortexdb.WorkflowInstance      `json:"instance"`
+	Observations []cortexdb.WorkflowObservation `json:"observations"`
+	VerticalRefs map[string][]string            `json:"vertical_refs,omitempty"`
 }
 
 func (s *Server) handleWorkflows(w http.ResponseWriter, r *http.Request) {

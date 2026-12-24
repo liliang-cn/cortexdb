@@ -161,8 +161,10 @@ func TestOntologyRejectsPreV2Request(t *testing.T) {
 	// A client built against the ontology-lite wire format. Its request must
 	// fail loudly rather than be accepted and silently store nothing.
 	_, err := client.SaveOntologySchema(ctx, &rpcv1.SaveOntologySchemaRequest{
-		SchemaId:      "legacy",
-		EntityTypes:   []*rpcv1.OntologyEntityType{{Name: "Person"}},
+		SchemaId: "legacy",
+		//lint:ignore SA1019 the old field is sent to see it refused
+		EntityTypes: []*rpcv1.OntologyEntityType{{Name: "Person"}},
+		//lint:ignore SA1019 the old field is sent to see it refused
 		RelationTypes: []*rpcv1.OntologyRelationType{{Name: "knows"}},
 	})
 	if status.Code(err) != codes.InvalidArgument {

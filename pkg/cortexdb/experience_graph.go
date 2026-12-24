@@ -91,14 +91,14 @@ type LearningGCRequest struct {
 // LearningGCResponse summarizes autonomous learning garbage collection and the
 // learnings-to-knowledge promotion rate.
 type LearningGCResponse struct {
-	TotalAutonomous    int      `json:"total_autonomous"`
-	TotalCurated       int      `json:"total_curated"`
-	PromotionRate      float64  `json:"promotion_rate"`
-	RemovedPromoted    int      `json:"removed_promoted"`
-	RemovedContradict  int      `json:"removed_contradicted"`
-	RemovedExpired     int      `json:"removed_expired"`
-	RemovedIDs         []string `json:"removed_ids,omitempty"`
-	DryRun             bool     `json:"dry_run,omitempty"`
+	TotalAutonomous   int      `json:"total_autonomous"`
+	TotalCurated      int      `json:"total_curated"`
+	PromotionRate     float64  `json:"promotion_rate"`
+	RemovedPromoted   int      `json:"removed_promoted"`
+	RemovedContradict int      `json:"removed_contradicted"`
+	RemovedExpired    int      `json:"removed_expired"`
+	RemovedIDs        []string `json:"removed_ids,omitempty"`
+	DryRun            bool     `json:"dry_run,omitempty"`
 }
 
 // SaveExperience persists an action-level operational experience node in the

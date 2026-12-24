@@ -171,7 +171,7 @@ func TestCLISessionFileContextSideGraphAndCaptureSession(t *testing.T) {
 
 	t.Setenv("CORTEXDB_LLM_BASE_URL", llmSrv.URL)
 	t.Setenv("CORTEXDB_LLM_MODEL", "qwen3.5")
-	runCaptureSession([]string{shortPath})            // <3 user turns skip
+	runCaptureSession([]string{shortPath})             // <3 user turns skip
 	runCaptureSession([]string{fullPath, "--dry-run"}) // dry-run save
 	runCaptureSession([]string{fullPath})              // real save
 	runCaptureSession([]string{fullPath})              // duplicate detection path
