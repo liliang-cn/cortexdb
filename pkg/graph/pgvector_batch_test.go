@@ -409,18 +409,19 @@ func TestAnUnindexedTableIsMirroredWhenOpened(t *testing.T) {
 	if db == nil {
 		t.Skip(pgtest.EnvDSN + " is unset — the PostgreSQL vector mirror is NOT covered by this run")
 	}
-	g := openMirror(t, db, pgvectorMaxIndexedDims+1)
+	const unindexedDims = pgvectorMaxHalfvecDims + 1
+	g := openMirror(t, db, unindexedDims)
 	if g.vecCap.Indexed {
 		t.Fatal("an index on a table wider than pgvector indexes")
 	}
 	ctx := context.Background()
-	if _, err := g.UpsertNodesBatch(ctx, wideNodes("n", 3, pgvectorMaxIndexedDims+1, 1)); err != nil {
+	if _, err := g.UpsertNodesBatch(ctx, wideNodes("n", 3, unindexedDims, 1)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.ExecContext(ctx, `DELETE FROM graph_node_vectors`); err != nil {
 		t.Fatal(err)
 	}
-	openMirror(t, db, pgvectorMaxIndexedDims+1)
+	openMirror(t, db, unindexedDims)
 	var n int
 	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM graph_node_vectors`).Scan(&n); err != nil || n != 3 {
 		t.Fatalf("%d mirror rows after reopening, %v; want 3", n, err)
