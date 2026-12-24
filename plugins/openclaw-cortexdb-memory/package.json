@@ -16,7 +16,7 @@
     "README.md"
   ],
   "dependencies": {
-    "cortexdb-client": "^0.1.1",
+    "cortexdb-client": "^0.3.0",
     "typebox": "^1.3.3"
   },
   "peerDependencies": {

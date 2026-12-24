@@ -11,6 +11,6 @@
   },
   "devDependencies": {
     "esbuild": "0.28.2",
-    "obsidian": "1.13.1"
+    "obsidian": "1.16.0"
   }
 }
