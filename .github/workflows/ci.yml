@@ -8,8 +8,97 @@ on:
   pull_request:
     branches: [ main ]
 
+# A new push to a pull request stops the run it replaces. Runs on main and on
+# tags always finish.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
+  # One name for the whole Go suite, so a branch rule and the release need not
+  # know how it is split. It runs even when a part failed or was cancelled: a
+  # skipped job counts as passed for a required check.
   test:
+    needs: [lint, test-race, test-extra]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every part passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for result in $RESULTS; do [ "$result" = success ] || exit 1; done
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: 'go.mod'
+
+      - name: Formatting
+        run: |
+          unformatted=$(gofmt -l $(git ls-files '*.go'))
+          [ -z "$unformatted" ] || { echo "run gofmt -w on:"; echo "$unformatted"; exit 1; }
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Staticcheck
+        run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+
+      # Fails on a known vulnerability the code can reach, in a dependency or
+      # in the Go release go.mod names, which is the one releases are built with.
+      - name: Known vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+  # The suite under the race detector, in parts that run side by side.
+  # pkg/cortexdb alone is most of it, so its tests are dealt out by name.
+  test-race:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [cortexdb-1, cortexdb-2, cortexdb-3, cortexdb-4, graph, core, rest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: 'go.mod'
+          cache: false
+
+      # setup-go keeps one cache for all jobs, saved by whichever ends first, so
+      # it seldom holds the packages built for the race detector: two minutes of
+      # building SQLite in every part.
+      - name: Cache the race build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ runner.os }}-race-${{ hashFiles('go.mod', 'go.sum') }}-${{ matrix.part }}
+          restore-keys: |
+            ${{ runner.os }}-race-${{ hashFiles('go.mod', 'go.sum') }}-
+
+      # Databases in memory: the tests open thousands, and wait for the disk.
+      - name: Test
+        run: TMPDIR=/dev/shm ./scripts/test-part.sh ${{ matrix.part }} coverage.txt
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: ./coverage.txt
+
+  test-extra:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -30,13 +119,6 @@ jobs:
 
       - name: Download dependencies
         run: go mod download
-
-      # 45 minutes rather than go test's default 10: under -race and coverage on a
-      # shared runner pkg/cortexdb alone takes 23 to 25 minutes, and runner speed
-      # varies by a third between runs. At 25 it timed out on four runs of code
-      # that passed on the run before.
-      - name: Run library tests
-        run: go test -v -race -timeout 45m -coverprofile=coverage.txt -covermode=atomic ./...
 
       # Cross-package Cypher coverage: pkg/graph exercises pkg/graph/cypher end-to-end
       # (eval, temporal, exec, value, parser, check, project), which Go's per-package
@@ -59,7 +141,7 @@ jobs:
         uses: codecov/codecov-action@v5
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: ./coverage.txt,./coverage-cypher.txt,./coverage-cross.txt
+          files: ./coverage-cypher.txt,./coverage-cross.txt
 
       - name: Verify library can be imported
         run: go list -m github.com/liliang-cn/cortexdb/v2
@@ -228,7 +310,7 @@ jobs:
           git diff --exit-code --stat -- pkg/liveview/dist
 
   release:
-    needs: test
+    needs: [test, postgres-test, rust-client, liveview-ui]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:

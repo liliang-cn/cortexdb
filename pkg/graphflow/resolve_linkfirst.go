@@ -520,16 +520,6 @@ func buildPossiblySameEdge(k pairKey, ev ResolveEvidence, mergeAt float64) *grap
 	}
 }
 
-// writePossiblySame records a link for a person, graded held with the
-// evidence in words — which is what contract_needs_attention shows.
-func writePossiblySame(ctx context.Context, db *cortexdb.DB, k pairKey, ev ResolveEvidence, mergeAt float64) error {
-	edge := buildPossiblySameEdge(k, ev, mergeAt)
-	if err := db.Graph().UpsertEdge(ctx, edge); err != nil {
-		return fmt.Errorf("graphflow: resolve: link %s: %w", edge.ID, err)
-	}
-	return nil
-}
-
 // possiblySameContract is the contract metadata writePossiblySame produces,
 // as strings, for ValidateContract.
 func possiblySameContract(props map[string]interface{}) map[string]string {

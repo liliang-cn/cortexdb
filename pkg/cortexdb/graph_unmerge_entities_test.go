@@ -457,7 +457,8 @@ func TestMergeEntitiesReportsATransactionItCannotOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = held.Rollback() }()
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	// Long enough for a busy machine to do the reads that come before BEGIN.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	if _, err := db.GraphRAGTools().MergeEntities(ctx, ToolMergeEntitiesRequest{Canonical: "Acme Corp", Aliases: []string{"ACME Ltd"}}); err == nil || !strings.Contains(err.Error(), "merge_entities: begin") {
 		t.Fatalf("a merge behind a held write turn: %v", err)

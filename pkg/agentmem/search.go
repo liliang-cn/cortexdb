@@ -201,7 +201,6 @@ func tokenizeForFTS(query string) []string {
 		out = append(out, t)
 	}
 
-	runes := []rune(query)
 	var word strings.Builder
 	flushWord := func() {
 		if word.Len() > 0 {
@@ -222,7 +221,7 @@ func tokenizeForFTS(query string) []string {
 		}
 	}
 
-	for _, r := range runes {
+	for _, r := range query {
 		switch {
 		case isCJK(r):
 			flushWord()

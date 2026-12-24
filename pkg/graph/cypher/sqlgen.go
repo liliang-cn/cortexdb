@@ -120,7 +120,6 @@ type clausePlan struct {
 	// unbounded `*` to be answered exactly (see compileVarLen).
 	unboundedChecks []*sqlBuilder
 	sql             *sqlBuilder
-	needContent     bool
 }
 
 // sources supplies the FROM-clause text for the node and edge tables (a bare

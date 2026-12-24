@@ -23,10 +23,17 @@ const healthProbeTimeout = 5 * time.Second
 // server binary rather than in a separate tool: a container HEALTHCHECK and a
 // systemd health command then need nothing installed beside the server itself.
 // The image stays a static binary with no shell and no probe helper in it.
-func probeHealth(ctx context.Context, addr, token string) (string, error) {
+//
+// certFile is the server's TLS certificate, empty for a plaintext server.
+func probeHealth(ctx context.Context, addr, token, certFile string) (string, error) {
 	target, creds, err := rpc.Endpoint(probeAddr(addr))
 	if err != nil {
 		return "", err
+	}
+	if certFile != "" {
+		if creds, err = pinnedCredentials(certFile); err != nil {
+			return "", err
+		}
 	}
 	opts := []grpc.DialOption{grpc.WithTransportCredentials(creds)}
 	if token != "" {

@@ -769,18 +769,6 @@ func sortedKeys(values map[string]struct{}) []string {
 	return result
 }
 
-func stringProperty(properties map[string]interface{}, key string) (string, bool) {
-	if properties == nil {
-		return "", false
-	}
-	value, ok := properties[key]
-	if !ok {
-		return "", false
-	}
-	str, ok := value.(string)
-	return str, ok
-}
-
 func firstNonEmpty(values ...string) string {
 	for _, value := range values {
 		if strings.TrimSpace(value) != "" {

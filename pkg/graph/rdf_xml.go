@@ -58,15 +58,6 @@ type xattr struct {
 
 func (n *xnode) is(space, local string) bool { return n.space == space && n.local == local }
 
-func (n *xnode) attr(space, local string) (string, bool) {
-	for _, a := range n.attrs {
-		if a.space == space && a.local == local {
-			return a.value, true
-		}
-	}
-	return "", false
-}
-
 func (n *xnode) elements() []*xnode {
 	var out []*xnode
 	for _, c := range n.children {

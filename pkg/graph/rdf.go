@@ -1127,11 +1127,6 @@ func normalizeTripleTermWithNamespaces(term RDFTerm, namespaces []Namespace, dep
 	return NewTripleTerm(triple.Subject, triple.Predicate, triple.Object)
 }
 
-func (g *GraphStore) upsertRDFTermNodeTx(ctx context.Context, tx *sql.Tx, term RDFTerm) error {
-	label := g.rdfTermLabel(ctx, term)
-	return g.upsertRDFTermNodeWithLabelTx(ctx, tx, term, label)
-}
-
 func (g *GraphStore) upsertRDFTermNodeWithLabelTx(ctx context.Context, tx *sql.Tx, term RDFTerm, label string) error {
 	node := &GraphNode{
 		ID:       rdfNodeID(term),
@@ -1223,18 +1218,6 @@ func rdfEdgeProperties(triple RDFTriple) map[string]any {
 	return properties
 }
 
-func (g *GraphStore) upsertRDFEdgeTx(ctx context.Context, tx *sql.Tx, triple RDFTriple) error {
-	propertiesJSON, err := json.Marshal(rdfEdgeProperties(triple))
-	if err != nil {
-		return fmt.Errorf("encode rdf edge properties: %w", err)
-	}
-	edgeType, err := g.CompactIRI(ctx, triple.Predicate.Value)
-	if err != nil {
-		return err
-	}
-	return g.upsertRDFEdgeWithTypeJSONTx(ctx, tx, triple, edgeType, string(propertiesJSON))
-}
-
 func (g *GraphStore) upsertRDFEdgeWithTypeTx(ctx context.Context, tx *sql.Tx, triple RDFTriple, edgeType string) error {
 	propertiesJSON, err := json.Marshal(rdfEdgeProperties(triple))
 	if err != nil {
@@ -1288,19 +1271,6 @@ func (g *GraphStore) rdfVectorDim() int {
 		dim = 64
 	}
 	return dim
-}
-
-func (g *GraphStore) rdfTermLabel(ctx context.Context, term RDFTerm) string {
-	namespaces, _, err := g.cachedNamespaces(ctx)
-	if err != nil {
-		switch term.Kind {
-		case RDFTermBlankNode:
-			return "_:" + term.Value
-		default:
-			return term.Value
-		}
-	}
-	return rdfTermLabelWithNamespaces(term, namespaces)
 }
 
 func rdfTermLabelWithNamespaces(term RDFTerm, namespaces []Namespace) string {

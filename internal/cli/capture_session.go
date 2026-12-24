@@ -404,8 +404,8 @@ func budgetDigest(digest string) string {
 // and arguments.path.
 func noteFilesFromContent(raw json.RawMessage, cwd string, files *touchedFiles) {
 	var blocks []struct {
-		Type string `json:"type"`
-		Name string `json:"name"`
+		Type  string `json:"type"`
+		Name  string `json:"name"`
 		Input struct {
 			FilePath     string `json:"file_path"`
 			Path         string `json:"path"`

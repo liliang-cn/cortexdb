@@ -257,55 +257,6 @@ func (db *DB) embeddingsByIDs(ctx context.Context, embeddingIDs []string) (map[s
 	return result, nil
 }
 
-func (db *DB) orphanNodeIDs(ctx context.Context, nodeIDs []string) ([]string, error) {
-	if len(nodeIDs) == 0 {
-		return nil, nil
-	}
-
-	connected := make(map[string]struct{}, len(nodeIDs))
-	for _, chunk := range stringChunks(nodeIDs, 2) {
-		placeholders, args := sqlPlaceholders(chunk)
-		unionArgs := append([]any{}, args...)
-		unionArgs = append(unionArgs, args...)
-		rows, err := db.query(ctx, fmt.Sprintf(`
-			SELECT DISTINCT node_id
-			FROM (
-				SELECT from_node_id AS node_id FROM graph_edges WHERE from_node_id IN (%s)
-				UNION
-				SELECT to_node_id AS node_id FROM graph_edges WHERE to_node_id IN (%s)
-			)
-		`, placeholders, placeholders), unionArgs...)
-		if err != nil {
-			return nil, fmt.Errorf("query connected node ids: %w", err)
-		}
-
-		for rows.Next() {
-			var nodeID string
-			if err := rows.Scan(&nodeID); err != nil {
-				_ = rows.Close()
-				return nil, fmt.Errorf("scan connected node id: %w", err)
-			}
-			connected[nodeID] = struct{}{}
-		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return nil, fmt.Errorf("iterate connected node ids: %w", err)
-		}
-		if err := rows.Close(); err != nil {
-			return nil, fmt.Errorf("close connected node rows: %w", err)
-		}
-	}
-
-	orphanIDs := make([]string, 0)
-	for _, nodeID := range nodeIDs {
-		if _, ok := connected[nodeID]; ok {
-			continue
-		}
-		orphanIDs = append(orphanIDs, nodeID)
-	}
-	return orphanIDs, nil
-}
-
 func sqlPlaceholders(values []string) (string, []any) {
 	placeholders := make([]string, len(values))
 	args := make([]any, len(values))

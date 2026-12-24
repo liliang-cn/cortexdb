@@ -18,8 +18,11 @@ services:
     environment:
       CORTEXDB_PATH: /data/cortexdb.db
       CORTEXDB_GRPC_ADDR: 0.0.0.0:${CORTEXDB_GRPC_PORT:-47821}
-      # The token is the entire access control. Set it in .env.
+      # The token is the entire access control. Set it in .env: the server
+      # binds 0.0.0.0 inside the container and will not start without one.
       CORTEXDB_GRPC_TOKEN: ${CORTEXDB_GRPC_TOKEN:-}
+      # 1 starts without a token, for a port nothing else can reach.
+      CORTEXDB_ALLOW_NO_AUTH: ${CORTEXDB_ALLOW_NO_AUTH:-}
       # Optional embedder; without it the brain runs in lexical mode.
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}

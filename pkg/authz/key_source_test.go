@@ -107,6 +107,7 @@ func TestAKeySourceServesAKeyAddedToTheFileAtTheNextLookup(t *testing.T) {
 	if !served(src, "a-secret") {
 		t.Error("a key the file still holds is refused")
 	}
+	//lint:ignore SA4000 two lookups must return the same set
 	if src.Current() != src.Current() {
 		t.Error("the new keys are not kept: each lookup parses the file again")
 	}
@@ -257,6 +258,7 @@ func TestAStaticKeySourceServesItsKeysAndReadsNoFile(t *testing.T) {
 		src := StaticKeySource(keys)
 		var warned []error
 		src.Warn = func(err error) { warned = append(warned, err) }
+		//lint:ignore SA4000 the second lookup is the one under test
 		if src.Current() != keys || src.Current() != keys {
 			t.Errorf("StaticKeySource(%v) serves another key set", keys)
 		}

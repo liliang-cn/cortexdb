@@ -969,7 +969,7 @@ func (db *DB) applyKnowledgeMutation(ctx context.Context, knowledgeID string, re
 		return err
 	}
 
-	oldChunkRefs := make([]*core.Embedding, 0)
+	var oldChunkRefs []*core.Embedding
 	oldChunkIDs := make([]string, 0)
 	deletedNodeIDs := make([]string, 0)
 	if retire != retireNothing {

@@ -40,10 +40,6 @@ import (
 // know what to reach for.
 var ErrPostgresStoreUnimplemented = fmt.Errorf("cortexdb: not implemented by the PostgreSQL store")
 
-func unimplemented(method string) error {
-	return fmt.Errorf("%s: %w", method, ErrPostgresStoreUnimplemented)
-}
-
 // PostgresStore implements the vector core of Store on PostgreSQL + pgvector.
 type PostgresStore struct {
 	db     *sql.DB

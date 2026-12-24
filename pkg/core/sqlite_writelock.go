@@ -36,6 +36,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -168,6 +169,7 @@ func (c *queuedConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver
 	if err := c.turn.take(ctx); err != nil {
 		return nil, err
 	}
+	c.reloadSchema()
 	tx, err := c.beginTx(ctx, opts)
 	if err != nil {
 		c.turn.give()
@@ -270,13 +272,62 @@ func (c *queuedConn) QueryContext(ctx context.Context, query string, args []driv
 		return nil, err
 	}
 	dctx, stop := c.watch(ctx)
-	rows, err := c.Conn.(driver.QueryerContext).QueryContext(dctx, query, args)
+	rows, err := c.retrySchema(dctx, !writesSQL(query), func() (driver.Rows, error) {
+		return c.Conn.(driver.QueryerContext).QueryContext(dctx, query, args)
+	})
 	err = stop(err)
 	if err != nil {
 		release()
 		return nil, err
 	}
 	return &queuedRows{Rows: rows, release: release}, nil
+}
+
+// maxSchemaRetries bounds retrySchema. Each
+// retry is needed only if yet another schema change lands while the statement
+// is being prepared again.
+const maxSchemaRetries = 20
+
+// retrySchema runs a read again when another connection changed the schema
+// under it. SQLite prepares an ordinary statement again by itself, but a
+// full-text table reads its own configuration from the database while the
+// statement is prepared, and when the schema moves at that moment the search
+// fails with SQLITE_SCHEMA, "vtable constructor failed" (#244). The error comes
+// before the first row, so nothing has been read and running it again is safe.
+// Only reads are: a string of several statements that writes may have run some
+// of them.
+func (c *queuedConn) retrySchema(ctx context.Context, read bool, run func() (driver.Rows, error)) (driver.Rows, error) {
+	rows, err := run()
+	for i := 0; read && i < maxSchemaRetries && isSchemaChanged(err) && ctx.Err() == nil; i++ {
+		c.reloadSchema()
+		rows, err = run()
+	}
+	return rows, err
+}
+
+// reloadSchema has the connection read the schema again if another one changed
+// it, by reading an ordinary table, which SQLite checks and prepares again by
+// itself. Statements on full-text tables cannot be left to find the change:
+//   - a search would start its retry from the copy that was out of date, meet
+//     the change inside the full-text table and fail the same way;
+//   - a write to a table whose triggers fill a full-text table, on a connection
+//     that has searched before, fails with "no such table: messages".
+//
+// Writes call it once they have their turn, when no other connection of this
+// process can change the schema before they run, and before BEGIN, so the
+// transaction does not start with a snapshot it has only read from. An error
+// is left for the statement itself to meet.
+func (c *queuedConn) reloadSchema() {
+	rows, err := c.Conn.(driver.QueryerContext).QueryContext(context.Background(), "SELECT 1 FROM sqlite_schema LIMIT 1", nil)
+	if err == nil {
+		_ = rows.Close()
+	}
+}
+
+// isSchemaChanged reports whether err is SQLITE_SCHEMA.
+func isSchemaChanged(err error) bool {
+	var coded interface{ Code() int }
+	return errors.As(err, &coded) && coded.Code()&0xff == sqlite3.SQLITE_SCHEMA
 }
 
 // turnFor takes a turn for a statement that writes and runs outside a
@@ -288,6 +339,7 @@ func (c *queuedConn) turnFor(ctx context.Context, writes bool) (func(), error) {
 	if err := c.turn.take(ctx); err != nil {
 		return nil, err
 	}
+	c.reloadSchema()
 	var once sync.Once
 	return func() { once.Do(c.turn.give) }, nil
 }
@@ -457,7 +509,9 @@ func (s *queuedStmt) QueryContext(ctx context.Context, args []driver.NamedValue)
 		return nil, err
 	}
 	dctx, stop := s.conn.watch(ctx)
-	rows, err := s.Stmt.(driver.StmtQueryContext).QueryContext(dctx, args)
+	rows, err := s.conn.retrySchema(dctx, !s.writes, func() (driver.Rows, error) {
+		return s.Stmt.(driver.StmtQueryContext).QueryContext(dctx, args)
+	})
 	err = stop(err)
 	if err != nil {
 		release()

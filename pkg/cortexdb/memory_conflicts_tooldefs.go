@@ -5,10 +5,10 @@ import "context"
 func memoryConflictToolDefinitions() []ToolDefinition {
 	return []ToolDefinition{
 		{
-			Name: "memory_conflicts_scan",
+			Name:        "memory_conflicts_scan",
 			Description: "Scan current memories for potential updates without supersedes, contradictions, or duplicates, and raise confirmed findings into contract_needs_attention for review. Never supersedes or deletes memories automatically. Candidates are gathered in order: (1) live single-valued ontology edges with two current values, (2) shared graph entities weighted by rarity, and (3) lexical/vector SearchMemory fallback capped for entity-less memories only. Without a wired MemoryConflictJudge, candidates are returned unlabelled (only deterministic single-valued conflicts are raised when dry_run is false).",
-			Mutates:    true,
-			Idempotent: true,
+			Mutates:     true,
+			Idempotent:  true,
 			InputSchema: toolObjectSchema(
 				nil,
 				map[string]any{
@@ -25,7 +25,7 @@ func memoryConflictToolDefinitions() []ToolDefinition {
 			),
 		},
 		{
-			Name: "memory_conflict_resolve",
+			Name:        "memory_conflict_resolve",
 			Description: "Accept or reject a memory conflict finding from contract_needs_attention or memory_conflicts_scan. Accepting writes the supersede chain (keep_new, keep_old, or merge) and marks the review resolved. Rejecting records the decision so the same pair is not raised again.",
 			Mutates:     true,
 			Destructive: true,

@@ -131,8 +131,8 @@ type KnowledgeDeleteResponse struct {
 
 // KnowledgeSearchRequest searches durable knowledge with vector GraphRAG when available or lexical GraphRAG otherwise.
 type KnowledgeSearchRequest struct {
-	Query               string         `json:"query"`
-	Collection          string         `json:"collection,omitempty"`
+	Query      string `json:"query"`
+	Collection string `json:"collection,omitempty"`
 	// Project names the active project for this search so records tagged with
 	// another project are isolated from pure graph hops and downweighted unless
 	// explicitly mentioned in the query.
@@ -392,11 +392,11 @@ type MemoryDeleteResponse struct {
 
 // MemorySearchRequest searches memories inside a resolved memory bucket.
 type MemorySearchRequest struct {
-	Query            string   `json:"query"`
-	UserID           string   `json:"user_id,omitempty"`
-	SessionID        string   `json:"session_id,omitempty"`
-	Scope            string   `json:"scope,omitempty"`
-	Namespace        string   `json:"namespace,omitempty"`
+	Query     string `json:"query"`
+	UserID    string `json:"user_id,omitempty"`
+	SessionID string `json:"session_id,omitempty"`
+	Scope     string `json:"scope,omitempty"`
+	Namespace string `json:"namespace,omitempty"`
 	// Project names the active project for this search so memories tagged with
 	// another project are isolated from pure graph hops and downweighted unless
 	// explicitly mentioned in the query.
