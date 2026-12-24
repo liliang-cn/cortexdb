@@ -29,10 +29,12 @@ services:
       CORTEXDB_EMBED_DIM: "768"
       # no token here so the demo agents connect without auth; set
       # CORTEXDB_GRPC_TOKEN for a locked-down setup.
+      CORTEXDB_ALLOW_NO_AUTH: "1"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
-      - "47821:47821"
+      # Loopback only, because there is no token.
+      - "127.0.0.1:47821:47821"
     volumes:
       - cortexdb-data:/data
     restart: unless-stopped

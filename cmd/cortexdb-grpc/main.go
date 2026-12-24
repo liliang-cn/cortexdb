@@ -11,6 +11,9 @@
 //	CORTEXDB_EMBED_DIM   embedding dimension (default 1536)
 //	CORTEXDB_KEY_FILE    JSON file of scoped API keys (replaces the single token)
 //	CORTEXDB_BACKUP_DIR  where AdminService.Backup may write
+//	CORTEXDB_TLS_CERT    PEM certificate; with CORTEXDB_TLS_KEY, serve TLS
+//	CORTEXDB_TLS_KEY     PEM private key for CORTEXDB_TLS_CERT
+//	CORTEXDB_ALLOW_NO_AUTH 1 lets a server with no token or keys listen past loopback
 //	CORTEXDB_HTTP_ADDR   also serve REST + /metrics + /healthz + /debug/vars here
 //	                     (/metrics includes brain_stats: process memory, store size, rows)
 //	CORTEXDB_EMBED_PROBE_SECONDS  probe the embedder this often (default 60, 0 off)
@@ -33,7 +36,7 @@ package main
 
 import (
 	"context"
-	"expvar"
+	"crypto/tls"
 	"flag"
 	"fmt"
 	"log"
@@ -47,6 +50,7 @@ import (
 
 	"github.com/joho/godotenv"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 
 	"github.com/liliang-cn/cortexdb/v2/pkg/cortexdb"
 	"github.com/liliang-cn/cortexdb/v2/pkg/httpapi"
@@ -82,6 +86,10 @@ func main() {
 		keys   = flag.String("keys", envOr("CORTEXDB_KEY_FILE", ""), "JSON file of scoped API keys; when set it is the whole policy and -token is ignored")
 		backup = flag.String("backup-dir", envOr("CORTEXDB_BACKUP_DIR", ""), "directory AdminService.Backup may write into (default: the directory holding the database)")
 		httpAd = flag.String("http-addr", envOr("CORTEXDB_HTTP_ADDR", ""), "also serve REST + /metrics + /debug/vars here; empty disables it")
+
+		tlsCert = flag.String("tls-cert", envOr("CORTEXDB_TLS_CERT", ""), "PEM certificate; with -tls-key, serve gRPC and HTTP over TLS")
+		tlsKey  = flag.String("tls-key", envOr("CORTEXDB_TLS_KEY", ""), "PEM private key for -tls-cert")
+		noAuth  = flag.Bool("allow-no-auth", os.Getenv(envAllowNoAuth) == "1", "listen past loopback with no token or keys (anyone who can connect has full access)")
 	)
 	flag.Parse()
 	// The token is read from the environment after parsing, not given to the
@@ -95,12 +103,27 @@ func main() {
 	// container HEALTHCHECK or a systemd health command, where a second process
 	// touching the same SQLite file would be the wrong thing to do.
 	if *health {
-		line, err := probeHealth(context.Background(), *addr, *token)
+		line, err := probeHealth(context.Background(), *addr, *token, *tlsCert)
 		if err != nil {
 			log.Fatalf("unhealthy: %v", err)
 		}
 		log.Print(line)
 		return
+	}
+
+	// Before the database is opened: a server that will not be started has no
+	// business touching it.
+	tlsConfig, err := loadTLS(*tlsCert, *tlsKey)
+	if err != nil {
+		log.Fatal(err)
+	}
+	for _, listen := range []string{*addr, *httpAd} {
+		if listen == "" {
+			continue
+		}
+		if err := checkExposure(listen, *token, *keys, *noAuth); err != nil {
+			log.Fatal(err)
+		}
 	}
 
 	// Metrics wrap authorization rather than sitting inside it, so a denied
@@ -132,7 +155,7 @@ func main() {
 		opts = append(opts, cortexdb.WithMemorySemanticFloor(floor))
 		log.Printf("memory semantic floor: %.3f", floor)
 	}
-	opts, err := appendReviewGate(opts)
+	opts, err = appendReviewGate(opts)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -177,11 +200,16 @@ func main() {
 	if err != nil {
 		log.Fatalf("listen %s: %v", *addr, err)
 	}
+	var serverOpts []grpc.ServerOption
+	if tlsConfig != nil {
+		serverOpts = append(serverOpts, grpc.Creds(credentials.NewTLS(tlsConfig)))
+	}
 	srv, err := rpcserver.NewWithPolicy(db, rpcserver.Options{
-		Token:     *token,
-		KeyFile:   *keys,
-		DBPath:    *dbPath,
-		BackupDir: *backup,
+		ServerOptions: serverOpts,
+		Token:         *token,
+		KeyFile:       *keys,
+		DBPath:        *dbPath,
+		BackupDir:     *backup,
 		// importflow's and graphflow's global-search tools live above the
 		// facade, so the toolbox cannot list them; they are served beside it.
 		// See import_tools.go and global_search_tools.go.
@@ -200,7 +228,7 @@ func main() {
 	}
 
 	if *httpAd != "" {
-		startHTTP(*httpAd, db, metrics, *token, *keys, *dbPath)
+		startHTTP(*httpAd, tlsConfig, db, metrics, *token, *keys, *dbPath)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -245,22 +273,45 @@ func main() {
 // doors take the same key and the refusal is gone. Both ports are handed the
 // identical Options, which is the property worth keeping: a deployment must not
 // be securable to two different degrees depending on which one you knock on.
-func startHTTP(addr string, db *cortexdb.DB, metrics *observability.Registry, token, keyFile, dbPath string) {
-	handler, err := httpapi.NewWithPolicy(db, httpapi.Options{Token: token, KeyFile: keyFile, DBPath: dbPath})
+func startHTTP(addr string, tlsConfig *tls.Config, db *cortexdb.DB, metrics *observability.Registry, token, keyFile, dbPath string) {
+	mux, err := httpMux(db, metrics, httpapi.Options{Token: token, KeyFile: keyFile, DBPath: dbPath})
 	if err != nil {
 		log.Fatalf("http api key policy: %v", err)
 	}
-	mux := http.NewServeMux()
-	mux.Handle("/v1/", handler)
-	mux.Handle("/metrics", metrics.Handler())
-	mux.Handle("/debug/vars", expvar.Handler())
-	mux.Handle("/healthz", healthHandler(db, dbPath))
+	server := newHTTPServer(addr, mux, tlsConfig.Clone())
 	go func() {
 		log.Printf("http listening on %s (REST /v1, metrics /metrics, health /healthz, expvar /debug/vars)", addr)
-		if err := http.ListenAndServe(addr, mux); err != nil {
+		serve := server.ListenAndServe
+		if tlsConfig != nil {
+			serve = func() error { return server.ListenAndServeTLS("", "") }
+		}
+		if err := serve(); err != nil {
 			log.Fatalf("http serve: %v", err)
 		}
 	}()
+}
+
+// httpMux is the REST listener's routes. /healthz alone answers without a
+// key, for the probes that hold none.
+func httpMux(db *cortexdb.DB, metrics *observability.Registry, opts httpapi.Options) (*http.ServeMux, error) {
+	api, err := httpapi.NewWithPolicy(db, opts)
+	if err != nil {
+		return nil, err
+	}
+	metricsPage, err := httpapi.GuardOperator(opts, metrics.Handler())
+	if err != nil {
+		return nil, err
+	}
+	vars, err := httpapi.GuardOperator(opts, expvarHandler())
+	if err != nil {
+		return nil, err
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/v1/", api)
+	mux.Handle("/metrics", metricsPage)
+	mux.Handle("/debug/vars", vars)
+	mux.Handle("/healthz", healthHandler(db, opts.DBPath))
+	return mux, nil
 }
 
 // envSeconds reads a whole number of seconds; 0 turns the thing off.

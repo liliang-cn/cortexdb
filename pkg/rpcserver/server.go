@@ -44,6 +44,9 @@ type Options struct {
 	// method and status code, so counting unauthenticated traffic cannot blow
 	// up cardinality — it is exactly the signal you want.
 	Interceptors []grpc.UnaryServerInterceptor
+	// ServerOptions are passed to grpc.NewServer after this package's own:
+	// transport credentials, for one.
+	ServerOptions []grpc.ServerOption
 	// DBPath is reported by AdminService.Info.
 	DBPath string
 	// BackupDir confines AdminService.Backup: destinations are relative to it
@@ -89,7 +92,8 @@ func NewWithPolicy(db *cortexdb.DB, opts Options) (*grpc.Server, error) {
 		}
 	}
 	chain := append(append([]grpc.UnaryServerInterceptor{CallServerInterceptor()}, opts.Interceptors...), authInterceptorWith(src, db, extras), recoverInterceptor())
-	s := grpc.NewServer(append(rpc.ServerOptions(), grpc.ChainUnaryInterceptor(chain...), grpc.ChainStreamInterceptor(TraceStreamInterceptor()))...)
+	serverOptions := append(rpc.ServerOptions(), grpc.ChainUnaryInterceptor(chain...), grpc.ChainStreamInterceptor(TraceStreamInterceptor()))
+	s := grpc.NewServer(append(serverOptions, opts.ServerOptions...)...)
 	Register(s, db, opts)
 	return s, nil
 }

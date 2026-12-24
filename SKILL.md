@@ -1530,7 +1530,9 @@ The full facade is also served over gRPC for non-Go callers:
   `-token` enables bearer auth, `CORTEXDB_KEY_FILE` / `-keys` a JSON file of scoped
   API keys that replaces the single token, `CORTEXDB_BACKUP_DIR` / `-backup-dir`
   where `AdminService.Backup` may write, `CORTEXDB_HTTP_ADDR` / `-http-addr` also
-  serves REST + `/metrics` + `/healthz` + `/debug/vars`, `OPENAI_BASE_URL`/`OPENAI_API_KEY`/`CORTEXDB_EMBED_MODEL`/
+  serves REST + `/metrics` + `/healthz` + `/debug/vars`, `CORTEXDB_TLS_CERT` + `CORTEXDB_TLS_KEY`
+  / `-tls-cert` + `-tls-key` serve TLS, `CORTEXDB_ALLOW_NO_AUTH` / `-allow-no-auth`
+  allows listening past loopback with no token or keys, `OPENAI_BASE_URL`/`OPENAI_API_KEY`/`CORTEXDB_EMBED_MODEL`/
   `CORTEXDB_EMBED_DIM` wire an OpenAI-compatible embedder; unset → lexical mode).
   Flags override the environment, which overrides the defaults. `-health`
   probes a server already running at `-addr` and exits non-zero when it is not

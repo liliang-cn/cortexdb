@@ -73,8 +73,9 @@ Notes that save an hour:
 - **Changing the port is an edit to the env file plus `systemctl restart`** —
   the unit does not name a port anywhere.
 - To serve other machines, set `CORTEXDB_GRPC_ADDR` to this host's LAN or
-  Tailscale address. The transport is plaintext, so that decision and setting a
-  token are the same decision.
+  Tailscale address. The server refuses to start there without a token or a key
+  file. The transport is plaintext unless `CORTEXDB_TLS_CERT` and
+  `CORTEXDB_TLS_KEY` name a certificate and its key.
 
 ## Docker
 
