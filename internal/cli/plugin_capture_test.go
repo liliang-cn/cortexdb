@@ -240,6 +240,11 @@ func TestDoctorReportsCapture(t *testing.T) {
 	doctorEnv(t)
 	t.Setenv("CORTEXDB_LLM_BASE_URL", "")
 	t.Setenv("CORTEXDB_LLM_URL", "")
+	binDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(binDir, "claude"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	dir := hookCacheDir()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)

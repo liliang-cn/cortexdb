@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/liliang-cn/cortexdb/v2/pkg/core"
@@ -39,8 +40,9 @@ func copyWanted() bool {
 }
 
 type brainCopy struct {
-	path string
-	off  bool // the brain refused to be copied; not asked again by this process
+	path   string
+	off    bool // the brain refused to be copied; not asked again by this process
+	swapMu sync.RWMutex
 }
 
 // copyReads are the tools the copy can answer: the ones about memories and
@@ -97,10 +99,12 @@ func openCopyDB(path string) (*cortexdb.DB, error) {
 
 func (c *brainCopy) openExisting(s copyState) (*cortexdb.DB, error) {
 	path := c.activePath(s)
-	if _, err := os.Stat(path); err != nil {
+	f, err := os.OpenFile(path, os.O_RDWR, 0o600)
+	if err != nil {
 		return nil, err
 	}
-	return openCopyDB(path)
+	_ = f.Close()
+	return cortexdb.Open(cortexdb.DefaultConfig(path))
 }
 
 // answer runs a read on the copy.
@@ -108,19 +112,25 @@ func (c *brainCopy) answer(ctx context.Context, name, args, why string) (*rpcv1.
 	if !slices.Contains(copyReads, name) {
 		return nil, false
 	}
+	c.swapMu.RLock()
 	state := c.state()
 	if !state.Full {
+		c.swapMu.RUnlock()
 		return nil, false
 	}
 	db, err := c.openExisting(state)
+	c.swapMu.RUnlock()
 	if errors.Is(err, os.ErrNotExist) {
 		// Another process may have atomically swapped copy.json and removed
 		// the previous file right after we read state; reload once.
+		c.swapMu.RLock()
 		state = c.state()
 		if !state.Full {
+			c.swapMu.RUnlock()
 			return nil, false
 		}
 		db, err = c.openExisting(state)
+		c.swapMu.RUnlock()
 	}
 	if err != nil {
 		log.Printf("cortexdb: the copy of the brain cannot be opened: %v", err)
@@ -373,12 +383,14 @@ func (c *brainCopy) copyAll(ctx context.Context, call brainCall) error {
 	if err != nil {
 		return err
 	}
-	if err := c.setState(copyState{Cursor: head.NextCursor, AsOf: started, Full: true, File: nextFile}); err != nil {
-		return err
+	c.swapMu.Lock()
+	err = c.setState(copyState{Cursor: head.NextCursor, AsOf: started, Full: true, File: nextFile})
+	if err == nil {
+		swapped = true
+		c.removeOldCopies(nextFile)
 	}
-	swapped = true
-	c.removeOldCopies(nextFile)
-	return nil
+	c.swapMu.Unlock()
+	return err
 }
 
 func (c *brainCopy) removeOldCopies(keepBase string) {

@@ -549,8 +549,10 @@ func (db *DB) writeVectorsTx(ctx context.Context, tx *sql.Tx, p *vectorPlan, vec
 		nodes[id] = averageVectors(chunks, dim)
 	}
 	var applyGraphCap func()
+	var migratedGraph bool
 	if isPG {
-		migratedGraph, err := db.graph.PrepareVectorDimensionTx(ctx, tx, dim)
+		var err error
+		migratedGraph, err = db.graph.PrepareVectorDimensionTx(ctx, tx, dim)
 		if err != nil {
 			return nil, err
 		}
@@ -577,7 +579,36 @@ func (db *DB) writeVectorsTx(ctx context.Context, tx *sql.Tx, p *vectorPlan, vec
 	// it is empty, or the next save without a model would keep the old one.
 	_, err := db.txExec(ctx, tx, `UPDATE collections SET dimensions = ? WHERE name = ? OR id IN (SELECT collection_id FROM embeddings WHERE id LIKE 'chunk:%')`,
 		dim, defaultGraphRAGCollection)
-	return applyGraphCap, err
+	migratedPG := isPG && (migratedMessages || migratedEmbeddings || migratedGraph)
+	if applyGraphCap == nil && !migratedPG {
+		return nil, err
+	}
+	postCommit := func() {
+		if applyGraphCap != nil {
+			applyGraphCap()
+		}
+		if migratedPG {
+			db.resetPostgresPlanCache()
+		}
+	}
+	return postCommit, err
+}
+
+// resetPostgresPlanCache closes idle connections in the pool after an
+// ALTER TABLE ... ALTER COLUMN ... TYPE vector(N) migration so pgx drops
+// server-side cached prepared statements whose result types changed
+// (otherwise subsequent queries fail with SQLSTATE 0A000).
+func (db *DB) resetPostgresPlanCache() {
+	sqlDB := db.SQL()
+	if sqlDB == nil {
+		return
+	}
+	maxIdle := 10
+	if maxOpen := sqlDB.Stats().MaxOpenConnections; maxOpen > 0 && maxOpen < maxIdle {
+		maxIdle = maxOpen
+	}
+	sqlDB.SetMaxIdleConns(0)
+	sqlDB.SetMaxIdleConns(maxIdle)
 }
 
 // checkPostgresVectorDimensions checks whether any fixed-width pgvector column
