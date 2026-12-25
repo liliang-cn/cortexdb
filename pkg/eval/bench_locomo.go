@@ -30,12 +30,20 @@ type locomoTurn struct {
 	BlipCaption string `json:"blip_caption"`
 }
 
-// locomoQA leaves the answer out: it is a string, a number or absent depending
-// on the category, and retrieval scoring never reads it.
+// locomoQA's answer is a string, a number or absent depending on the question.
 type locomoQA struct {
-	Question string   `json:"question"`
-	Evidence []string `json:"evidence"`
-	Category int      `json:"category"`
+	Question string          `json:"question"`
+	Answer   json.RawMessage `json:"answer"`
+	Evidence []string        `json:"evidence"`
+	Category int             `json:"category"`
+}
+
+func (q locomoQA) answer() string {
+	var s string
+	if json.Unmarshal(q.Answer, &s) == nil {
+		return strings.TrimSpace(s)
+	}
+	return string(q.Answer) // a year, or a count
 }
 
 var (
@@ -175,6 +183,7 @@ func locomoCorpus(s *Suite, sample locomoSample) (Corpus, error) {
 			Text:     qa.Question,
 			Relevant: relevant,
 			Category: "category-" + strconv.Itoa(qa.Category),
+			Answer:   qa.answer(),
 		})
 	}
 	return c, nil

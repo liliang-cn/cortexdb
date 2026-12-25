@@ -1,0 +1,55 @@
+name: Retrieval quality
+
+# LoCoMo's 1,536 questions, scored on every night's main. The dataset is
+# CC BY-NC 4.0: it is downloaded for the run and is not in the repository.
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: retrieval
+  cancel-in-progress: true
+
+jobs:
+  locomo:
+    # Forks get the schedule too, and need not spend their minutes on it.
+    if: github.repository == 'liliang-cn/cortexdb' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Each floor is what this version scored less one point. A change
+          # that raises a score should raise its floor.
+          - name: words
+            args: --mode auto
+            min: recall@10=0.553,mrr=0.409
+          - name: english
+            args: --mode auto --embedder local://english
+            min: recall@10=0.637,mrr=0.447
+          - name: multilingual
+            args: --mode auto --embedder local://multilingual
+            min: recall@10=0.625,mrr=0.438
+    name: locomo (${{ matrix.name }})
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: 'go.mod'
+
+      # The scores are printed on stderr, the full record goes to the file.
+      - name: Score
+        run: |
+          set -o pipefail
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          go run ./cmd/cortexdb-bench --fetch --dataset locomo ${{ matrix.args }} \
+            --min ${{ matrix.min }} --out locomo.json 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"

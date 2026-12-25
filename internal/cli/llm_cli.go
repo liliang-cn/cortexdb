@@ -34,7 +34,7 @@ type cliLLM struct {
 
 // newCLILLM parses a cli://<backend> URL (e.g. cli://agy, cli://claude,
 // cli://codex). Returns nil if baseURL does not use the cli:// scheme.
-func newCLILLM(baseURL string) graphflow.JSONGenerator {
+func newCLILLM(baseURL, model string) graphflow.JSONGenerator {
 	trimmed := strings.TrimSpace(baseURL)
 	if len(trimmed) < len(cliLLMScheme) || !strings.EqualFold(trimmed[:len(cliLLMScheme)], cliLLMScheme) {
 		return nil
@@ -51,7 +51,7 @@ func newCLILLM(baseURL string) graphflow.JSONGenerator {
 	return &cliLLM{
 		kind:    kind,
 		bin:     bin,
-		model:   firstEnv("CORTEXDB_LLM_MODEL"),
+		model:   model,
 		effort:  effort,
 		timeout: cliLLMTimeout,
 	}

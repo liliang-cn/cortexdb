@@ -17,6 +17,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -50,6 +51,11 @@ type options struct {
 	perQuery  bool
 	noCache   bool
 	merge     bool
+	answer    bool
+	from      string
+	judge     string
+	workers   int
+	mins      map[string]float64
 }
 
 func main() {
@@ -90,8 +96,23 @@ func parseFlags(argv []string) (options, []string, error) {
 	fs.BoolVar(&o.perQuery, "per-query", false, "include every query's ranked ids in the result")
 	fs.BoolVar(&o.noCache, "no-embed-cache", false, "embed every document afresh instead of using the on-disk cache")
 	fs.BoolVar(&o.merge, "merge", false, "merge result files given as arguments into one JSON array at --out")
+	fs.BoolVar(&o.answer, "answer", false, "also have a language model answer each question from what was retrieved, and judge the answers (locomo only; two model calls a question, to the model CORTEXDB_LLM_BASE_URL and CORTEXDB_LLM_MODEL name)")
+	fs.StringVar(&o.from, "answer-from", fromRetrieved, "what --answer answers from: retrieved | evidence (the benchmark's own, for what the models reach when retrieval is perfect)")
+	fs.StringVar(&o.judge, "judge-model", "", "model that judges the answers (default: the one that gives them)")
+	fs.IntVar(&o.workers, "answer-workers", 4, "model calls to make at the same time")
+	minFlag := fs.String("min", "", "fail when a document-level score is lower, for example recall@10=0.60,mrr=0.40")
 	if err := fs.Parse(argv); err != nil {
 		return o, nil, err
+	}
+	var err error
+	if o.mins, err = parseMins(*minFlag); err != nil {
+		return o, nil, err
+	}
+	if o.from != fromRetrieved && o.from != fromEvidence {
+		return o, nil, fmt.Errorf("unknown --answer-from %q (%s, %s)", o.from, fromRetrieved, fromEvidence)
+	}
+	if o.workers < 1 {
+		return o, nil, fmt.Errorf("--answer-workers must be at least 1")
 	}
 	if o.merge {
 		if o.out == "" || fs.NArg() == 0 {
@@ -151,6 +172,7 @@ type result struct {
 	// ByCategory breaks the document-level score down by the benchmark's own
 	// question categories. Latency and per-query detail are left out of it.
 	ByCategory     map[string]*eval.Report `json:"by_category,omitempty"`
+	Answers        *answerScore            `json:"answers,omitempty"`
 	IngestSeconds  float64                 `json:"ingest_seconds"`
 	QuerySeconds   float64                 `json:"query_seconds"`
 	EmbedCacheHits int                     `json:"embed_cache_hits,omitempty"`
@@ -213,6 +235,20 @@ func run(ctx context.Context, o options) error {
 	logf("%s: %d questions over %d corpora, %d documents; mode=%s embedder=%q ks=%v depth=%d",
 		suite.Name, suite.NumQueries(), len(suite.Corpora), suite.NumDocuments(), o.mode, o.embedder, ks, depth)
 
+	var questions []question
+	var answers *answerer
+	if o.answer {
+		if suite.Corpora[0].Queries[0].Answer == "" {
+			return fmt.Errorf("%s: the loader has no reference answers to judge by; --answer takes locomo", o.dataset)
+		}
+		// Next to the dataset, not in the repository: the replies quote it.
+		answers, err = openAnswerer(o.judge, filepath.Join(o.dataDir, o.dataset, "answers.jsonl"), o.workers)
+		if err != nil {
+			return err
+		}
+		defer answers.close()
+	}
+
 	docAcc := eval.NewAccumulator(suite.Name, ks...)
 	var groupAcc *eval.Accumulator
 	byCategory := map[string]*eval.Accumulator{}
@@ -268,6 +304,13 @@ func run(ctx context.Context, o options) error {
 				return fmt.Errorf("%s: query %s: %w", corpus.ID, q.ID, err)
 			}
 			querying += lat
+			if answers != nil {
+				from := ids
+				if o.from == fromEvidence {
+					from = q.Relevant
+				}
+				questions = append(questions, question{q.ID, q.Category, q.Text, q.Answer, contents(corpus.Documents, from)})
+			}
 			docAcc.Add(q.ID, ids, q.Relevant, lat)
 			if q.Category != "" {
 				if byCategory[q.Category] == nil {
@@ -317,6 +360,20 @@ func run(ctx context.Context, o options) error {
 		rep.PerQuery, rep.Latency = nil, nil
 		res.ByCategory[name] = rep
 	}
+	if answers != nil {
+		logf("answering %d questions with %s", len(questions), answers.answerName)
+		score, err := answers.score(ctx, questions, o.from)
+		if err != nil {
+			return err
+		}
+		if o.from == fromRetrieved {
+			score.Excerpts = depth
+		}
+		if !o.perQuery {
+			score.PerQuery = nil
+		}
+		res.Answers = score
+	}
 	if !o.perQuery {
 		for _, rep := range res.Metrics {
 			rep.PerQuery = nil
@@ -328,8 +385,29 @@ func run(ctx context.Context, o options) error {
 	for _, g := range sortedKeys(res.Metrics) {
 		fmt.Fprintf(os.Stderr, "\n[%s] %s", g, res.Metrics[g].Summary())
 	}
+	if res.Answers != nil {
+		fmt.Fprint(os.Stderr, res.Answers.summary())
+	}
 	fmt.Fprintf(os.Stderr, "ingest %.1fs, query %.1fs\n", res.IngestSeconds, res.QuerySeconds)
-	return writeJSON(o.out, res)
+	if err := writeJSON(o.out, res); err != nil {
+		return err
+	}
+	return checkMins(o.mins, res.Metrics["document"])
+}
+
+// contents are the texts of the named documents, in the order named.
+func contents(docs []eval.Document, ids []string) []string {
+	byID := make(map[string]string, len(docs))
+	for _, d := range docs {
+		byID[d.ID] = d.Content
+	}
+	var out []string
+	for _, id := range ids {
+		if text, ok := byID[id]; ok {
+			out = append(out, text)
+		}
+	}
+	return out
 }
 
 // commandLine reconstructs the invocation without its --out and --data-dir
@@ -505,4 +583,49 @@ func runMerge(out string, files []string) error {
 
 func logf(format string, args ...any) {
 	fmt.Fprintf(os.Stderr, "%s "+format+"\n", append([]any{time.Now().Format("15:04:05")}, args...)...)
+}
+
+// parseMins reads --min: name=value pairs, the name a metric with its cutoff.
+func parseMins(spec string) (map[string]float64, error) {
+	mins := map[string]float64{}
+	for _, part := range strings.Split(spec, ",") {
+		if part = strings.TrimSpace(part); part == "" {
+			continue
+		}
+		name, value, ok := strings.Cut(part, "=")
+		least, err := strconv.ParseFloat(value, 64)
+		if !ok || err != nil {
+			return nil, fmt.Errorf("bad --min %q, want a score such as recall@10=0.60", part)
+		}
+		if _, known := metric(&eval.Report{}, name); !known {
+			return nil, fmt.Errorf("--min: unknown score %q (mrr, or recall, hit, all or ndcg with a cutoff such as recall@10)", name)
+		}
+		mins[name] = least
+	}
+	return mins, nil
+}
+
+// metric is the score called name in r. A cutoff the run did not score is 0,
+// which no floor accepts.
+func metric(r *eval.Report, name string) (score float64, known bool) {
+	if name == "mrr" {
+		return r.MRR, true
+	}
+	kind, cutoff, _ := strings.Cut(name, "@")
+	k, err := strconv.Atoi(cutoff)
+	at, known := map[string]map[int]float64{"recall": r.RecallAtK, "hit": r.HitAtK, "all": r.AllAtK, "ndcg": r.NDCGAtK}[kind]
+	return at[k], known && err == nil && k > 0
+}
+
+func checkMins(mins map[string]float64, r *eval.Report) error {
+	var low []string
+	for _, name := range sortedKeys(mins) {
+		if got, _ := metric(r, name); got < mins[name] {
+			low = append(low, fmt.Sprintf("%s is %.4f, below %.4f", name, got, mins[name]))
+		}
+	}
+	if len(low) > 0 {
+		return errors.New(strings.Join(low, "; "))
+	}
+	return nil
 }

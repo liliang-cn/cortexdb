@@ -25,6 +25,9 @@ type Query struct {
 	// (LongMemEval's question_type, MuSiQue's hop count), kept so a score can
 	// be broken down the way the benchmark's authors break it down.
 	Category string `json:"category,omitempty"`
+	// Answer is the benchmark's reference answer, where its loader reads one
+	// (LoCoMo's). Retrieval scoring does not use it.
+	Answer string `json:"answer,omitempty"`
 }
 
 // Negative is a query the corpus holds nothing about. A retriever that returns
