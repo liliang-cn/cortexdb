@@ -2,6 +2,21 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.188.1] - 2026-12-25
+
+### Fixed
+
+- **SQLite schema retry and reload context handling (`pkg/core/sqlite_writelock.go`)**: `retrySchema` now checks the caller's context (instead of the watched background context) to stop retrying on cancellation, `reloadSchema` runs under `watch(ctx)` and releases the write turn on caller cancellation, and `PrepareContext` retries `SQLITE_SCHEMA` errors (#334).
+- **Parameterized JSON path binding in `SearchWithAdvancedFilter` (`pkg/core/advanced_filter.go`)**: binds `json_extract` paths as `?` parameters with quoted member syntax (`$."..."`), supporting quotes, spaces, and dots in metadata keys without SQL interpolation (#334).
+- **Shared operator guard on `cortexdb-grpc` (`cmd/cortexdb-grpc/main.go`)**: groups `/metrics` and `/debug/vars` under a single `httpapi.GuardOperator` instead of creating separate `KeySource` instances per route (#334).
+- **LiveView 3D graph constructor (`pkg/liveview/ui/src/lib/graph/scene.ts`)**: instantiates `ForceGraph3D` with `new ForceGraph3D(el)` for `3d-force-graph` 1.81+ and rebuilds `pkg/liveview/dist` (#335).
+- **Rust client `rand` 0.10 compatibility (`clients/rust/cortexdb-client/src/sidecar.rs`)**: imports `rand::RngExt` for `ThreadRng::sample` (#328).
+- **CI test partitioning and release gating (`scripts/test-part.sh`, `.github/workflows/ci.yml`)**: skips empty test buckets when a package has fewer tests than `TEST_PROCS`, and gates `release` on `dsh-plugin` and `obsidian-plugin` (#334).
+
+### Changed
+
+- **Dependencies updated across Go, Rust, npm, Docker, and GitHub Actions**: Go modules including `modernc.org/sqlite` 1.64.0, `pgx/v5` 5.13.0, `mcp/go-sdk` 1.9.1, `openai-go` 3.111.0, `json-gold` 0.9.1 (#329); Rust crates including `rand` 0.10.5, `sha2` 0.11.3, `dirs` 7.0.0 (#327, #328, #330, #332); npm packages across LiveView UI, Node client, and plugins (#333); Alpine 3.25 in Docker (#326); GitHub Actions (#331).
+
 ## [2.188.0] - 2026-12-24
 
 ### Security
