@@ -108,6 +108,7 @@ ${CLAUDE_PLUGIN_ROOT}/bin/cortexdb-mcp.cmd
 | `CORTEXDB_PATH` | `~/.cortexdb/cortexdb.db` | Path to the SQLite database file the MCP server opens. Defaults to a single **global** store shared by every project on the machine (the directory is created automatically; SQLite WAL makes concurrent sessions safe). Export it — e.g. to a project-local `.cortexdb/cortexdb.db` — to use a different file; it is inherited by the launched server. |
 | `CORTEXDB_MCP_BIN` | _(unset)_ | Path to a local MCP server binary to run instead of downloading (e.g. a dev build). |
 | `CORTEXDB_REMOTE` | _(unset)_ | `host:port` of a central `cortexdb-grpc` (plaintext, for loopback, a LAN or a tailnet), or `https://host[:port]` for one published behind a TLS-terminating proxy (port 443 by default). **Setting it switches the MCP server into shared-brain client mode**: it opens no local database and forwards every tool call to that one server, so Claude Code, Codex, VMs and other machines all use the same brain. See [Shared brain](#shared-brain-one-cortexdb-many-agents-and-machines). |
+| `CORTEXDB_REMOTE_COPY` | _(unset)_ | `1` keeps a copy of the shared brain on this machine, to read while the brain cannot be reached. |
 | `CORTEXDB_GRPC_TOKEN` | _(unset)_ | Bearer token for `CORTEXDB_REMOTE`; must match the token the server was started with. |
 | `CORTEXDB_TOOLS` | `core` | Tools the MCP server lists: `core` (17 everyday tools, and `find_tools`, `call_read_tool`, `call_write_tool` to reach the others), `all`, or names and patterns such as `core,workflow_*`. |
 | `CORTEXDB_RECALL_TOPK` | `3` | How many matched memories the auto-recall hook injects per prompt (see below). |
@@ -188,6 +189,7 @@ Notes:
 - **Auto-recall follows the shared brain.** The `UserPromptSubmit` hook (`--recall`) queries the remote when `CORTEXDB_REMOTE` is set, so injected memories come from the same brain the tools write to. Before this it always opened the local file — a silent failure that looks like working software: memories are injected, they are just frozen at whenever the machine switched over.
 - **`--memory-html` and `--export-memory` follow the shared brain too** — they fetch every record over gRPC, so the dashboard and the Markdown export show what the tools actually write.
 - The remaining one-shot modes (`--graph-html`, `--learn-path`, …) still act on a **local** database; run them on the host that owns the file, or point `CORTEXDB_PATH` at it there.
+- **The brain may be out of reach.** New memories and knowledge are kept on this machine and sent when it answers again (`cortexdb outbox list`); other writes fail and say so. `CORTEXDB_REMOTE_COPY=1` also keeps a copy to read from meanwhile. See [the guide](../../docs/GUIDE.md#shared-brain--one-cortexdb-many-agents-and-machines).
 - Other languages can join the same brain directly with the Rust/Python/Node `cortexdb-client` packages.
 
 ## Slash commands

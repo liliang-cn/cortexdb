@@ -942,6 +942,21 @@ export CORTEXDB_GRPC_TOKEN="<同一个 token>"
 服务端，不在客户端。`--graph-html` 和 `--export-memory` 同样读共享大脑；
 `--learn-path` 仍作用于本地数据库。
 
+**连不上大脑时**，MCP 服务器照样启动，提供大脑上一次列出的工具。
+
+- `memory_save` 和 `knowledge_save` 先存在本机，等大脑恢复后按顺序发送：有 agent 在运行时半分钟内
+  发送，否则随下一次写入发送。这种保存的返回结果会说明内容还没有进入共享大脑。会话捕获的记忆也一样。
+- 如果这期间记录在大脑上被改过或删掉了，待发送的保存不会覆盖它，而是放到一边：
+  `cortexdb outbox list` 列出它和原因，`cortexdb outbox send --refused` 强制发送。
+- 其他写操作（例如更新、删除）会失败，并说明没有执行。
+- 读取也会失败，除非设置了 `CORTEXDB_REMOTE_COPY=1`。这时 MCP 服务器在本机保留一份大脑的记忆和
+  knowledge，每 30 秒更新一次，大脑不在时用它回答 `knowledge_memory_recall`、`memory_search`、
+  `knowledge_search` 和按 id 的读取。这样的回答只按词和文本里的名字搜索，并注明副本的时间。副本包含该
+  key 能读到的内容，文件只有你自己能打开。限定范围的 key 不能有副本；key 后来被撤销或限定时，下次连上
+  就会删除副本。
+
+两者都在 `~/.cortexdb/remote` 下。`cortexdb doctor` 会显示等待发送和被拒绝的保存各有多少。
+
 手动跑起来足够试用；要让它常驻，[`deploy/`](../deploy/) 里有加固过的 systemd
 unit、healthcheck 就是服务端二进制自己（`cortexdb-grpc -health`）的容器镜像和
 compose 文件，以及配套的备份、升级和端口覆盖说明。**所有端口都有默认值，也都可以
@@ -1077,6 +1092,7 @@ haiku 用的是 Claude Code 自己的模型额度，不需要 API key。语言�
 | `CORTEXDB_EMBED_BASE_URL` / `CORTEXDB_EMBED_API_KEY` | `cortexdb-mcp-stdio`：OpenAI 兼容的 embeddings 端点和它的 key（没设时退回 `OPENAI_BASE_URL` / `OPENAI_API_KEY`）；不设就是词法模式 |
 | `OPENAI_BASE_URL` / `OPENAI_API_KEY` | 服务端：embeddings 端点和 key（`cortexdb-grpc` 只读这两个，不读 `CORTEXDB_EMBED_BASE_URL`）；不设就是词法模式 |
 | `CORTEXDB_EMBED_MODEL` / `CORTEXDB_EMBED_DIM` | embedding 模型和维度，两边都读（默认 `text-embedding-3-small` / `1536`） |
+| `CORTEXDB_REMOTE_COPY` | `1` 在本机保留一份共享大脑的记忆和 knowledge，连不上大脑时用来读取（默认关闭） |
 | `CORTEXDB_MODELS_DIR` / `CORTEXDB_EMBED_THREADS` | 内置模型：存放目录（默认 `~/.cortexdb/models`），以及使用的线程数（默认一半处理器）。见[按意思搜索，不需要外部服务](#按意思搜索不需要外部服务) |
 | `CORTEXDB_REVIEW_GATE` | 服务端和 `cortexdb-mcp-stdio`：`1` 时待审和被拒的文档、记忆不进搜索和召回（默认关；这是整理用的过滤，不是权限控制） |
 | `CORTEXDB_SLOW_MS` | 服务端：超过这个毫秒数的请求记日志，带各阶段耗时（默认 `1000`，`0` 不记） |

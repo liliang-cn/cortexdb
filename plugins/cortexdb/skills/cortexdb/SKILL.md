@@ -123,6 +123,8 @@ Chinese (and other CJK) questions work in lexical mode as written: a sentence is
 
 A recalled memory marked `CODE CHANGED since this was saved` is about files that are different now: run the `git diff` it names before relying on it, and correct it with `memory_update` if it is no longer true.
 
+On a shared brain, a save answered with `queued: true` is kept on this machine until the brain can be reached: do not save it again. An answer with `offline_copy` is from this machine's copy and may be out of date.
+
 ## Knowledge Graph APIs
 
 High-level APIs live in `pkg/cortexdb`:

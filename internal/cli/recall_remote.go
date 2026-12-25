@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	cortexdb "github.com/liliang-cn/cortexdb/v2/pkg/cortexdb"
 	"github.com/liliang-cn/cortexdb/v2/pkg/observability"
@@ -100,7 +101,7 @@ func runRecallRemote(addr, token, prompt string, situation recallSituation, topK
 	}
 	call.SetClient(clientInfo)
 
-	resp, err := rpcv1.NewToolsServiceClient(conn).CallTool(ctx, &rpcv1.CallToolRequest{
+	resp, err := linkBrain(rpcv1.NewToolsServiceClient(conn), addr, token).CallTool(ctx, &rpcv1.CallToolRequest{
 		Name:     recallToolName,
 		ArgsJson: string(args),
 	})
@@ -114,7 +115,18 @@ func runRecallRemote(addr, token, prompt string, situation recallSituation, topK
 		fmt.Fprintf(os.Stderr, "cortexdb recall: %v (request_id %s, received %s)\n", err, call.ID(), describeReply(resp.GetResultJson()))
 		return nil
 	}
-	return hitsFromRecall(recalled)
+	hits := hitsFromRecall(recalled)
+	var from struct {
+		Copy *struct {
+			AsOf time.Time `json:"as_of"`
+		} `json:"offline_copy"`
+	}
+	if json.Unmarshal([]byte(resp.GetResultJson()), &from) == nil && from.Copy != nil {
+		for i := range hits {
+			hits[i].Trail = strings.TrimPrefix(hits[i].Trail+"; from this machine's copy of the shared brain, as of "+from.Copy.AsOf.Local().Format("2006-01-02 15:04"), "; ")
+		}
+	}
+	return hits
 }
 
 // describeReply is what a reply that could not be read was: its size and its

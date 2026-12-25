@@ -41,7 +41,7 @@ func openToolSession(ctx context.Context) (*toolSession, error) {
 		if err != nil {
 			return nil, err
 		}
-		server, err = newRemoteMCPServer(ctx, rpcv1.NewToolsServiceClient(conn), remote)
+		server, err = newRemoteMCPServer(ctx, linkBrain(rpcv1.NewToolsServiceClient(conn), remote, os.Getenv("CORTEXDB_GRPC_TOKEN")), remote)
 		if err != nil {
 			_ = conn.Close()
 			return nil, err

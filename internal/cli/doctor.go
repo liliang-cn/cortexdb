@@ -32,8 +32,12 @@ type doctorReport struct {
 	Status   string `json:"status"`
 	Tools    int    `json:"tools,omitempty"`
 	SelfTest string `json:"self_test,omitempty"`
-	Note     string `json:"note,omitempty"`
-	Error    string `json:"error,omitempty"`
+	// Waiting and Refused count the saves made while a shared brain was away:
+	// see `cortexdb outbox list`.
+	Waiting int    `json:"waiting_saves,omitempty"`
+	Refused int    `json:"refused_saves,omitempty"`
+	Note    string `json:"note,omitempty"`
+	Error   string `json:"error,omitempty"`
 }
 
 // localCheckTimeout bounds the integrity check, which reads every page: at
@@ -115,6 +119,8 @@ func inspectBrain(ctx context.Context) (doctorReport, error) {
 		report.Mode, report.Remote = "remote", remote
 		token := os.Getenv("CORTEXDB_GRPC_TOKEN")
 		report.TokenConfigured = token != ""
+		link := linkBrain(nil, remote, token)
+		report.Waiting, report.Refused = waiting(link.outbox()), waiting(link.refused())
 		conn, err := dialCortexDB(remote, token)
 		if err != nil {
 			return report, err

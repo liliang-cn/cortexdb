@@ -1230,6 +1230,30 @@ Embedder and LLM settings live on the server, not the clients. `--graph-html` an
 `--export-memory` read the shared brain too; `--learn-path` still acts on a
 local database.
 
+**When the brain cannot be reached**, the MCP server starts all the same, with
+the tools the brain listed last.
+
+- `memory_save` and `knowledge_save` are kept on this machine and sent, in
+  order, when the brain answers again: within half a minute while an agent is
+  running, or with the next write. The answer to such a save says that it is
+  not in the shared brain yet. Captured sessions wait in the same way.
+- A save does not overwrite a record that was changed or deleted on the brain
+  in the meantime. It is set aside: `cortexdb outbox list` shows it with the
+  reason, and `cortexdb outbox send --refused` sends it anyway.
+- Every other write, an update or a deletion for example, fails and says that
+  it was not done.
+- Reads fail too, unless `CORTEXDB_REMOTE_COPY=1` is set. The MCP server then
+  keeps a copy of the brain's memories and knowledge on this machine, renews it
+  every 30 seconds, and answers `knowledge_memory_recall`, `memory_search`,
+  `knowledge_search` and reads by id from it while the brain is away. Such an
+  answer is by words and by the names in the texts, and says how old the copy
+  is. The copy holds what the key can read, in a file only you can open. A key
+  confined to a part of the brain cannot have one, and a key that is revoked or
+  confined later loses it at the next contact.
+
+Both are under `~/.cortexdb/remote`. `cortexdb doctor` counts the waiting and
+the refused saves.
+
 Running it by hand is fine for a trial; to keep it up, [`deploy/`](../deploy/)
 has a hardened systemd unit, a container image whose healthcheck is the server
 binary itself (`cortexdb-grpc -health`), and a compose file — plus the backup,
@@ -1397,6 +1421,7 @@ Haiku runs on Claude Code's own model access, so no API key is needed. Language:
 | `CORTEXDB_EMBED_BASE_URL` / `CORTEXDB_EMBED_API_KEY` | `cortexdb-mcp-stdio`: OpenAI-compatible embeddings endpoint and its key (fall back to `OPENAI_BASE_URL` / `OPENAI_API_KEY`); unset = lexical mode |
 | `OPENAI_BASE_URL` / `OPENAI_API_KEY` | Server: the embeddings endpoint and key (`cortexdb-grpc` reads only these, not `CORTEXDB_EMBED_BASE_URL`); unset = lexical mode |
 | `CORTEXDB_EMBED_MODEL` / `CORTEXDB_EMBED_DIM` | Embedding model and dimension, for both (default `text-embedding-3-small` / `1536`) |
+| `CORTEXDB_REMOTE_COPY` | `1` keeps a copy of the shared brain's memories and knowledge on this machine, to read while the brain cannot be reached (default off) |
 | `CORTEXDB_MODELS_DIR` / `CORTEXDB_EMBED_THREADS` | Built-in models: the folder they are kept in (default `~/.cortexdb/models`), and the threads one uses (default half the processors). See [Search by meaning, without a service](#search-by-meaning-without-a-service) |
 | `CORTEXDB_VECTOR_INDEX` / `CORTEXDB_BINARY_OVERSAMPLE` | Server: `hnsw` (default) or, on a SQLite store, `binary` (1-bit codes in memory, 1/32 of the vectors, each search rescored from the stored vectors, no snapshot); the oversample is the binary shortlist multiplier, from 1 to 1000 (default `8`) |
 | `CORTEXDB_WAL_AUTOCHECKPOINT` | Server, SQLite store: when a commit folds the write-ahead log into the database and syncs the file. Unset = SQLite's default (past 1000 pages, 4 MB); a whole number of pages from `1` to `2147483647`; `off` = no commit does, the store's periodic checkpoint (every 30 s) and the close do, so the log holds up to a period of writes and a power cut can lose that period's commits. For writes of many megabytes each on a disk where a sync is slow |
