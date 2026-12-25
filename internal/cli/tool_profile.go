@@ -303,9 +303,13 @@ func (g *toolGate) call(ctx context.Context, req *mcp.CallToolRequest) (mcp.Resu
 	if via == callReadToolName && effect(target) != "read-only" {
 		return toolFailure(fmt.Sprintf("%s is not read-only (%s): run it with %s", in.Name, effect(target), callWriteToolName)), nil
 	}
+	args, ok := plainArguments(in.Arguments)
+	if !ok {
+		return toolFailure(via + ": arguments must be a JSON object"), nil
+	}
 	params := *req.Params
 	params.Name = in.Name
-	params.Arguments = plainArguments(in.Arguments)
+	params.Arguments = args
 	forwarded := *req
 	forwarded.Params = &params
 	return g.next(ctx, "tools/call", &forwarded)
@@ -313,15 +317,19 @@ func (g *toolGate) call(ctx context.Context, req *mcp.CallToolRequest) (mcp.Resu
 
 // plainArguments is the arguments object of a wrapped call. Models often write
 // a nested object as a string of JSON; that is read as the object it spells.
-func plainArguments(raw json.RawMessage) json.RawMessage {
+func plainArguments(raw json.RawMessage) (json.RawMessage, bool) {
 	var text string
 	if json.Unmarshal(raw, &text) == nil && json.Valid([]byte(text)) {
 		raw = json.RawMessage(text)
 	}
-	if s := strings.TrimSpace(string(raw)); s == "" || s == "null" {
-		return json.RawMessage("{}")
+	s := strings.TrimSpace(string(raw))
+	if s == "" || s == "null" {
+		return json.RawMessage("{}"), true
 	}
-	return raw
+	if s[0] != '{' {
+		return nil, false
+	}
+	return raw, true
 }
 
 func toolFailure(msg string) *mcp.CallToolResult {

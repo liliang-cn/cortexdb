@@ -59,7 +59,7 @@ func newHookBox(t *testing.T, shell string) *hookBox {
 	write(filepath.Join(bin, "claude"), "#!/bin/sh\nexit 1\n")
 	mcp := filepath.Join(bin, "cortexdb-mcp")
 	// One line a call, written whole, so a reader never sees half of one.
-	write(mcp, "#!/bin/sh\nin=$(cat)\nprintf '%s|%s|%s|%s|%s\\n' \"$1\" \"${CORTEXDB_LLM_BASE_URL:-}\" \"${CORTEXDB_LLM_MODEL:-}\" \"$in\" \"${CORTEXDB_SESSION_DIRECTIVE:-}\" >> '"+box.calls+"'\n")
+	write(mcp, "#!/bin/sh\nin=$(cat)\nprintf '%s|%s|%s|%s|%s|%s\\n' \"$1\" \"${CORTEXDB_LLM_BASE_URL:-}\" \"${CORTEXDB_LLM_MODEL:-}\" \"$in\" \"${CORTEXDB_SESSION_DIRECTIVE:-}\" \"${CLAUDECODE:-}${CLAUDE_CODE_ENTRYPOINT:-}${CLAUDE_CODE_SESSION_ID:-}\" >> '"+box.calls+"'\n")
 	box.env = map[string]string{
 		"HOME": home, "PATH": bin + ":/usr/bin:/bin",
 		"CORTEXDB_MCP_BIN":   mcp,
@@ -261,4 +261,177 @@ func TestDoctorReportsCapture(t *testing.T) {
 			t.Errorf("answer %q, model %q: %s, want %s", c.answer, c.base, got, c.want)
 		}
 	}
+}
+
+func TestCaptureOfferSuppressesNonClaudeHosts(t *testing.T) {
+	eachShell(t, func(t *testing.T, box *hookBox) {
+		const prompt = `{"prompt":"hello"}`
+		for name, change := range map[string]map[string]string{
+			"codex trailing slash":        {"CLAUDE_PLUGIN_ROOT": "/opt/codex/plugins/cortexdb", "CODEX_HOME": "/opt/codex/"},
+			"codex double trailing slash": {"CLAUDE_PLUGIN_ROOT": "/opt/codex/plugins/cortexdb", "CODEX_HOME": "/opt/codex//"},
+			"codex exact match":           {"CLAUDE_PLUGIN_ROOT": "/opt/codex", "CODEX_HOME": "/opt/codex/"},
+			"codex thread id":             {"CODEX_THREAD_ID": "thr-1"},
+			"codex sandbox":               {"CODEX_SANDBOX": "workspace-write"},
+			"hook host cursor":            {"CORTEXDB_HOOK_HOST": "cursor"},
+			"hook host agy":               {"CORTEXDB_HOOK_HOST": "agy"},
+		} {
+			text := hookContext(t, box.run("cortexdb-recall", prompt, change))
+			if strings.Contains(text, "cli://claude") {
+				t.Errorf("%s: unexpectedly offered Claude capture: %s", name, text)
+			}
+		}
+
+		// Cursor and Antigravity wrapper hooks must export CORTEXDB_HOOK_HOST
+		// before calling cortexdb-session-start so they never offer Claude capture
+		// even when CLAUDE_PLUGIN_ROOT and claude are present in the environment.
+		box.run("cortexdb-recall", "", nil, "--enable")
+		sentinel := filepath.Join(box.home, ".cache", "cortexdb", "autocapture")
+
+		box.run("cortexdb-cursor-session-start", `{"cwd":"/p"}`, map[string]string{"CORTEXDB_MCP_BIN": ""})
+		if _, err := os.Stat(sentinel); err == nil {
+			t.Errorf("cortexdb-cursor-session-start unexpectedly wrote autocapture sentinel")
+		}
+
+		if pyPath, err := exec.LookPath("python3"); err == nil {
+			pyDir := filepath.Dir(pyPath)
+			out := box.run("cortexdb-agy-hook", `{"cwd":"/p","conversationId":"c1"}`, map[string]string{
+				"CORTEXDB_MCP_BIN": "",
+				"PATH":             box.env["PATH"] + ":" + pyDir,
+			}, "session-start")
+			if strings.Contains(out, "cli://claude") {
+				t.Errorf("cortexdb-agy-hook session-start offered Claude capture: %s", out)
+			}
+			if _, err := os.Stat(sentinel); err == nil {
+				t.Errorf("cortexdb-agy-hook session-start unexpectedly wrote autocapture sentinel")
+			}
+		}
+	})
+}
+
+func TestSessionEndStripsClaudeCodeEnvAndOverridesStaleModel(t *testing.T) {
+	eachShell(t, func(t *testing.T, box *hookBox) {
+		box.run("cortexdb-session-end", "", nil, "--enable", "cli://claude", "sonnet")
+		box.run("cortexdb-session-end", sessionEnd, map[string]string{
+			"CLAUDECODE":             "1",
+			"CLAUDE_CODE_ENTRYPOINT": "cli",
+			"CLAUDE_CODE_SESSION_ID": "sess-42",
+			"CORTEXDB_LLM_MODEL":     "stale-ollama-model",
+			"CORTEXDB_LLM_BASE_URL":  "",
+			"CORTEXDB_LLM_URL":       "",
+		})
+		call := box.called(10 * time.Second)
+		if len(call) < 6 {
+			t.Fatalf("capture ran as %q", call)
+		}
+		if call[0] != "--capture-session" || call[1] != "cli://claude" || call[2] != "sonnet" {
+			t.Fatalf("stale model was not overridden by --enable cli://claude sonnet: %q", call)
+		}
+		if call[5] != "" {
+			t.Fatalf("Claude Code nested env vars were not stripped before cli://claude: %q", call[5])
+		}
+
+		// Default model (haiku) must also override a stale CORTEXDB_LLM_MODEL.
+		box.run("cortexdb-session-end", "", nil, "--enable", "cli://claude")
+		box.run("cortexdb-session-end", sessionEnd, map[string]string{
+			"CORTEXDB_LLM_MODEL":    "stale-other-model",
+			"CORTEXDB_LLM_BASE_URL": "",
+			"CORTEXDB_LLM_URL":      "",
+		})
+		call = box.called(10 * time.Second)
+		if len(call) < 3 || call[1] != "cli://claude" || call[2] != "haiku" {
+			t.Fatalf("stale model was not overridden by default haiku: %q", call)
+		}
+	})
+}
+
+func TestCLISubprocessEnvListStripsClaudeCodeVars(t *testing.T) {
+	got := cliSubprocessEnvList([]string{
+		"PATH=/usr/bin:/bin",
+		"CLAUDECODE=1",
+		"CLAUDE_CODE_ENTRYPOINT=cli",
+		"CLAUDE_CODE_SESSION_ID=sess-1",
+		"CORTEXDB_LLM_SUBPROCESS=0",
+		"HOME=/tmp/home",
+	})
+	seen := map[string]string{}
+	for _, entry := range got {
+		k, v, _ := strings.Cut(entry, "=")
+		seen[k] = v
+	}
+	for _, banned := range []string{"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID"} {
+		if _, exists := seen[banned]; exists {
+			t.Errorf("%s was not stripped from cliSubprocessEnvList: %v", banned, got)
+		}
+	}
+	if seen["CORTEXDB_LLM_SUBPROCESS"] != "1" {
+		t.Errorf("CORTEXDB_LLM_SUBPROCESS = %q, want 1", seen["CORTEXDB_LLM_SUBPROCESS"])
+	}
+	if seen["PATH"] != "/usr/bin:/bin" || seen["HOME"] != "/tmp/home" {
+		t.Errorf("unrelated env vars were lost: %v", got)
+	}
+}
+
+func TestHookJSONValidWithSpecialCharsInPluginPath(t *testing.T) {
+	eachShell(t, func(t *testing.T, box *hookBox) {
+		pluginRoot := filepath.Join(box.home, `o'brien "quoted" \dir`)
+		binDir := filepath.Join(pluginRoot, "bin")
+		if err := os.MkdirAll(binDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		srcDir, err := filepath.Abs(filepath.Join("..", "..", "plugins", "cortexdb", "bin"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{
+			"cortexdb-recall",
+			"cortexdb-session-start",
+			"cortexdb-capture-offer",
+			"cortexdb-session-end",
+			"cortexdb-mcp-path",
+		} {
+			data, readErr := os.ReadFile(filepath.Join(srcDir, name))
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if writeErr := os.WriteFile(filepath.Join(binDir, name), data, 0o755); writeErr != nil {
+				t.Fatal(writeErr)
+			}
+		}
+
+		runAt := func(script, stdin string, extra map[string]string, args ...string) string {
+			t.Helper()
+			cmd := exec.Command(box.shell, append([]string{filepath.Join(binDir, script)}, args...)...)
+			env := map[string]string{
+				"HOME":               box.home,
+				"PATH":               box.env["PATH"],
+				"CLAUDE_PLUGIN_ROOT": pluginRoot,
+			}
+			for k, v := range extra {
+				env[k] = v
+			}
+			for k, v := range env {
+				if v != "" {
+					cmd.Env = append(cmd.Env, k+"="+v)
+				}
+			}
+			cmd.Stdin = strings.NewReader(stdin)
+			out, runErr := cmd.Output()
+			if runErr != nil {
+				t.Fatalf("%s %v: %v\n%s", script, args, runErr, out)
+			}
+			return string(out)
+		}
+
+		recallText := hookContext(t, runAt("cortexdb-recall", `{"prompt":"hi"}`, nil))
+		wantEscaped := `o'\''brien "quoted" \dir/bin/cortexdb-session-end' --enable cli://claude`
+		if !strings.Contains(recallText, wantEscaped) {
+			t.Errorf("cortexdb-recall did not shell-escape plugin path or keep valid JSON:\ngot:  %s\nwant: %s", recallText, wantEscaped)
+		}
+
+		runAt("cortexdb-recall", "", nil, "--enable")
+		startText := hookContext(t, runAt("cortexdb-session-start", `{}`, map[string]string{"CORTEXDB_MCP_BIN": ""}))
+		if !strings.Contains(startText, "</important>\nCortexDB can also save") || !strings.Contains(startText, wantEscaped) {
+			t.Errorf("cortexdb-session-start did not preserve newlines or shell-escape plugin path:\ngot: %s", startText)
+		}
+	})
 }

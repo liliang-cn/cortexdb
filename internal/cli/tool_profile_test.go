@@ -1,8 +1,11 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -278,5 +281,89 @@ func TestTheLiveModsToolsAreListed(t *testing.T) {
 		if name := string(call[1]); tools[name] == nil {
 			t.Errorf("the mod calls %s, which is not listed by default", name)
 		}
+	}
+}
+
+func TestToolCallersRejectNonObjectArguments(t *testing.T) {
+	session, _ := servedAgent(t, "")
+	for _, caller := range []struct {
+		via    string
+		target string
+	}{
+		{callReadToolName, "graph_list_all"},
+		{callWriteToolName, "memory_save"},
+	} {
+		for _, bad := range []struct {
+			label string
+			args  any
+		}{
+			{"stringified number", "42"},
+			{"raw number", 42},
+			{"raw array", []int{1, 2}},
+			{"stringified array", "[1, 2]"},
+			{"plain string", "not-json"},
+		} {
+			text, failed := agentCall(t, session, caller.via, map[string]any{
+				"name":      caller.target,
+				"arguments": bad.args,
+			})
+			if !failed || !strings.Contains(text, "arguments must be a JSON object") {
+				t.Errorf("%s(%s) with %s: failed=%v %q, want arguments must be a JSON object", caller.via, caller.target, bad.label, failed, text)
+			}
+		}
+	}
+}
+
+func TestRenderGraphHTMLRefusedByCallReadTool(t *testing.T) {
+	allSession, _ := servedAgent(t, "all")
+	tool := agentTools(t, allSession)["render_graph_html"]
+	if tool == nil {
+		t.Fatal("render_graph_html is not registered")
+	}
+	if tool.Annotations == nil || tool.Annotations.ReadOnlyHint {
+		t.Fatalf("render_graph_html must not be annotated read-only: %+v", tool.Annotations)
+	}
+
+	session, _ := servedAgent(t, "")
+	text, failed := agentCall(t, session, callReadToolName, map[string]any{"name": "render_graph_html"})
+	if !failed || !strings.Contains(text, callWriteToolName) {
+		t.Fatalf("render_graph_html through %s: failed=%v %q, want refusal directing to %s", callReadToolName, failed, text, callWriteToolName)
+	}
+}
+
+func TestDispatchFlagArgAdvancesPastConsumedValue(t *testing.T) {
+	if got, ok := flagArg([]string{"--tools", "--tools", "all"}, "--tools"); !ok || got != "--tools" {
+		t.Errorf("flagArg(--tools --tools all) = (%q, %v), want (--tools, true)", got, ok)
+	}
+	if got, ok := flagArg([]string{"--tools", "--", "--tools", "all"}, "--tools"); !ok || got != "all" {
+		t.Errorf("flagArg(--tools -- --tools all) = (%q, %v), want (all, true)", got, ok)
+	}
+}
+
+func TestServeInvalidToolSelectionQuietPrintsStderr(t *testing.T) {
+	t.Setenv(toolsEnv, "")
+	origLog := log.Writer()
+	origStderr := os.Stderr
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = w
+	t.Cleanup(func() {
+		os.Stderr = origStderr
+		log.SetOutput(origLog)
+		_ = r.Close()
+	})
+
+	var out bytes.Buffer
+	inv := &invocation{prog: ProgCortexDB, format: "text", stdin: strings.NewReader(""), stdout: &out, stderr: w}
+	code := run(inv, []string{"--quiet", "serve", "--tools", "core,[bad"})
+	_ = w.Close()
+	stderrBytes, _ := io.ReadAll(r)
+	if code != exitUsage {
+		t.Errorf("exit code = %d, want %d (stderr=%q)", code, exitUsage, string(stderrBytes))
+	}
+	if !strings.Contains(string(stderrBytes), toolsEnv) {
+		t.Errorf("stderr = %q, want mention of %s even with --quiet", string(stderrBytes), toolsEnv)
 	}
 }

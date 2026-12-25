@@ -149,22 +149,30 @@ func (inv *invocation) findModel(name string) (localembed.Model, bool) {
 }
 
 func (inv *invocation) install(ctx context.Context, m localembed.Model, from string) error {
-	if m.Installed() && from == "" {
-		return nil
-	}
-	if from == "" {
+	wasInstalled := m.Installed()
+	announced := false
+	if from == "" && !wasInstalled {
 		inv.note("Downloading %s (%d MB, %s) from Hugging Face", m.Name, m.Size()/1e6, m.License)
+		announced = true
 	}
 	show := inv.progress()
+	changed := !wasInstalled || from != ""
 	err := m.Install(ctx, localembed.InstallOptions{From: from, Progress: func(file string, done, total int64) {
+		changed = true
+		if !announced && from == "" {
+			inv.note("Downloading %s (%d MB, %s) from Hugging Face", m.Name, m.Size()/1e6, m.License)
+			announced = true
+		}
 		show(file, done, total, "MB", 1e6)
 	}})
 	show("", 0, 0, "", 1)
 	if err != nil {
 		return err
 	}
-	dir, _ := localembed.Dir()
-	inv.note("Installed %s in %s", m.Name, dir)
+	if changed {
+		dir, _ := localembed.Dir()
+		inv.note("Installed %s in %s", m.Name, dir)
+	}
 	return nil
 }
 
@@ -270,6 +278,17 @@ func runModelUse(inv *invocation, args []string) int {
 		}
 	}
 
+	if dryRun && !isPostgres(path) {
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			plan := &cortexdb.SwitchReport{}
+			if inv.json() {
+				return inv.printJSON(plan)
+			}
+			fmt.Fprintf(inv.stdout, "Would embed 0 memories, 0 knowledge chunks and 0 graph nodes (0 texts) with %s.\n", name)
+			return 0
+		}
+	}
+
 	db, err := cortexdb.Open(cortexdb.DefaultConfig(path))
 	if err != nil {
 		return inv.fail(err)
@@ -321,11 +340,19 @@ func (inv *invocation) forgetModel(ctx context.Context, path string, dryRun bool
 		after = "with " + env + " from the environment, once `cortexdb model use env` has embedded it"
 	}
 	if rec == nil {
-		fmt.Fprintln(inv.stdout, "This brain names no model already.")
+		msg := "This brain names no model already."
+		if inv.json() {
+			return inv.printJSON(map[string]any{"model": "", "changed": false, "dry_run": dryRun, "status": msg})
+		}
+		fmt.Fprintln(inv.stdout, msg)
 		return 0
 	}
 	if dryRun {
-		fmt.Fprintf(inv.stdout, "Would stop using %s; the brain would be searched %s.\n", rec.Name, after)
+		msg := fmt.Sprintf("Would stop using %s; the brain would be searched %s.", rec.Name, after)
+		if inv.json() {
+			return inv.printJSON(map[string]any{"model": rec.Name, "changed": false, "dry_run": true, "status": msg})
+		}
+		fmt.Fprintln(inv.stdout, msg)
 		return 0
 	}
 	db, err := cortexdb.Open(cortexdb.DefaultConfig(path))
@@ -336,7 +363,11 @@ func (inv *invocation) forgetModel(ctx context.Context, path string, dryRun bool
 	if err := db.ForgetEmbedder(ctx); err != nil {
 		return inv.fail(err)
 	}
-	fmt.Fprintf(inv.stdout, "This brain is now searched %s.\n", after)
+	msg := fmt.Sprintf("This brain is now searched %s.", after)
+	if inv.json() {
+		return inv.printJSON(map[string]any{"model": "", "previous": rec.Name, "changed": true, "status": msg})
+	}
+	fmt.Fprintln(inv.stdout, msg)
 	return 0
 }
 

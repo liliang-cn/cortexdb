@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"fmt"
 	"io"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -31,18 +32,7 @@ func (s *SQLiteStore) initHNSWIndex(ctx context.Context) error {
 	}
 
 	// Initialize Quantizer if enabled
-	if s.config.Quantization.Enabled && s.config.VectorDim > 0 {
-		if s.config.Quantization.Type == "binary" {
-			s.quantizer = quantization.NewBinaryQuantizer(s.config.VectorDim)
-		} else {
-			sq, err := quantization.NewScalarQuantizer(s.config.VectorDim, s.config.Quantization.NBits)
-			if err != nil {
-				s.logger.Warn("failed to create scalar quantizer", "error", err)
-			} else {
-				s.quantizer = sq
-			}
-		}
-	}
+	s.initQuantizer(ctx)
 
 	// Create HNSW index with appropriate distance function
 	// Since we can't compare functions directly, we'll use cosine distance as default
@@ -83,10 +73,20 @@ func (s *SQLiteStore) initHNSWIndex(ctx context.Context) error {
 		if res.unusable == "" {
 			return nil
 		}
-		// Start over from an empty graph, keeping the quantizer the snapshot
-		// came with: it was trained on these rows.
+		// Start over from an empty graph. When the snapshot held vectors from
+		// another model, clear and retrain the quantizer on the current rows
+		// rather than reusing the old model's quantization bounds.
 		s.hnswIndex = index.NewHNSW(s.config.HNSW.M, s.config.HNSW.EfConstruction, distFunc)
 		s.savedMutations.Store(0)
+		if res.otherVectors && s.config.Quantization.Enabled {
+			s.quantizer = nil
+			s.initQuantizer(ctx)
+			if s.quantizer != nil {
+				if err := s.TrainQuantizer(ctx); err != nil {
+					s.logger.Warn("failed to retrain quantizer", "error", err)
+				}
+			}
+		}
 		if s.quantizer != nil {
 			s.hnswIndex.SetQuantizer(s.quantizer)
 		}
@@ -102,6 +102,30 @@ func (s *SQLiteStore) initHNSWIndex(ctx context.Context) error {
 
 	// Load existing vectors into HNSW index
 	return s.rebuildHNSWIndex(ctx)
+}
+
+func (s *SQLiteStore) initQuantizer(ctx context.Context) {
+	if !s.config.Quantization.Enabled {
+		return
+	}
+	if s.config.VectorDim == 0 {
+		if dim := s.storedVectorDim(ctx); dim > 0 {
+			s.config.VectorDim = dim
+		}
+	}
+	if s.config.VectorDim <= 0 {
+		return
+	}
+	if s.config.Quantization.Type == "binary" {
+		s.quantizer = quantization.NewBinaryQuantizer(s.config.VectorDim)
+		return
+	}
+	sq, err := quantization.NewScalarQuantizer(s.config.VectorDim, s.config.Quantization.NBits)
+	if err != nil {
+		s.logger.Warn("failed to create scalar quantizer", "error", err)
+	} else {
+		s.quantizer = sq
+	}
 }
 
 // storedVectorDim is the dimension of a vector already stored, or 0.
@@ -239,11 +263,20 @@ func (s *SQLiteStore) initIVFIndex(ctx context.Context) error {
 	if loaded {
 		s.logger.Info("IVF index loaded from snapshot")
 		ivf := s.ivfIndex
+		ivfVecs := make(map[string][]float32, len(ivf.IDs))
+		for i, id := range ivf.IDs {
+			if i < len(ivf.Vectors) {
+				ivfVecs[id] = ivf.Vectors[i]
+			}
+		}
 		res, err := s.reconcileLoadedIndex(ctx, loadedIndex{
 			kind:   "IVF",
 			live:   ivf.IDDims(),
 			upsert: ivf.Add, // Add replaces an id it already holds
 			remove: ivf.Delete,
+			matches: func(id string, vec []float32) bool {
+				return slices.Equal(ivfVecs[id], vec)
+			},
 		})
 		if err != nil {
 			s.logger.Warn("failed to reconcile IVF snapshot, retraining", "error", err)

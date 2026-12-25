@@ -13,7 +13,10 @@ package cli
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -22,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/liliang-cn/cortexdb/v2/pkg/core"
 	cortexdb "github.com/liliang-cn/cortexdb/v2/pkg/cortexdb"
 	rpcv1 "github.com/liliang-cn/cortexdb/v2/pkg/rpc/v1"
 )
@@ -47,10 +51,19 @@ var copyReads = []string{"knowledge_memory_recall", "knowledge_memory_build_cont
 type copyState struct {
 	Cursor int64     `json:"cursor"`
 	AsOf   time.Time `json:"as_of"`
-	Full   bool      `json:"full"` // the first copy was finished
+	Full   bool      `json:"full"`           // the first copy was finished
+	File   string    `json:"file,omitempty"` // active replica filename in dir; defaults to "copy.db"
 }
 
 func (c *brainCopy) statePath() string { return strings.TrimSuffix(c.path, ".db") + ".json" }
+
+func (c *brainCopy) activePath(s copyState) string {
+	file := strings.TrimSpace(s.File)
+	if file == "" || filepath.Base(file) != file || !filepath.IsLocal(file) {
+		return c.path
+	}
+	return filepath.Join(filepath.Dir(c.path), file)
+}
 
 func (c *brainCopy) state() copyState {
 	var s copyState
@@ -68,27 +81,47 @@ func (c *brainCopy) setState(s copyState) error {
 	return writePrivate(c.statePath(), raw)
 }
 
-func (c *brainCopy) open() (*cortexdb.DB, error) {
-	if err := os.MkdirAll(filepath.Dir(c.path), 0o700); err != nil {
+func openCopyDB(path string) (*cortexdb.DB, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
 	// Made before SQLite would make it, for this user only; its -wal and
 	// -shm take the same mode.
-	f, err := os.OpenFile(c.path, os.O_CREATE|os.O_RDWR, 0o600)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}
 	_ = f.Close()
-	return cortexdb.Open(cortexdb.DefaultConfig(c.path))
+	return cortexdb.Open(cortexdb.DefaultConfig(path))
+}
+
+func (c *brainCopy) openExisting(s copyState) (*cortexdb.DB, error) {
+	path := c.activePath(s)
+	if _, err := os.Stat(path); err != nil {
+		return nil, err
+	}
+	return openCopyDB(path)
 }
 
 // answer runs a read on the copy.
 func (c *brainCopy) answer(ctx context.Context, name, args, why string) (*rpcv1.CallToolResponse, bool) {
-	state := c.state()
-	if !state.Full || !slices.Contains(copyReads, name) {
+	if !slices.Contains(copyReads, name) {
 		return nil, false
 	}
-	db, err := c.open()
+	state := c.state()
+	if !state.Full {
+		return nil, false
+	}
+	db, err := c.openExisting(state)
+	if errors.Is(err, os.ErrNotExist) {
+		// Another process may have atomically swapped copy.json and removed
+		// the previous file right after we read state; reload once.
+		state = c.state()
+		if !state.Full {
+			return nil, false
+		}
+		db, err = c.openExisting(state)
+	}
 	if err != nil {
 		log.Printf("cortexdb: the copy of the brain cannot be opened: %v", err)
 		return nil, false
@@ -126,10 +159,11 @@ func (c *brainCopy) answer(ctx context.Context, name, args, why string) (*rpcv1.
 // apply puts a save that waits for the brain into the copy, so that it can be
 // found meanwhile.
 func (c *brainCopy) apply(ctx context.Context, name, args string) {
-	if !c.state().Full {
+	state := c.state()
+	if !state.Full {
 		return
 	}
-	db, err := c.open()
+	db, err := c.openExisting(state)
 	if err != nil {
 		return
 	}
@@ -139,24 +173,46 @@ func (c *brainCopy) apply(ctx context.Context, name, args string) {
 	}
 }
 
+// refreshOne reconciles a single memory or knowledge record in the local copy
+// against the shared brain (updating it to the server's version, or deleting it
+// locally if absent on the server).
+func (c *brainCopy) refreshOne(ctx context.Context, brain rpcv1.ToolsServiceClient, kind, id string) error {
+	if brain == nil || strings.TrimSpace(id) == "" {
+		return nil
+	}
+	state := c.state()
+	if !state.Full {
+		return nil
+	}
+	db, err := c.openExisting(state)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	defer func() { _ = db.Close() }()
+	call := makeBrainCall(ctx, brain)
+	switch kind {
+	case "memory", "memory_save":
+		return copyMemories(ctx, call, db, []string{id})
+	case "knowledge", "knowledge_save":
+		return copyKnowledge(ctx, call, db, []string{id})
+	}
+	return nil
+}
+
 // refused stops copying. What an earlier key, or the same one before it was
 // revoked or confined, had read is not left on the disk.
 func (c *brainCopy) refused(err error) {
 	c.off = true
 	_ = os.Remove(c.statePath())
-	removeDB(c.path)
+	c.removeOldCopies("")
 	log.Printf("cortexdb: no copy of the brain is kept on this machine, its key may not read all of it: %v", err)
 }
 
-// renew brings the copy up to the brain: whole the first time or when the
-// brain no longer has the changes since, and by its change feed after that.
-func (c *brainCopy) renew(ctx context.Context, brain rpcv1.ToolsServiceClient, dir string) error {
-	unlock, ok := lockDir(ctx, filepath.Join(dir, "copying"))
-	if !ok {
-		return nil
-	}
-	defer unlock()
-	call := func(name string, args, out any) error {
+func makeBrainCall(ctx context.Context, brain rpcv1.ToolsServiceClient) brainCall {
+	return func(name string, args, out any) error {
 		raw, err := json.Marshal(args)
 		if err != nil {
 			return err
@@ -169,6 +225,17 @@ func (c *brainCopy) renew(ctx context.Context, brain rpcv1.ToolsServiceClient, d
 		}
 		return json.Unmarshal([]byte(resp.GetResultJson()), out)
 	}
+}
+
+// renew brings the copy up to the brain: whole the first time or when the
+// brain no longer has the changes since, and by its change feed after that.
+func (c *brainCopy) renew(ctx context.Context, brain rpcv1.ToolsServiceClient, dir string) error {
+	unlock, ok := lockDir(ctx, filepath.Join(dir, "copying"))
+	if !ok {
+		return nil
+	}
+	defer unlock()
+	call := makeBrainCall(ctx, brain)
 	state := c.state()
 	if state.Full {
 		done, err := c.followFeed(ctx, call, &state)
@@ -182,8 +249,11 @@ func (c *brainCopy) renew(ctx context.Context, brain rpcv1.ToolsServiceClient, d
 type brainCall func(name string, args, out any) error
 
 // followFeed applies the changes since the last time. It reports false when
-// the brain has dropped some of them.
+// the brain has dropped some of them or the local copy file is missing.
 func (c *brainCopy) followFeed(ctx context.Context, call brainCall, state *copyState) (bool, error) {
+	if _, err := os.Stat(c.activePath(*state)); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
 	var db *cortexdb.DB
 	defer func() {
 		if db != nil {
@@ -208,7 +278,10 @@ func (c *brainCopy) followFeed(ctx context.Context, call brainCall, state *copyS
 		if len(changed) > 0 {
 			if db == nil {
 				var err error
-				if db, err = c.open(); err != nil {
+				if db, err = c.openExisting(*state); err != nil {
+					if errors.Is(err, os.ErrNotExist) {
+						return false, nil
+					}
 					return false, err
 				}
 			}
@@ -229,8 +302,9 @@ func (c *brainCopy) followFeed(ctx context.Context, call brainCall, state *copyS
 	}
 }
 
-// copyAll makes the copy again beside the old one, which answers until the new
-// one is whole.
+// copyAll builds a new copy at a fresh unique filename beside the old one,
+// closes it cleanly, atomically swaps copy.json to point at it, and then
+// best-effort removes previous copy*.db* files.
 func (c *brainCopy) copyAll(ctx context.Context, call brainCall) error {
 	// Where the feed stands before the first page: what changes meanwhile is
 	// read again from there.
@@ -239,13 +313,24 @@ func (c *brainCopy) copyAll(ctx context.Context, call brainCall) error {
 		return err
 	}
 	started := time.Now()
-	next := &brainCopy{path: strings.TrimSuffix(c.path, ".db") + ".new.db"}
-	removeDB(next.path)
-	db, err := next.open()
+	prefix := strings.TrimSuffix(filepath.Base(c.path), ".db")
+	nextFile := fmt.Sprintf("%s-%d.db", prefix, time.Now().UnixNano())
+	if nextFile == c.state().File {
+		var salt [4]byte
+		_, _ = rand.Read(salt[:])
+		nextFile = fmt.Sprintf("%s-%d-%s.db", prefix, time.Now().UnixNano(), hex.EncodeToString(salt[:]))
+	}
+	nextPath := filepath.Join(filepath.Dir(c.path), nextFile)
+	db, err := openCopyDB(nextPath)
 	if err != nil {
 		return err
 	}
-	defer removeDB(next.path)
+	swapped := false
+	defer func() {
+		if !swapped {
+			removeDB(nextPath)
+		}
+	}()
 	err = func() error {
 		cursor := ""
 		for {
@@ -254,7 +339,9 @@ func (c *brainCopy) copyAll(ctx context.Context, call brainCall) error {
 				return err
 			}
 			for _, m := range page.Memories {
-				saveCopy(ctx, db, m)
+				if err := saveCopy(ctx, db, m); err != nil {
+					return err
+				}
 			}
 			if page.NextCursor == "" || page.NextCursor == cursor {
 				break
@@ -286,14 +373,32 @@ func (c *brainCopy) copyAll(ctx context.Context, call brainCall) error {
 	if err != nil {
 		return err
 	}
-	if err := c.setState(copyState{}); err != nil { // no answers while the files change places
+	if err := c.setState(copyState{Cursor: head.NextCursor, AsOf: started, Full: true, File: nextFile}); err != nil {
 		return err
 	}
-	removeDB(c.path)
-	if err := os.Rename(next.path, c.path); err != nil {
-		return err
+	swapped = true
+	c.removeOldCopies(nextFile)
+	return nil
+}
+
+func (c *brainCopy) removeOldCopies(keepBase string) {
+	dir := filepath.Dir(c.path)
+	prefix := strings.TrimSuffix(filepath.Base(c.path), ".db")
+	stateBase := filepath.Base(c.statePath())
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
 	}
-	return c.setState(copyState{Cursor: head.NextCursor, AsOf: started, Full: true})
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasPrefix(name, prefix) || name == stateBase || !strings.Contains(name, ".db") {
+			continue
+		}
+		if keepBase != "" && (name == keepBase || name == keepBase+"-wal" || name == keepBase+"-shm") {
+			continue
+		}
+		_ = os.Remove(filepath.Join(dir, name))
+	}
 }
 
 func removeDB(path string) {
@@ -311,11 +416,15 @@ func copyMemories(ctx context.Context, call brainCall, db *cortexdb.DB, ids []st
 		have := map[string]bool{}
 		for _, m := range got.Memories {
 			have[m.ID] = true
-			saveCopy(ctx, db, m)
+			if err := saveCopy(ctx, db, m); err != nil {
+				return err
+			}
 		}
 		for _, id := range part {
 			if !have[id] { // deleted, or no longer this key's to read
-				_, _ = db.DeleteMemory(ctx, cortexdb.MemoryDeleteRequest{MemoryID: id})
+				if _, err := db.DeleteMemory(ctx, cortexdb.MemoryDeleteRequest{MemoryID: id}); err != nil && !errors.Is(err, core.ErrNotFound) {
+					return fmt.Errorf("delete copied memory %s: %w", id, err)
+				}
 			}
 		}
 	}
@@ -340,12 +449,14 @@ func copyKnowledge(ctx context.Context, call brainCall, db *cortexdb.DB, ids []s
 				req.ExpiresAt = &until
 			}
 			if _, err := db.SaveKnowledge(ctx, req); err != nil {
-				log.Printf("cortexdb: %s is not in the copy: %v", k.ID, err)
+				return fmt.Errorf("copy knowledge %s: %w", k.ID, err)
 			}
 		}
 		for _, id := range part {
 			if !have[id] {
-				_, _ = db.DeleteKnowledge(ctx, cortexdb.KnowledgeDeleteRequest{KnowledgeID: id})
+				if _, err := db.DeleteKnowledge(ctx, cortexdb.KnowledgeDeleteRequest{KnowledgeID: id}); err != nil && !errors.Is(err, core.ErrNotFound) {
+					return fmt.Errorf("delete copied knowledge %s: %w", id, err)
+				}
 			}
 		}
 	}
@@ -364,7 +475,7 @@ func plainMeta[V any](meta map[string]V) map[string]V {
 	return out
 }
 
-func saveCopy(ctx context.Context, db *cortexdb.DB, m cortexdb.MemoryRecord) {
+func saveCopy(ctx context.Context, db *cortexdb.DB, m cortexdb.MemoryRecord) error {
 	req := cortexdb.MemorySaveRequest{MemoryID: m.ID, Scope: m.Scope, Namespace: m.Namespace, Role: m.Role, Content: m.Content,
 		Metadata: plainMeta(m.Metadata), Importance: m.Importance, TTLSeconds: m.TTLSeconds, Grade: m.Grade, GradeWhy: m.GradeWhy, ReviewStatus: m.ReviewStatus, ReviewedBy: m.ReviewedBy}
 	// The record's session is the bucket it is stored in,
@@ -383,11 +494,12 @@ func saveCopy(ctx context.Context, db *cortexdb.DB, m cortexdb.MemoryRecord) {
 	if m.ExpiresAt != nil {
 		left := int(time.Until(*m.ExpiresAt).Seconds())
 		if left <= 0 {
-			return
+			return nil
 		}
 		req.TTLSeconds = left
 	}
 	if _, err := db.SaveMemory(ctx, req); err != nil {
-		log.Printf("cortexdb: %s is not in the copy: %v", m.ID, err)
+		return fmt.Errorf("copy memory %s: %w", m.ID, err)
 	}
+	return nil
 }

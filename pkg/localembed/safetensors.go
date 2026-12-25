@@ -87,16 +87,24 @@ func (w *weights) tensor(name string, shape ...int) ([]byte, string, error) {
 	}
 	size := 1
 	for _, d := range shape {
+		if d < 0 || (d > 0 && size > math.MaxInt/d) {
+			return nil, "", fmt.Errorf("tensor %s shape %v overflows", name, shape)
+		}
 		size *= d
 	}
+	var elemSize int
 	switch t.DType {
 	case "F32":
-		size *= 4
+		elemSize = 4
 	case "F16", "BF16":
-		size *= 2
+		elemSize = 2
 	default:
 		return nil, "", fmt.Errorf("tensor %s holds %s, which is not supported", name, t.DType)
 	}
+	if size > math.MaxInt/elemSize {
+		return nil, "", fmt.Errorf("tensor %s size overflows", name)
+	}
+	size *= elemSize
 	if t.Offsets[1]-t.Offsets[0] != size {
 		return nil, "", fmt.Errorf("tensor %s takes %d bytes, want %d", name, t.Offsets[1]-t.Offsets[0], size)
 	}

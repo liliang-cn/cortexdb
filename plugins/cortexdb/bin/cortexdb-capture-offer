@@ -10,22 +10,50 @@
 #   cortexdb-capture-offer --asked    record that it was asked, so it is not again
 #   cortexdb-capture-offer --session  exit 0 when this is a Claude Code session
 #
-# The text goes out inside a JSON string: no double quotes, no backslashes.
+# Callers JSON-escape the output before embedding it in JSON.
 set -eu
 
 cache_root="${XDG_CACHE_HOME:-$HOME/.cache}/cortexdb"
 sentinel="${cache_root}/autocapture"
 
-# Cursor, Grok Build and Codex run the same hook scripts. Saying yes in Claude
-# Code is not saying that another agent's transcripts may go to Claude, so the
-# offer and the answer hold for Claude Code sessions only.
+# Cursor, Grok Build, Antigravity and Codex run the same hook scripts. Saying
+# yes in Claude Code is not saying that another agent's transcripts may go to
+# Claude, so the offer and the answer hold for Claude Code sessions only.
 claude_code_session() {
-  [ -z "${CURSOR_PLUGIN_ROOT:-}${GROK_PLUGIN_ROOT:-}${CORTEXDB_HOOK_HOST:-}" ] || return 1
+  [ -z "${CURSOR_PLUGIN_ROOT:-}${GROK_PLUGIN_ROOT:-}${CORTEXDB_HOOK_HOST:-}${CODEX_THREAD_ID:-}${CODEX_SANDBOX:-}" ] || return 1
   case "${CLAUDE_PLUGIN_ROOT:-}" in
-    "" | */.codex/*) return 1 ;;
+    "" | */.codex | */.codex/*) return 1 ;;
   esac
-  [ -z "${CODEX_HOME:-}" ] || case "$CLAUDE_PLUGIN_ROOT" in "$CODEX_HOME"/*) return 1 ;; esac
+  if [ -n "${CODEX_HOME:-}" ]; then
+    codex_home="${CODEX_HOME%/}"
+    while [ -n "$codex_home" ] && [ "$codex_home" != "${codex_home%/}" ]; do
+      codex_home="${codex_home%/}"
+    done
+    if [ -n "$codex_home" ]; then
+      case "$CLAUDE_PLUGIN_ROOT" in
+        "$codex_home" | "$codex_home"/*) return 1 ;;
+      esac
+    fi
+  fi
   return 0
+}
+
+sh_escape_sq() {
+  s=$1
+  out=""
+  while :; do
+    case "$s" in
+      *"'"*)
+        out="${out}${s%%"'"*}'\\''"
+        s="${s#*"'"}"
+        ;;
+      *)
+        out="${out}${s}"
+        break
+        ;;
+    esac
+  done
+  printf '%s' "$out"
 }
 
 case "${1:-}" in
@@ -42,4 +70,11 @@ claude_code_session || exit 0
 command -v claude >/dev/null 2>&1 || exit 0
 
 end="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/cortexdb-session-end"
-printf '%s' "CortexDB can also save what a finished Claude Code session decided, so later sessions know it; this is off. Ask the user once whether to turn it on, and tell them what it does: when a session ends, its transcript, with credentials and anything in <private> tags removed, goes to Claude through their own claude command (Haiku, one or two calls a session, counted against their plan), and the facts it finds are saved in their brain. If they say yes, run: '${end}' --enable cli://claude . If they say no, run: '${end}' --disable ."
+nl='
+'
+cr="$(printf '\r')"
+case "$end" in
+  *"$nl"* | *"$cr"*) exit 0 ;;
+esac
+end_sh="$(sh_escape_sq "$end")"
+printf '%s' "CortexDB can also save what a finished Claude Code session decided, so later sessions know it; this is off. Ask the user once whether to turn it on, and tell them what it does: when a session ends, its transcript, with credentials and anything in <private> tags removed, goes to Claude through their own claude command (Haiku, one or two calls a session, counted against their plan), and the facts it finds are saved in their brain. If they say yes, run: '${end_sh}' --enable cli://claude . If they say no, run: '${end_sh}' --disable ."

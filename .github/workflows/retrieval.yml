@@ -51,5 +51,14 @@ jobs:
         run: |
           set -o pipefail
           echo '```' >> "$GITHUB_STEP_SUMMARY"
+          trap 'echo "\`\`\`" >> "$GITHUB_STEP_SUMMARY"' EXIT
           go run ./cmd/cortexdb-bench --fetch --dataset locomo ${{ matrix.args }} \
             --min ${{ matrix.min }} --out locomo.json 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: locomo-${{ matrix.name }}
+          path: locomo.json
+          if-no-files-found: ignore

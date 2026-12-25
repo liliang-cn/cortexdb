@@ -5,6 +5,7 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"os"
 	"strings"
@@ -25,7 +26,8 @@ func serve() int {
 	// read is said before a brain is opened.
 	tools, err := parseToolSelection(os.Getenv(toolsEnv))
 	if err != nil {
-		log.Fatalf("cortexdb: %v", err)
+		fmt.Fprintf(os.Stderr, "cortexdb: %v\n", err)
+		return exitUsage
 	}
 
 	// Shared-brain client mode: with CORTEXDB_REMOTE set, serve MCP on stdio but

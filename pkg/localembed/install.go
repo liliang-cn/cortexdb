@@ -68,35 +68,112 @@ func (m Model) installFile(ctx context.Context, dir string, f File, opts Install
 			opts.Progress(f.Name, done, f.Size)
 		}
 	}
-	// The bytes gather in a file of their own and take the real name only
-	// once they are all there and right. Two installs at once share it
-	// safely: each writes at its own offset, and both write the same bytes.
-	// It is never cut short for that reason — by then it may have been
-	// renamed under the other one.
+	// Downloaded bytes accumulate in path+".part" so interrupted transfers can
+	// resume, but the .part file itself is never renamed into place: another
+	// concurrent Install may still hold an open descriptor to its inode.
+	// Instead, verified bytes are staged into a unique temp file before
+	// atomically renaming to path.
 	part := path + ".part"
+	var srcPath string
 	if opts.From != "" {
-		src, err := os.Open(filepath.Join(opts.From, f.Name))
-		if err != nil {
+		srcPath = filepath.Join(opts.From, f.Name)
+	} else {
+		if err := m.download(ctx, opts.Client, path, part, f, progress); err != nil {
 			return err
 		}
-		defer func() { _ = src.Close() }()
-		_ = os.Remove(part)
-		if _, err := writeAt(part, 0, src, progress); err != nil {
-			return err
+		if f.verify(path) == nil { // another install finished it meanwhile
+			_ = os.Remove(part)
+			return nil
 		}
-	} else if err := m.download(ctx, opts.Client, path, part, f, progress); err != nil {
-		return err
+		srcPath = part
 	}
-	err := f.verify(part)
+	err := f.stage(dir, srcPath, path, opts.From != "", progress)
 	if err == nil {
-		err = os.Rename(part, path)
-	} else if errors.Is(err, errDamaged) {
+		if opts.From == "" {
+			_ = os.Remove(part)
+		}
+		return nil
+	}
+	if opts.From == "" && errors.Is(err, errDamaged) {
 		_ = os.Remove(part)
 	}
-	if err != nil && f.verify(path) == nil { // another install finished it first
+	if f.verify(path) == nil { // another install finished it first
+		if opts.From == "" {
+			_ = os.Remove(part)
+		}
 		return nil
 	}
 	return err
+}
+
+// stage copies srcPath into a fresh unique temp file in dir while checking
+// both its length and SHA-256, and renames that temp file to dstPath only once
+// verified. Because no other process holds a descriptor to the temp file, a
+// concurrent Install writing to a shared .part file can never mutate dstPath.
+func (f File) stage(dir, srcPath, dstPath string, reportProgress bool, progress func(int64)) error {
+	src, err := os.Open(srcPath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = src.Close() }()
+
+	tmp, err := os.CreateTemp(dir, f.Name+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	keep := false
+	defer func() {
+		if !keep {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	h := sha256.New()
+	r := io.LimitReader(src, f.Size+1)
+	buf := make([]byte, 256<<10)
+	var written int64
+	for {
+		n, readErr := r.Read(buf)
+		if n > 0 {
+			if _, err := tmp.Write(buf[:n]); err != nil {
+				_ = tmp.Close()
+				return err
+			}
+			_, _ = h.Write(buf[:n])
+			written += int64(n)
+			if reportProgress {
+				progress(min(written, f.Size))
+			}
+		}
+		if readErr != nil {
+			if readErr == io.EOF {
+				break
+			}
+			_ = tmp.Close()
+			return readErr
+		}
+	}
+	if written != f.Size {
+		_ = tmp.Close()
+		return fmt.Errorf("%w: %d bytes, want %d", errDamaged, written, f.Size)
+	}
+	if got := hex.EncodeToString(h.Sum(nil)); got != f.SHA256 {
+		_ = tmp.Close()
+		return fmt.Errorf("%w: SHA-256 %s, want %s", errDamaged, got, f.SHA256)
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, dstPath); err != nil {
+		return err
+	}
+	keep = true
+	return nil
 }
 
 // verify reads the whole file and compares its hash.
@@ -155,7 +232,7 @@ func (m Model) download(ctx context.Context, client *http.Client, path, part str
 		if have == f.Size {
 			return nil
 		}
-		got, err := fetch(ctx, client, from, part, have, progress)
+		got, err := fetch(ctx, client, from, part, have, f.Size, progress)
 		var refused refusedError
 		switch {
 		case ctx.Err() != nil:
@@ -187,7 +264,7 @@ func (e refusedError) Error() string { return fmt.Sprintf("%s answered %s", e.ur
 
 // fetch asks for the file from byte have on and returns how many new bytes
 // came, which can be some even when it fails.
-func fetch(ctx context.Context, client *http.Client, from, part string, have int64, progress func(int64)) (int64, error) {
+func fetch(ctx context.Context, client *http.Client, from, part string, have, size int64, progress func(int64)) (int64, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	stalled := time.AfterFunc(stallTimeout, func() { cancel(fmt.Errorf("no data for %s", stallTimeout)) })
@@ -208,6 +285,10 @@ func fetch(ctx context.Context, client *http.Client, from, part string, have int
 	start := have
 	switch {
 	case resp.StatusCode == http.StatusPartialContent:
+		want := fmt.Sprintf("bytes %d-", have)
+		if cr := resp.Header.Get("Content-Range"); !strings.HasPrefix(cr, want) {
+			return 0, fmt.Errorf("%s answered 206 with Content-Range %q, want %q", from, cr, want)
+		}
 	case resp.StatusCode == http.StatusOK:
 		start = 0 // the server does not do ranges: the same bytes over again
 	case resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusRequestTimeout:
@@ -215,10 +296,18 @@ func fetch(ctx context.Context, client *http.Client, from, part string, have int
 	default:
 		return 0, refusedError{from, resp.Status}
 	}
-	end, err := writeAt(part, start, resp.Body, func(done int64) {
+	remain := size - start
+	if resp.ContentLength > remain {
+		return 0, fmt.Errorf("%s offered %d bytes, want at most %d", from, resp.ContentLength, remain)
+	}
+	end, err := writeAt(part, start, io.LimitReader(resp.Body, remain+1), func(done int64) {
 		stalled.Reset(stallTimeout)
-		progress(done)
+		progress(min(done, size))
 	})
+	if end > size {
+		_ = os.Remove(part)
+		return 0, fmt.Errorf("%s sent more than %d bytes", from, size)
+	}
 	return max(0, end-have), cause(ctx, err)
 }
 

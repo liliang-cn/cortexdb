@@ -210,7 +210,7 @@ func exp32(x float32) float32 {
 func gelu(x []float32) {
 	const reach, step = 8, 1024
 	for i, v := range x {
-		if v >= reach {
+		if v >= reach || v != v {
 			continue
 		}
 		if v <= -reach {

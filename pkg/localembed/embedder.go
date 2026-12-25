@@ -66,6 +66,7 @@ func (m Model) load(dir string) (*Embedder, error) {
 		return nil, err
 	}
 	if m.Dim != net.dim {
+		_ = net.w.unmap()
 		return nil, fmt.Errorf("its vectors have %d numbers, want %d", net.dim, m.Dim)
 	}
 	return &Embedder{model: m, net: net, tok: tok, workers: workers()}, nil

@@ -64,16 +64,20 @@ type loadedIndex struct {
 	tombstones int
 	upsert     func(id string, vector []float32) error
 	remove     func(id string) error
+	// matches reports whether the index already holds vector for id without
+	// mutating it. When nil, holdsOtherVectors compares via upsert + mutations.
+	matches func(id string, vector []float32) bool
 }
 
 // reconcileResult says what reconciliation did, or why it gave up.
 type reconcileResult struct {
-	unusable  string // non-empty: rebuild instead, for this reason
-	added     int
-	removed   int
-	refreshed int
-	failed    int
-	elapsed   time.Duration
+	unusable     string // non-empty: rebuild instead, for this reason
+	otherVectors bool   // true when holdsOtherVectors detected vectors from another model
+	added        int
+	removed      int
+	refreshed    int
+	failed       int
+	elapsed      time.Duration
 }
 
 func (r reconcileResult) changed() bool { return r.added+r.removed+r.refreshed+r.failed > 0 }
@@ -153,6 +157,7 @@ func (s *SQLiteStore) reconcileLoadedIndex(ctx context.Context, idx loadedIndex)
 		return res, fmt.Errorf("compare vectors: %w", err)
 	} else if other {
 		res.unusable = "its vectors are not the ones stored"
+		res.otherVectors = true
 		return res, nil
 	}
 
@@ -289,37 +294,67 @@ const snapshotSample = 8
 // holdsOtherVectors reports whether the index was built from other vectors
 // than the ones stored under the same ids: the brain was embedded again with
 // another model of the same width while a process still held the old index,
-// and that process saved it afterwards. Then nearly every vector differs, so a
-// few tell. Only HNSW says whether writing a vector changed anything.
+// and that process saved it afterwards. Sampling is biased toward chunk: rows
+// because SwitchEmbedder re-embeds knowledge chunks while leaving non-chunk
+// "others" untouched.
 func (s *SQLiteStore) holdsOtherVectors(ctx context.Context, idx loadedIndex) (bool, error) {
-	if idx.kind != "HNSW" {
+	if idx.kind != "HNSW" && idx.kind != "IVF" {
 		return false, nil
 	}
-	ids := make([]string, 0, snapshotSample)
+	chunks := make([]string, 0, snapshotSample)
+	others := make([]string, 0, snapshotSample)
 	for id := range idx.live {
-		if ids = append(ids, id); len(ids) == snapshotSample {
-			break
+		if strings.HasPrefix(id, "chunk:") {
+			if len(chunks) < snapshotSample {
+				chunks = append(chunks, id)
+				if len(chunks) == snapshotSample {
+					break
+				}
+			}
+		} else if len(others) < snapshotSample {
+			others = append(others, id)
 		}
+	}
+	ids := chunks
+	if need := snapshotSample - len(ids); need > 0 && len(others) > 0 {
+		ids = append(ids, others[:min(need, len(others))]...)
 	}
 	vectors, err := s.vectorsByID(ctx, ids)
 	if err != nil {
 		return false, err
 	}
-	compared, changed := 0, 0
+	chunkCompared, chunkChanged := 0, 0
+	otherCompared, otherChanged := 0, 0
 	for id, vec := range vectors {
-		if len(vec) != idx.live[id] {
+		if dim := idx.live[id]; dim > 0 && len(vec) != dim {
 			continue // widths are reconciled by themselves
 		}
-		before := s.indexMutations()
-		if err := idx.upsert(id, vec); err != nil {
-			continue
+		var differs bool
+		if idx.matches != nil {
+			differs = !idx.matches(id, vec)
+		} else {
+			before := s.indexMutations()
+			if err := idx.upsert(id, vec); err != nil {
+				continue
+			}
+			differs = s.indexMutations() != before
 		}
-		compared++
-		if s.indexMutations() != before {
-			changed++
+		if strings.HasPrefix(id, "chunk:") {
+			chunkCompared++
+			if differs {
+				chunkChanged++
+			}
+		} else {
+			otherCompared++
+			if differs {
+				otherChanged++
+			}
 		}
 	}
-	return changed*2 > compared, nil
+	if chunkCompared > 0 && chunkChanged*2 > chunkCompared {
+		return true, nil
+	}
+	return otherCompared > 0 && otherChanged*2 > otherCompared, nil
 }
 
 // vectorsByID reads the stored vectors of ids.

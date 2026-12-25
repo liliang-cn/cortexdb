@@ -3,6 +3,7 @@ package cortexdb
 import (
 	"context"
 	"fmt"
+	"math"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -167,5 +168,56 @@ func TestFusionKeepsAClearLeadAndLetsWordsSettleACloseOne(t *testing.T) {
 	}
 	if got := fuseHybridChunks(nil, vector, 2); len(got) != 2 || got[0].ID != "a" {
 		t.Errorf("one list alone changed its order: %v", ids(got))
+	}
+}
+
+func TestFusionPreservesCloseSecondVectorHitOverWeakLexicalHit(t *testing.T) {
+	vector := []GraphRAGChunkResult{
+		{ID: "v1", Score: 0.90},
+		{ID: "v2", Score: 0.89},
+	}
+	lexical := []GraphRAGChunkResult{
+		{ID: "l1", Score: 5.0},
+		{ID: "l2", Score: 0.1},
+	}
+	fused := fuseHybridChunks(vector, lexical, 0)
+	got := ids(fused)
+	if !slices.Equal(got, []string{"v1", "v2", "l1", "l2"}) {
+		t.Fatalf("close #2 vector hit collapsed below lexical hits: got %v, want [v1 v2 l1 l2] (scores=%+v)", got, fused)
+	}
+}
+
+func TestFusionGuardsAgainstNonFiniteScores(t *testing.T) {
+	vector := []GraphRAGChunkResult{
+		{ID: "good1", Score: 0.90},
+		{ID: "nan", Score: math.NaN()},
+		{ID: "pinf", Score: math.Inf(1)},
+		{ID: "ninf", Score: math.Inf(-1)},
+		{ID: "good2", Score: 0.50},
+	}
+	lexical := []GraphRAGChunkResult{
+		{ID: "lex_nan", Score: math.NaN()},
+		{ID: "lex_ok", Score: 3.0},
+		{ID: "lex_inf", Score: math.Inf(1)},
+	}
+	fused := fuseHybridChunks(vector, lexical, 0)
+	for _, c := range fused {
+		if math.IsNaN(c.Score) || math.IsInf(c.Score, 0) {
+			t.Fatalf("non-finite fused score for %s: %v", c.ID, c.Score)
+		}
+	}
+	if fused[0].ID != "good1" {
+		t.Errorf("top hit = %s, want good1 (order=%v)", fused[0].ID, ids(fused))
+	}
+
+	// Extreme finite scores whose difference overflows to +Inf must not yield NaN.
+	extreme := stretchScores([]GraphRAGChunkResult{
+		{ID: "hi", Score: 1e308},
+		{ID: "lo", Score: -1e308},
+	}, 0)
+	for i, v := range extreme {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			t.Fatalf("extreme stretch[%d] = %v", i, v)
+		}
 	}
 }

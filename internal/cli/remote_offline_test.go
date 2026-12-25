@@ -3,14 +3,19 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/liliang-cn/cortexdb/v2/pkg/authz"
 	cortexdb "github.com/liliang-cn/cortexdb/v2/pkg/cortexdb"
@@ -296,10 +301,14 @@ func TestCopyAnswersWhileTheBrainIsAway(t *testing.T) {
 		t.Fatal(err)
 	}
 	renew()
-	if now := l.copy.state(); now.Cursor <= first.Cursor {
+	now := l.copy.state()
+	if now.Cursor <= first.Cursor {
 		t.Errorf("the feed was not followed: %+v then %+v", first, now)
 	}
-	if info, err := os.Stat(l.copy.path); err != nil || info.Mode().Perm() != 0o600 {
+	if now.File == "" {
+		t.Errorf("copy state did not record active filename: %+v", now)
+	}
+	if info, err := os.Stat(l.copy.activePath(now)); err != nil || info.Mode().Perm() != 0o600 {
 		t.Errorf("copy: %v, %v", info, err)
 	}
 
@@ -386,5 +395,438 @@ func TestNoCopyForAConfinedKey(t *testing.T) {
 	}
 	if got := memoryText(t, b.db, "mine"); got != "x" {
 		t.Errorf("the waiting save is %q", got)
+	}
+}
+
+type fakeToolsClient struct {
+	rpcv1.ToolsServiceClient
+	call func(ctx context.Context, in *rpcv1.CallToolRequest) (*rpcv1.CallToolResponse, error)
+}
+
+func (f *fakeToolsClient) CallTool(ctx context.Context, in *rpcv1.CallToolRequest, _ ...grpc.CallOption) (*rpcv1.CallToolResponse, error) {
+	return f.call(ctx, in)
+}
+
+func TestCopyAtomicSwapAndBackwardCompat(t *testing.T) {
+	t.Setenv("CORTEXDB_REMOTE_COPY", "1")
+	b := newMovableBrain(t, rpcserver.Options{})
+	ctx := context.Background()
+	if _, err := b.db.SaveMemory(ctx, cortexdb.MemorySaveRequest{MemoryID: "m1", Content: "first replica content", Scope: "global"}); err != nil {
+		t.Fatal(err)
+	}
+	l := b.link("")
+	if err := l.copy.renew(ctx, l.ToolsServiceClient, l.dir); err != nil {
+		t.Fatal(err)
+	}
+	first := l.copy.state()
+	if first.File == "" || first.File == "copy.db" {
+		t.Fatalf("expected unique copy filename, got %+v", first)
+	}
+	// Run copyAll again while a reader concurrently reads from the copy.
+	if _, err := b.db.SaveMemory(ctx, cortexdb.MemorySaveRequest{MemoryID: "m2", Content: "second replica content", Scope: "global"}); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-done:
+				return
+			default:
+				_, _ = l.copy.answer(ctx, "memory_get", `{"memory_id":"m1"}`, "offline")
+			}
+		}
+	}()
+	if err := l.copy.copyAll(ctx, makeBrainCall(ctx, l.ToolsServiceClient)); err != nil {
+		close(done)
+		wg.Wait()
+		t.Fatal(err)
+	}
+	close(done)
+	wg.Wait()
+
+	second := l.copy.state()
+	if second.File == "" || second.File == first.File {
+		t.Fatalf("expected fresh filename after second copyAll: first=%+v second=%+v", first, second)
+	}
+	if _, err := os.Stat(filepath.Join(l.dir, first.File)); !os.IsNotExist(err) {
+		t.Errorf("old copy file %s was not removed: %v", first.File, err)
+	}
+	if resp, ok := l.copy.answer(ctx, "memory_get", `{"memory_id":"m2"}`, "offline"); !ok || !strings.Contains(resp.GetResultJson(), "second replica content") {
+		t.Errorf("answer after swap: ok=%v resp=%v", ok, resp)
+	}
+
+	// Backward compatibility: legacy copy.json with no "file" field defaults to copy.db.
+	legacyDir := filepath.Join(t.TempDir(), "legacy")
+	legacyCopy := &brainCopy{path: filepath.Join(legacyDir, "copy.db")}
+	db, err := openCopyDB(legacyCopy.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SaveMemory(ctx, cortexdb.MemorySaveRequest{MemoryID: "leg", Content: "legacy copy record", Scope: "global"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := legacyCopy.setState(copyState{Cursor: 1, AsOf: time.Now(), Full: true}); err != nil {
+		t.Fatal(err)
+	}
+	if resp, ok := legacyCopy.answer(ctx, "memory_get", `{"memory_id":"leg"}`, "offline"); !ok || !strings.Contains(resp.GetResultJson(), "legacy copy record") {
+		t.Errorf("legacy copy.json did not default to copy.db: ok=%v resp=%v", ok, resp)
+	}
+}
+
+func TestCopyFollowFeedDoesNotAdvanceCursorOnLocalWriteError(t *testing.T) {
+	t.Setenv("CORTEXDB_REMOTE_COPY", "1")
+	b := newMovableBrain(t, rpcserver.Options{})
+	ctx := context.Background()
+	if _, err := b.db.SaveMemory(ctx, cortexdb.MemorySaveRequest{MemoryID: "m1", Content: "initial", Scope: "global"}); err != nil {
+		t.Fatal(err)
+	}
+	l := b.link("")
+	if err := l.copy.renew(ctx, l.ToolsServiceClient, l.dir); err != nil {
+		t.Fatal(err)
+	}
+	before := l.copy.state()
+
+	// Create a new change on the server, then make the local copy file read-only
+	// so local SQLite writes fail.
+	if _, err := b.db.SaveMemory(ctx, cortexdb.MemorySaveRequest{MemoryID: "m2", Content: "new change", Scope: "global"}); err != nil {
+		t.Fatal(err)
+	}
+	active := l.copy.activePath(before)
+	if err := os.Chmod(active, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(active, 0o600) })
+
+	// Also make directory read-only so SQLite cannot create -wal/-shm.
+	if err := os.Chmod(l.dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(l.dir, 0o700) })
+
+	state := before
+	if _, err := l.copy.followFeed(ctx, makeBrainCall(ctx, l.ToolsServiceClient), &state); err == nil {
+		t.Fatal("expected local SQLite write error from followFeed")
+	}
+	_ = os.Chmod(l.dir, 0o700)
+	_ = os.Chmod(active, 0o600)
+	after := l.copy.state()
+	if after.Cursor != before.Cursor {
+		t.Errorf("cursor advanced despite local write error: before=%d after=%d", before.Cursor, after.Cursor)
+	}
+}
+
+func TestCopyReconcilesRefusedSaves(t *testing.T) {
+	t.Setenv("CORTEXDB_REMOTE_COPY", "1")
+	b := newMovableBrain(t, rpcserver.Options{})
+	ctx := context.Background()
+	if _, err := b.db.SaveMemory(ctx, cortexdb.MemorySaveRequest{MemoryID: "edited", Content: "old", Scope: "global"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.db.SaveMemory(ctx, cortexdb.MemorySaveRequest{MemoryID: "deleted", Content: "old", Scope: "global"}); err != nil {
+		t.Fatal(err)
+	}
+	l := b.link("")
+	if err := l.copy.renew(ctx, l.ToolsServiceClient, l.dir); err != nil {
+		t.Fatal(err)
+	}
+
+	b.down()
+	l = b.link("")
+	if _, err := callLink(l, "memory_save", map[string]any{"memory_id": "edited", "content": "from laptop", "scope": "global"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := callLink(l, "memory_save", map[string]any{"memory_id": "deleted", "content": "from laptop", "scope": "global"}); err != nil {
+		t.Fatal(err)
+	}
+	// While offline, copy has the local queued edits.
+	if resp, ok := l.copy.answer(ctx, "memory_get", `{"memory_id":"edited"}`, "offline"); !ok || !strings.Contains(resp.GetResultJson(), "from laptop") {
+		t.Fatalf("expected offline copy to show laptop edit, got ok=%v %v", ok, resp)
+	}
+
+	time.Sleep(1100 * time.Millisecond)
+	if _, err := b.db.SaveMemory(ctx, cortexdb.MemorySaveRequest{MemoryID: "edited", Content: "from desktop", Scope: "global"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.db.DeleteMemory(ctx, cortexdb.MemoryDeleteRequest{MemoryID: "deleted"}); err != nil {
+		t.Fatal(err)
+	}
+
+	b.up()
+	l = b.link("")
+	sent, refused, err := l.sendWaiting(ctx)
+	if sent != 0 || refused != 2 || err != nil {
+		t.Fatalf("sent=%d refused=%d err=%v", sent, refused, err)
+	}
+	// Copy must be reconciled immediately without needing a full renew.
+	if resp, ok := l.copy.answer(ctx, "memory_get", `{"memory_id":"edited"}`, "offline"); !ok || !strings.Contains(resp.GetResultJson(), "from desktop") {
+		t.Errorf("copy was not reconciled to desktop version: ok=%v %v", ok, resp)
+	}
+	if resp, ok := l.copy.answer(ctx, "memory_get", `{"memory_id":"deleted"}`, "offline"); ok {
+		t.Errorf("deleted record still present in copy after refusal: %s", resp.GetResultJson())
+	}
+}
+
+func TestRefusesAllowlistAndTransientRetries(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, c := range []codes.Code{
+		codes.InvalidArgument,
+		codes.FailedPrecondition,
+		codes.PermissionDenied,
+		codes.NotFound,
+		codes.OutOfRange,
+		codes.AlreadyExists,
+	} {
+		if !refuses(status.Error(c, "client error")) {
+			t.Errorf("refuses(%v) = false, want true", c)
+		}
+	}
+	for _, c := range []codes.Code{
+		codes.Internal,
+		codes.Unknown,
+		codes.Unavailable,
+		codes.DeadlineExceeded,
+		codes.Canceled,
+		codes.Unauthenticated,
+		codes.ResourceExhausted,
+		codes.Aborted,
+		codes.Unimplemented,
+		codes.DataLoss,
+	} {
+		if refuses(status.Error(c, "transient")) {
+			t.Errorf("refuses(%v) = true, want false", c)
+		}
+	}
+	if refuses(errors.New("plain error")) {
+		t.Error("refuses(plain error) = true, want false")
+	}
+
+	ctx := context.Background()
+	// Transient Internal error on memory_save must stop & keep outbox intact.
+	l := linkBrain(&fakeToolsClient{call: func(_ context.Context, in *rpcv1.CallToolRequest) (*rpcv1.CallToolResponse, error) {
+		if in.GetName() == "changes_since" {
+			return nil, status.Error(codes.Unimplemented, "old brain")
+		}
+		return nil, status.Error(codes.Internal, "db busy")
+	}}, "127.0.0.1:9999", "tok")
+	if err := l.keep("memory_save", `{"memory_id":"m1","content":"hello"}`); err != nil {
+		t.Fatal(err)
+	}
+	sent, refused, err := l.sendWaiting(ctx)
+	if sent != 0 || refused != 0 || status.Code(err) != codes.Internal {
+		t.Fatalf("got sent=%d refused=%d err=%v, want Internal error without refusing", sent, refused, err)
+	}
+	if waiting(l.outbox()) != 1 || waiting(l.refused()) != 0 {
+		t.Errorf("outbox=%d refused=%d, want 1 and 0", waiting(l.outbox()), waiting(l.refused()))
+	}
+
+	// changedSince must return error on Internal (NOT swallow as nil, nil).
+	lInternal := linkBrain(&fakeToolsClient{call: func(_ context.Context, _ *rpcv1.CallToolRequest) (*rpcv1.CallToolResponse, error) {
+		return nil, status.Error(codes.Internal, "boom")
+	}}, "127.0.0.1:9999", "tok2")
+	if _, err := lInternal.changedSince(ctx, time.Now().Add(-time.Hour)); status.Code(err) != codes.Internal {
+		t.Errorf("changedSince on Internal: %v, want codes.Internal", err)
+	}
+	for _, code := range []codes.Code{codes.NotFound, codes.Unimplemented, codes.PermissionDenied} {
+		lc := linkBrain(&fakeToolsClient{call: func(_ context.Context, _ *rpcv1.CallToolRequest) (*rpcv1.CallToolResponse, error) {
+			return nil, status.Error(code, "unsupported")
+		}}, "127.0.0.1:9999", "tok3")
+		if got, err := lc.changedSince(ctx, time.Now().Add(-time.Hour)); got != nil || err != nil {
+			t.Errorf("changedSince on %v: (%v, %v), want (nil, nil)", code, got, err)
+		}
+	}
+
+	// Transient error in holds() must abort & retry instead of refusing with FailedPrecondition.
+	future := time.Now().Add(time.Minute)
+	lHolds := linkBrain(&fakeToolsClient{call: func(_ context.Context, in *rpcv1.CallToolRequest) (*rpcv1.CallToolResponse, error) {
+		switch in.GetName() {
+		case "changes_since":
+			raw, _ := json.Marshal(map[string]any{
+				"events": []map[string]any{{"kind": "memory", "id": "m1", "at": future.Format(time.RFC3339)}},
+			})
+			return &rpcv1.CallToolResponse{ResultJson: string(raw)}, nil
+		case "memory_get":
+			return nil, status.Error(codes.Unavailable, "temporary blip")
+		default:
+			t.Fatalf("unexpected tool call %s", in.GetName())
+			return nil, nil
+		}
+	}}, "127.0.0.1:9999", "tok4")
+	if err := lHolds.keep("memory_save", `{"memory_id":"m1","content":"hello"}`); err != nil {
+		t.Fatal(err)
+	}
+	sent, refused, err = lHolds.sendWaiting(ctx)
+	if sent != 0 || refused != 0 || status.Code(err) != codes.Unavailable {
+		t.Fatalf("holds transient error: sent=%d refused=%d err=%v, want Unavailable", sent, refused, err)
+	}
+	if waiting(lHolds.outbox()) != 1 || waiting(lHolds.refused()) != 0 {
+		t.Errorf("save was refused on transient holds error: outbox=%d refused=%d", waiting(lHolds.outbox()), waiting(lHolds.refused()))
+	}
+}
+
+func TestCallToolPreservesOutboxOrderWhenBusyOrTransient(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ctx := context.Background()
+	forwarded := false
+	l := linkBrain(&fakeToolsClient{call: func(_ context.Context, in *rpcv1.CallToolRequest) (*rpcv1.CallToolResponse, error) {
+		forwarded = true
+		return &rpcv1.CallToolResponse{ResultJson: `{}`}, nil
+	}}, "127.0.0.1:9999", "busy")
+	if err := l.keep("memory_save", `{"memory_id":"m1","content":"older"}`); err != nil {
+		t.Fatal(err)
+	}
+	// Hold the outbox lock to simulate another process draining it.
+	unlock, ok := lockDir(ctx, l.outbox())
+	if !ok {
+		t.Fatal("failed to acquire outbox lock")
+	}
+	defer unlock()
+
+	// Use a short context so lockDir fails quickly instead of waiting 2s.
+	shortCtx, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
+	defer cancel()
+	// Spoolable save must be queued in outbox, NOT forwarded ahead of older save.
+	resp, err := l.CallTool(shortCtx, &rpcv1.CallToolRequest{Name: "memory_save", ArgsJson: `{"memory_id":"m1","content":"newer"}`})
+	if err != nil || !strings.Contains(resp.GetResultJson(), `"queued":true`) {
+		t.Fatalf("spoolable save while outbox busy: resp=%v err=%v", resp, err)
+	}
+	if forwarded {
+		t.Fatal("mutating call was forwarded ahead of waiting outbox")
+	}
+	if waiting(l.outbox()) != 2 {
+		t.Fatalf("expected 2 queued saves, got %d", waiting(l.outbox()))
+	}
+
+	// Non-spoolable mutating call must return error, NOT forward ahead of older save.
+	shortCtx2, cancel2 := context.WithTimeout(ctx, 150*time.Millisecond)
+	defer cancel2()
+	if _, err := l.CallTool(shortCtx2, &rpcv1.CallToolRequest{Name: "memory_delete", ArgsJson: `{"memory_id":"m1"}`}); err == nil {
+		t.Fatal("expected error for memory_delete while outbox busy")
+	}
+	if forwarded {
+		t.Fatal("memory_delete was forwarded ahead of waiting outbox")
+	}
+
+	// Also verify transient Internal error during sendWaiting does not bypass outbox.
+	forwarded = false
+	lTrans := linkBrain(&fakeToolsClient{call: func(_ context.Context, in *rpcv1.CallToolRequest) (*rpcv1.CallToolResponse, error) {
+		if in.GetName() == "changes_since" {
+			return nil, status.Error(codes.Internal, "transient")
+		}
+		forwarded = true
+		return &rpcv1.CallToolResponse{ResultJson: `{}`}, nil
+	}}, "127.0.0.1:9999", "transient")
+	if err := lTrans.keep("memory_save", `{"memory_id":"m1","content":"older"}`); err != nil {
+		t.Fatal(err)
+	}
+	resp, err = lTrans.CallTool(ctx, &rpcv1.CallToolRequest{Name: "memory_save", ArgsJson: `{"memory_id":"m1","content":"newer"}`})
+	if err != nil || !strings.Contains(resp.GetResultJson(), `"queued":true`) {
+		t.Fatalf("spoolable save on transient drain error: resp=%v err=%v", resp, err)
+	}
+	if forwarded || waiting(lTrans.outbox()) != 2 {
+		t.Fatalf("forwarded=%v waiting=%d", forwarded, waiting(lTrans.outbox()))
+	}
+	if _, err := lTrans.CallTool(ctx, &rpcv1.CallToolRequest{Name: "memory_delete", ArgsJson: `{"memory_id":"m1"}`}); status.Code(err) != codes.Internal {
+		t.Fatalf("memory_delete on transient drain error: err=%v, want Internal", err)
+	}
+	if forwarded {
+		t.Fatal("memory_delete was forwarded after transient drain error")
+	}
+}
+
+func TestLockDirTokenVerificationAndStaleBound(t *testing.T) {
+	ctx := context.Background()
+	dir := filepath.Join(t.TempDir(), "locktest")
+	unlockA, ok := lockDir(ctx, dir)
+	if !ok {
+		t.Fatal("lockDir A failed")
+	}
+	lockPath := filepath.Join(dir, "lock")
+	// Simulate another process owning the lock with a different token.
+	if err := os.WriteFile(lockPath, []byte("other-owner-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unlockA()
+	raw, err := os.ReadFile(lockPath)
+	if err != nil || string(raw) != "other-owner-token" {
+		t.Fatalf("unlockA removed another holder's lock: raw=%q err=%v", string(raw), err)
+	}
+
+	// Mark it stale (> lockAge) and verify lockDir breaks it and acquires.
+	old := time.Now().Add(-2 * lockAge)
+	if err := os.Chtimes(lockPath, old, old); err != nil {
+		t.Fatal(err)
+	}
+	unlockB, ok := lockDir(ctx, dir)
+	if !ok {
+		t.Fatal("lockDir did not break stale lock")
+	}
+	unlockB()
+	if _, err := os.Stat(lockPath); !os.IsNotExist(err) {
+		t.Errorf("lock file still exists after unlockB: %v", err)
+	}
+
+	// Cancelled context with a stale lock must return immediately without spinning.
+	if err := os.WriteFile(lockPath, []byte("stale"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(lockPath, old, old)
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, ok := lockDir(cancelled, dir); ok {
+		t.Fatal("lockDir succeeded with cancelled context")
+	}
+}
+
+func TestOutboxEdgeCasesAndTokenRotationVisibility(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	if got := idOf("memory_save", `{"memory_id":"   ","content":"hi"}`); got != "" {
+		t.Errorf("whitespace memory_id returned %q", got)
+	}
+	if got := idOf("memory_save", `{"memory_id":" m1 ","content":"hi"}`); got != "m1" {
+		t.Errorf("trimmed memory_id returned %q", got)
+	}
+
+	// Outbox entry with empty tool gets save.Refused populated in refused/.
+	ctx := context.Background()
+	l := linkBrain(&fakeToolsClient{call: func(_ context.Context, in *rpcv1.CallToolRequest) (*rpcv1.CallToolResponse, error) {
+		if in.GetName() == "changes_since" {
+			return nil, status.Error(codes.Unimplemented, "no feed")
+		}
+		return &rpcv1.CallToolResponse{ResultJson: `{}`}, nil
+	}}, "127.0.0.1:9999", "empty-tool")
+	if err := writePrivate(filepath.Join(l.outbox(), "0001-empty.json"), []byte(`{"tool":"","args":{"memory_id":"m1","content":"x"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	sent, refused, err := l.sendWaiting(ctx)
+	if sent != 0 || refused != 1 || err != nil {
+		t.Fatalf("empty tool entry: sent=%d refused=%d err=%v", sent, refused, err)
+	}
+	refFiles := saves(l.refused())
+	if len(refFiles) != 1 {
+		t.Fatalf("expected 1 refused file, got %d", len(refFiles))
+	}
+	rs, err := readSave(refFiles[0])
+	if err != nil || rs.Refused == "" {
+		t.Fatalf("refused empty-tool entry missing Refused reason: %+v err=%v", rs, err)
+	}
+
+	// Token rotation visibility: save under old token, list under new token.
+	addr := "127.0.0.1:54321"
+	oldLink := linkBrain(nil, addr, "old-token")
+	if err := oldLink.keep("memory_save", `{"memory_id":"rot1","content":"kept under old token"}`); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CORTEXDB_REMOTE", addr)
+	t.Setenv("CORTEXDB_GRPC_TOKEN", "new-token")
+	code, out, errOut := runCLI(t, ProgCortexDB, "outbox", "list")
+	if code != exitOK || !strings.Contains(out, "different token") {
+		t.Fatalf("outbox list after token rotation: code=%d out=%q err=%q", code, out, errOut)
 	}
 }

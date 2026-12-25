@@ -38,6 +38,31 @@ fi
 # Pin the recall binary to the exact file we validated above.
 export CORTEXDB_PATH="$db"
 
+json_escape() {
+  S="$1" awk '
+    BEGIN {
+      for (i = 1; i < 32; i++) {
+        c = sprintf("%c", i)
+        if (i == 8)       esc[c] = "\\b"
+        else if (i == 9)  esc[c] = "\\t"
+        else if (i == 10) esc[c] = "\\n"
+        else if (i == 12) esc[c] = "\\f"
+        else if (i == 13) esc[c] = "\\r"
+        else              esc[c] = sprintf("\\u%04x", i)
+      }
+      s = ENVIRON["S"]
+      n = length(s)
+      for (i = 1; i <= n; i++) {
+        ch = substr(s, i, 1)
+        if (ch == "\\")      printf "%s", "\\\\"
+        else if (ch == "\"") printf "%s", "\\\""
+        else if (ch in esc)  printf "%s", esc[ch]
+        else                 printf "%s", ch
+      }
+    }
+  '
+}
+
 if [ -f "$sentinel" ]; then
   case "$(cat "$sentinel" 2>/dev/null || true)" in
     on*) : ;;        # enabled: fall through to recall
@@ -49,7 +74,7 @@ else
   # The same moment to offer session capture, where there is a model for it.
   offer="$("$(dirname "$self")/cortexdb-capture-offer" 2>/dev/null || true)"
   [ -z "$offer" ] || msg="${msg} A second question for the same moment: ${offer}"
-  printf '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"%s"}}\n' "$msg"
+  printf '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"%s"}}\n' "$(json_escape "$msg")"
   exit 0
 fi
 

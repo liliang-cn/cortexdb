@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"sort"
 
 	"github.com/liliang-cn/cortexdb/v2/pkg/observability"
@@ -132,6 +133,11 @@ func (db *DB) packHybridPath(ctx context.Context, res *GraphRAGQueryResult, opts
 const (
 	keywordShare    = 0.35
 	keywordPresence = 0.3
+	// vectorMinSpread floors the denominator when stretching cosine scores so a
+	// tightly clustered 2-hit vector list (e.g. 0.90 vs 0.89) does not collapse
+	// its #2 hit to 0.0 below a weak bottom lexical hit, while a wide gap
+	// (hi - lo >= vectorMinSpread) still stretches across the full [0, 1] range.
+	vectorMinSpread = 0.25
 )
 
 // fuseHybridChunks merges the two ranked lists by score. Each list's scores
@@ -164,12 +170,12 @@ func fuseHybridChunks(vector, lexical []GraphRAGChunkResult, topK int) []GraphRA
 		a.rrf += 1.0 / (hybridRRFK + rank)
 		return a
 	}
-	stretched := stretchScores(vector)
+	stretched := stretchScores(vector, vectorMinSpread)
 	for i, c := range vector {
 		a := take(c, (1-keywordShare)*stretched[i], float64(i+1))
 		a.chunk.VectorScore, a.chunk.VectorRank = c.Score, i+1
 	}
-	stretched = stretchScores(lexical)
+	stretched = stretchScores(lexical, 0)
 	for i, c := range lexical {
 		a := take(c, keywordShare*(keywordPresence+(1-keywordPresence)*stretched[i]), float64(i+1))
 		a.chunk.LexicalScore, a.chunk.LexicalRank = c.Score, i+1
@@ -191,20 +197,56 @@ func fuseHybridChunks(vector, lexical []GraphRAGChunkResult, topK int) []GraphRA
 	return out
 }
 
-// stretchScores maps a list's scores onto 0 (its lowest) to 1 (its highest).
-func stretchScores(chunks []GraphRAGChunkResult) []float64 {
+func isFiniteScore(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
+// stretchScores maps a list's finite scores onto [0, 1]. Non-finite scores
+// (NaN or ±Inf) are excluded from the range and mapped to 0 so sorting never
+// sees NaN. When minSpread > 0, the range denominator is floored at minSpread
+// so close scores keep values near 1 instead of collapsing the lowest to 0.
+func stretchScores(chunks []GraphRAGChunkResult, minSpread float64) []float64 {
 	out := make([]float64, len(chunks))
 	if len(chunks) == 0 {
 		return out
 	}
-	lo, hi := chunks[0].Score, chunks[0].Score
+	var lo, hi float64
+	haveFinite := false
 	for _, c := range chunks {
+		if !isFiniteScore(c.Score) {
+			continue
+		}
+		if !haveFinite {
+			lo, hi, haveFinite = c.Score, c.Score, true
+			continue
+		}
 		lo, hi = min(lo, c.Score), max(hi, c.Score)
 	}
+	if !haveFinite {
+		return out
+	}
+	span := hi - lo
+	if !isFiniteScore(span) {
+		halfSpan := hi/2 - lo/2
+		for i, c := range chunks {
+			if !isFiniteScore(c.Score) {
+				continue
+			}
+			out[i] = min(max((c.Score/2-lo/2)/halfSpan, 0), 1)
+		}
+		return out
+	}
+	if minSpread > span {
+		span = minSpread
+	}
 	for i, c := range chunks {
-		out[i] = 1
-		if hi > lo {
-			out[i] = (c.Score - lo) / (hi - lo)
+		if !isFiniteScore(c.Score) {
+			continue
+		}
+		if span > 0 {
+			out[i] = min(max(1-(hi-c.Score)/span, 0), 1)
+		} else {
+			out[i] = 1
 		}
 	}
 	return out

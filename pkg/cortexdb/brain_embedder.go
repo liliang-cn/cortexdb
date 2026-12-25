@@ -27,6 +27,7 @@ import (
 	"strings"
 
 	"github.com/liliang-cn/cortexdb/v2/internal/encoding"
+	"github.com/liliang-cn/cortexdb/v2/internal/pgscan"
 	"github.com/liliang-cn/cortexdb/v2/pkg/core"
 	"github.com/liliang-cn/cortexdb/v2/pkg/sqldialect"
 )
@@ -218,6 +219,11 @@ func (db *DB) SwitchEmbedder(ctx context.Context, name string, e Embedder, opts 
 	if opts.DryRun {
 		return &report, nil
 	}
+	if db.Dialect().Kind() == sqldialect.Postgres {
+		if err := db.checkPostgresVectorDimensions(ctx, e.Dim()); err != nil {
+			return nil, fmt.Errorf("switch embedder: %w", err)
+		}
+	}
 
 	vectors := make(map[string][]float32, report.Texts)
 	const attempts = 20
@@ -229,6 +235,7 @@ func (db *DB) SwitchEmbedder(ctx context.Context, name string, e Embedder, opts 
 		// under the write lock, and if it asks for a text there is no vector
 		// of, the lock is given up while that is made.
 		done := false
+		var applyGraphCap func()
 		err := db.inTx(ctx, func(tx *sql.Tx) error {
 			if err := db.recordEmbedderTx(ctx, tx, name, e.Dim()); err != nil {
 				return err
@@ -245,10 +252,15 @@ func (db *DB) SwitchEmbedder(ctx context.Context, name string, e Embedder, opts 
 				}
 			}
 			done = true
-			return db.writeVectorsTx(ctx, tx, plan, vectors, e.Dim())
+			var werr error
+			applyGraphCap, werr = db.writeVectorsTx(ctx, tx, plan, vectors, e.Dim())
+			return werr
 		})
 		switch {
 		case done && err == nil:
+			if applyGraphCap != nil {
+				applyGraphCap()
+			}
 			report = plan.report
 			if _, err := db.store.ReconcileCollectionDimensions(ctx, e.Dim()); err != nil {
 				return &report, fmt.Errorf("the brain was switched, but its collections still state their old width: %w", err)
@@ -476,14 +488,26 @@ func countsWords(v []float32) bool {
 	return true
 }
 
-func (db *DB) writeVectorsTx(ctx context.Context, tx *sql.Tx, p *vectorPlan, vectors map[string][]float32, dim int) error {
+func (db *DB) writeVectorsTx(ctx context.Context, tx *sql.Tx, p *vectorPlan, vectors map[string][]float32, dim int) (func(), error) {
+	isPG := db.Dialect().Kind() == sqldialect.Postgres
+	var migratedEmbeddings, migratedMessages bool
+	if isPG {
+		var err error
+		if migratedMessages, err = db.preparePostgresVectorColumnTx(ctx, tx, "messages", "vector", dim); err != nil {
+			return nil, err
+		}
+		if migratedEmbeddings, err = db.preparePostgresVectorColumnTx(ctx, tx, "embeddings", "vector", dim); err != nil {
+			return nil, err
+		}
+	}
+
 	for _, table := range []struct {
 		name string
 		rows []textOf
 	}{{"messages", p.memories}, {"embeddings", p.chunks}} {
 		stmt, err := tx.PrepareContext(ctx, db.Dialect().Rebind(`UPDATE `+table.name+` SET vector = ? WHERE id = ?`))
 		if err != nil {
-			return err
+			return nil, err
 		}
 		for _, r := range table.rows {
 			encoded, err := encodeMemoryVector(db.Dialect(), vectors[r.text])
@@ -492,13 +516,27 @@ func (db *DB) writeVectorsTx(ctx context.Context, tx *sql.Tx, p *vectorPlan, vec
 			}
 			if err != nil {
 				_ = stmt.Close()
-				return fmt.Errorf("%s %s: %w", table.name, r.id, err)
+				return nil, fmt.Errorf("%s %s: %w", table.name, r.id, err)
 			}
 		}
 		if err := stmt.Close(); err != nil {
-			return err
+			return nil, err
 		}
 	}
+
+	if isPG {
+		if migratedMessages {
+			if err := db.finalizePostgresVectorColumnTx(ctx, tx, "messages", "vector", dim); err != nil {
+				return nil, err
+			}
+		}
+		if migratedEmbeddings {
+			if err := db.finalizePostgresVectorColumnTx(ctx, tx, "embeddings", "vector", dim); err != nil {
+				return nil, err
+			}
+		}
+	}
+
 	nodes := make(map[string][]float32, len(p.nodes)+len(p.documents))
 	for _, r := range p.nodes {
 		nodes[r.id] = vectors[r.text]
@@ -510,13 +548,204 @@ func (db *DB) writeVectorsTx(ctx context.Context, tx *sql.Tx, p *vectorPlan, vec
 		}
 		nodes[id] = averageVectors(chunks, dim)
 	}
-	if err := db.graph.SetNodeVectorsTx(ctx, tx, nodes); err != nil {
-		return err
+	var applyGraphCap func()
+	if isPG {
+		migratedGraph, err := db.graph.PrepareVectorDimensionTx(ctx, tx, dim)
+		if err != nil {
+			return nil, err
+		}
+		if err := db.graph.SetNodeVectorsTx(ctx, tx, nodes); err != nil {
+			return nil, err
+		}
+		if migratedGraph {
+			applyGraphCap, err = db.graph.RebuildVectorIndexTx(ctx, tx, dim)
+			if err != nil {
+				return nil, err
+			}
+		}
+	} else {
+		if err := db.graph.SetNodeVectorsTx(ctx, tx, nodes); err != nil {
+			return nil, err
+		}
+		// Drop any persisted SQLite index snapshots so a same-dimension model
+		// switch cannot leave stale snapshots on disk.
+		if _, err := db.txExec(ctx, tx, `DELETE FROM index_snapshots`); err != nil {
+			return nil, err
+		}
 	}
 	// The collection knowledge goes to by default takes the new width even when
 	// it is empty, or the next save without a model would keep the old one.
 	_, err := db.txExec(ctx, tx, `UPDATE collections SET dimensions = ? WHERE name = ? OR id IN (SELECT collection_id FROM embeddings WHERE id LIKE 'chunk:%')`,
 		dim, defaultGraphRAGCollection)
+	return applyGraphCap, err
+}
+
+// checkPostgresVectorDimensions checks whether any fixed-width pgvector column
+// must be migrated for targetDim and fails fast before embedding if the current
+// PostgreSQL role lacks privileges to alter it.
+func (db *DB) checkPostgresVectorDimensions(ctx context.Context, targetDim int) error {
+	for _, col := range []struct{ table, column string }{
+		{"embeddings", "vector"},
+		{"messages", "vector"},
+		{"graph_node_vectors", "embedding"},
+	} {
+		typmod, canAlter, exists, err := pgColumnVectorInfo(ctx, db.SQL(), col.table, col.column)
+		if err != nil {
+			return fmt.Errorf("inspect %s.%s: %w", col.table, col.column, err)
+		}
+		if !exists || typmod <= 0 || typmod == targetDim {
+			continue
+		}
+		if !canAlter {
+			return fmt.Errorf("%s.%s has fixed type vector(%d) and cannot be migrated to vector(%d) by the current PostgreSQL user",
+				col.table, col.column, typmod, targetDim)
+		}
+	}
+	return nil
+}
+
+func pgColumnVectorInfo(ctx context.Context, q pgscan.QueryRower, table, column string) (typmod int, canAlter, exists bool, err error) {
+	err = q.QueryRowContext(ctx, `
+		SELECT a.atttypmod,
+		       (c.relowner = (SELECT oid FROM pg_roles WHERE rolname = current_user)
+		        OR EXISTS (SELECT 1 FROM pg_roles WHERE rolname = current_user AND rolsuper)
+		        OR pg_has_role(current_user, c.relowner, 'MEMBER'))
+		FROM pg_attribute a
+		JOIN pg_class c ON c.oid = a.attrelid
+		WHERE a.attrelid = to_regclass($1)
+		  AND a.attname = $2
+		  AND a.attnum > 0
+		  AND NOT a.attisdropped`, table, column).Scan(&typmod, &canAlter)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, false, nil
+	}
+	if err != nil {
+		return 0, false, false, err
+	}
+	return typmod, canAlter, true, nil
+}
+
+// preparePostgresVectorColumnTx drops vector indexes on table.column and
+// relaxes a mismatched fixed vector(N) column to unconstrained vector inside tx
+// so rows can be updated to targetDim before tightening back to vector(targetDim).
+func (db *DB) preparePostgresVectorColumnTx(ctx context.Context, tx *sql.Tx, table, column string, targetDim int) (bool, error) {
+	typmod, _, exists, err := pgColumnVectorInfo(ctx, tx, table, column)
+	if err != nil {
+		return false, fmt.Errorf("inspect %s.%s: %w", table, column, err)
+	}
+	if !exists || typmod <= 0 || typmod == targetDim {
+		return false, nil
+	}
+	rows, err := tx.QueryContext(ctx, `
+		SELECT DISTINCT quote_ident(ns.nspname) || '.' || quote_ident(idx.relname)
+		FROM pg_index i
+		JOIN pg_class idx ON idx.oid = i.indexrelid
+		JOIN pg_namespace ns ON ns.oid = idx.relnamespace
+		JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attname = $2 AND a.attnum > 0
+		WHERE i.indrelid = to_regclass($1)
+		  AND NOT i.indisprimary
+		  AND (
+			a.attnum = ANY(i.indkey)
+			OR EXISTS (
+				SELECT 1 FROM pg_depend d
+				WHERE d.classid = 'pg_class'::regclass
+				  AND d.objid = i.indexrelid
+				  AND d.refclassid = 'pg_class'::regclass
+				  AND d.refobjid = i.indrelid
+				  AND d.refobjsubid = a.attnum
+			)
+		  )`, table, column)
+	if err != nil {
+		return false, fmt.Errorf("list %s.%s indexes: %w", table, column, err)
+	}
+	var indexes []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			_ = rows.Close()
+			return false, err
+		}
+		indexes = append(indexes, name)
+	}
+	if err := rows.Close(); err != nil {
+		return false, err
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	for _, idxName := range indexes {
+		if _, err := tx.ExecContext(ctx, `DROP INDEX IF EXISTS `+idxName); err != nil {
+			return false, fmt.Errorf("drop index %s: %w", idxName, err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s TYPE vector`, table, column)); err != nil {
+		return false, fmt.Errorf("relax %s.%s to vector: %w", table, column, err)
+	}
+	return true, nil
+}
+
+// finalizePostgresVectorColumnTx tightens table.column to vector(targetDim) and
+// recreates its ANN index when every non-null row in table now has targetDim.
+// If non-migrated rows of another width remain (e.g. "others"), the column
+// stays unconstrained vector so those rows are preserved.
+func (db *DB) finalizePostgresVectorColumnTx(ctx context.Context, tx *sql.Tx, table, column string, targetDim int) error {
+	var hasOther bool
+	if err := tx.QueryRowContext(ctx,
+		fmt.Sprintf(`SELECT EXISTS (SELECT 1 FROM %s WHERE %s IS NOT NULL AND vector_dims(%s) <> $1)`, table, column, column),
+		targetDim).Scan(&hasOther); err != nil {
+		return fmt.Errorf("check %s.%s dimensions: %w", table, column, err)
+	}
+	if hasOther {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s TYPE vector(%d)`, table, column, targetDim)); err != nil {
+		return fmt.Errorf("alter %s.%s to vector(%d): %w", table, column, targetDim, err)
+	}
+	cfg := db.store.Config()
+	if cfg.IndexType == core.IndexTypeFlat || targetDim <= 0 {
+		return nil
+	}
+	withClause := ""
+	var withParts []string
+	if cfg.HNSW.M > 0 {
+		withParts = append(withParts, fmt.Sprintf("m = %d", cfg.HNSW.M))
+	}
+	if cfg.HNSW.EfConstruction > 0 {
+		withParts = append(withParts, fmt.Sprintf("ef_construction = %d", cfg.HNSW.EfConstruction))
+	}
+	if len(withParts) > 0 {
+		withClause = " WITH (" + strings.Join(withParts, ", ") + ")"
+	}
+	whereClause := ""
+	if table == "messages" {
+		whereClause = " WHERE vector IS NOT NULL"
+	}
+	var ddl string
+	switch {
+	case cfg.IndexType == core.IndexTypeBinary:
+		if targetDim <= 64000 && pgscan.SupportsHalfvec(pgscan.ExtensionVersion(ctx, tx)) {
+			ddl = fmt.Sprintf(`CREATE INDEX IF NOT EXISTS idx_%s_vec_bq ON %s USING hnsw ((binary_quantize(%s)::bit(%d)) bit_hamming_ops)%s%s`,
+				table, table, column, targetDim, withClause, whereClause)
+		}
+	case targetDim <= 2000:
+		ddl = fmt.Sprintf(`CREATE INDEX IF NOT EXISTS idx_%s_vec ON %s USING hnsw (%s vector_cosine_ops)%s%s`,
+			table, table, column, withClause, whereClause)
+	case targetDim <= 4000:
+		if pgscan.SupportsHalfvec(pgscan.ExtensionVersion(ctx, tx)) {
+			ddl = fmt.Sprintf(`CREATE INDEX IF NOT EXISTS idx_%s_vec_hv ON %s USING hnsw ((%s::halfvec(%d)) halfvec_cosine_ops)%s%s`,
+				table, table, column, targetDim, withClause, whereClause)
+		}
+	}
+	if ddl == "" {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `SAVEPOINT cortexdb_vec_idx`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, ddl); err != nil {
+		_, _ = tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT cortexdb_vec_idx`)
+	}
+	_, err := tx.ExecContext(ctx, `RELEASE SAVEPOINT cortexdb_vec_idx`)
 	return err
 }
 
@@ -561,6 +790,7 @@ func (db *DB) healChunkVectors(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	healed := 0
+	healedByDoc := map[string][][]float32{}
 	for part := range slices.Chunk(ids, 32) {
 		var stale []*core.Embedding
 		var texts []string
@@ -589,14 +819,96 @@ func (db *DB) healChunkVectors(ctx context.Context) (int, error) {
 		if len(vectors) != len(stale) {
 			return healed, fmt.Errorf("%w: %d vectors for %d texts", ErrEmbeddingFailed, len(vectors), len(stale))
 		}
+		chunkNodes := make(map[string][]float32, len(stale))
 		for i := range stale {
 			stale[i].Vector = vectors[i]
+			chunkNodes[stale[i].ID] = vectors[i]
+			docID := stale[i].DocID
+			if docID == "" {
+				docID, _, _ = parseChunkID(stale[i].ID)
+			}
+			if docID != "" {
+				healedByDoc[docID] = append(healedByDoc[docID], vectors[i])
+			}
 		}
 		if err := db.store.UpsertBatch(ctx, stale); err != nil {
 			return healed, err
 		}
+		if err := db.syncPresentGraphNodeVectors(ctx, chunkNodes); err != nil {
+			return healed, err
+		}
 		healed += len(stale)
+	}
+	if len(healedByDoc) > 0 {
+		docNodes := make(map[string][]float32, len(healedByDoc))
+		dim := db.embedder.Dim()
+		for docID, fallback := range healedByDoc {
+			docChunks, err := db.store.GetByDocID(ctx, docID)
+			if err != nil {
+				return healed, err
+			}
+			vecs := make([][]float32, 0, len(docChunks))
+			for _, c := range docChunks {
+				if len(c.Vector) == dim && !countsWords(c.Vector) {
+					vecs = append(vecs, c.Vector)
+				}
+			}
+			if len(vecs) == 0 {
+				vecs = fallback
+			}
+			if len(vecs) > 0 {
+				docNodes[graphDocumentNodeID(docID)] = averageVectors(vecs, dim)
+			}
+		}
+		if err := db.syncPresentGraphNodeVectors(ctx, docNodes); err != nil {
+			return healed, err
+		}
 	}
 	_, err = db.exec(ctx, setBrainSetting, settingChunksChecked, started)
 	return healed, err
+}
+
+// syncPresentGraphNodeVectors updates vectors only for candidate IDs that
+// already exist in graph_nodes, so missing nodes are skipped instead of
+// violating the graph_node_vectors foreign key on PostgreSQL.
+func (db *DB) syncPresentGraphNodeVectors(ctx context.Context, candidates map[string][]float32) error {
+	if len(candidates) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(candidates))
+	for id := range candidates {
+		ids = append(ids, id)
+	}
+	present := make(map[string][]float32, len(candidates))
+	for batch := range slices.Chunk(ids, 256) {
+		args := make([]any, len(batch))
+		for i, id := range batch {
+			args[i] = id
+		}
+		q := `SELECT id FROM graph_nodes WHERE id IN (?` + strings.Repeat(",?", len(batch)-1) + `)`
+		rows, err := db.query(ctx, q, args...)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			present[id] = candidates[id]
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+	}
+	if len(present) == 0 {
+		return nil
+	}
+	return db.inTx(ctx, func(tx *sql.Tx) error {
+		return db.graph.SetNodeVectorsTx(ctx, tx, present)
+	})
 }

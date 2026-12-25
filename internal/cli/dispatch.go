@@ -265,12 +265,14 @@ func checkArgs(cmd *command, args []string) (positional []string, help bool, err
 // flagArg is the value args give a flag, as "--name value" or "--name=value",
 // and whether it is given at all. The last one wins.
 func flagArg(args []string, name string) (value string, ok bool) {
-	for i, a := range args {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
 		if a == "--" {
 			break
 		}
 		if a == name && i+1 < len(args) {
-			value, ok = args[i+1], true
+			i++
+			value, ok = args[i], true
 		} else if v, found := strings.CutPrefix(a, name+"="); found {
 			value, ok = v, true
 		}

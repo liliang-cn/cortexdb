@@ -8,6 +8,7 @@ set -eu
 
 here="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 eval "$("$here/cortexdb-cursor-env")"
+export CORTEXDB_HOOK_HOST=cursor
 
 cache_root="${XDG_CACHE_HOME:-$HOME/.cache}/cortexdb"
 sentinel="${cache_root}/autorecall"

@@ -163,3 +163,76 @@ func TestCatalogue(t *testing.T) {
 		}
 	}
 }
+
+func TestGeluHandlesNaN(t *testing.T) {
+	x := []float32{float32(math.NaN()), -10, 0, 10}
+	gelu(x)
+	if !math.IsNaN(float64(x[0])) {
+		t.Fatalf("gelu(NaN) = %v, want NaN", x[0])
+	}
+	if x[1] != 0 || x[3] != 10 {
+		t.Fatalf("unexpected gelu outputs: %v", x)
+	}
+}
+
+func TestConfigCheckBounds(t *testing.T) {
+	valid := config{
+		ModelType:  "bert",
+		Dim:        32,
+		Layers:     1,
+		Heads:      4,
+		Hidden:     64,
+		Positions:  2,
+		Vocab:      10,
+		Segments:   2,
+		Eps:        0,
+		Activation: "gelu",
+	}
+	if err := valid.check(); err != nil {
+		t.Fatalf("valid bert config rejected: %v", err)
+	}
+	badPos := valid
+	badPos.Positions = 1
+	if err := badPos.check(); err == nil {
+		t.Error("bert config with Positions=1 should fail")
+	}
+	badEps := valid
+	badEps.Eps = -1e-5
+	if err := badEps.check(); err == nil {
+		t.Error("config with negative Eps should fail")
+	}
+	rob := valid
+	rob.ModelType = "xlm-roberta"
+	rob.Positions = 3
+	if err := rob.check(); err == nil {
+		t.Error("xlm-roberta config with Positions=3 should fail")
+	}
+	rob.Positions = 4
+	if err := rob.check(); err != nil {
+		t.Fatalf("valid xlm-roberta config with Positions=4 rejected: %v", err)
+	}
+}
+
+func TestSafetensorsTensorOverflow(t *testing.T) {
+	w := &weights{
+		tensors: map[string]tensorInfo{
+			"mul": {DType: "F32", Shape: []int{1 << 32, 1 << 32}, Offsets: [2]int{0, 0}},
+			"f32": {DType: "F32", Shape: []int{math.MaxInt/2 + 1}, Offsets: [2]int{0, 0}},
+		},
+	}
+	if _, _, err := w.tensor("mul", 1<<32, 1<<32); err == nil || !strings.Contains(err.Error(), "overflows") {
+		t.Errorf("expected shape overflow error, got %v", err)
+	}
+	if _, _, err := w.tensor("f32", math.MaxInt/2+1); err == nil || !strings.Contains(err.Error(), "overflows") {
+		t.Errorf("expected byte size overflow error, got %v", err)
+	}
+}
+
+func TestIsHanExtensionEStart(t *testing.T) {
+	if !isHan(0x2B820) {
+		t.Error("U+2B820 (CJK Extension E start) should be recognized as Han")
+	}
+	if !isHan(0x2B8FF) {
+		t.Error("U+2B8FF (CJK Extension E) should be recognized as Han")
+	}
+}

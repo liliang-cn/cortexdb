@@ -74,8 +74,16 @@ if [ -z "${CORTEXDB_LLM_BASE_URL:-}${CORTEXDB_LLM_URL:-}" ]; then
   "$(dirname "$0")/cortexdb-capture-offer" --session || exit 0
   command -v claude >/dev/null 2>&1 || exit 0
   export CORTEXDB_LLM_BASE_URL="$backend"
-  [ -n "${CORTEXDB_LLM_MODEL:-}" ] || export CORTEXDB_LLM_MODEL="${model:-haiku}"
+  export CORTEXDB_LLM_MODEL="${model:-haiku}"
 fi
+
+# Strip Claude Code nested-session markers when invoking `claude` as the capture
+# LLM backend so the child CLI does not refuse to start inside a hook.
+case "${CORTEXDB_LLM_BASE_URL:-${CORTEXDB_LLM_URL:-}}" in
+  cli://claude* | cli://*/claude)
+    unset CLAUDECODE CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_SESSION_ID
+    ;;
+esac
 
 self="$(cd "$(dirname "$0")" 2>/dev/null && pwd)/$(basename "$0")"
 

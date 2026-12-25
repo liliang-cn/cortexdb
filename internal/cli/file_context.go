@@ -18,7 +18,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"time"
 )
 
@@ -70,8 +69,10 @@ func runFileContext() {
 }
 
 // fileChangedMark ends the line of a memory saved when the file held something
-// else.
-const fileChangedMark = " [CODE CHANGED since]"
+// else, naming that memory's own commit.
+func fileChangedMark(commit string) string {
+	return fmt.Sprintf(" [CODE CHANGED since %s]", commit)
+}
 
 // fileIndex is the block for one file, or "" when the brain has no current
 // memory linked to it.
@@ -80,9 +81,10 @@ func fileIndex(ctx context.Context, call toolCaller, name, cwd string) string {
 	if err != nil {
 		return ""
 	}
+	cache := newRepoVersionCache(cwd)
 	var memories []string
 	seen := map[string]bool{}
-	since := ""
+	anyChanged := false
 	for _, row := range rows {
 		if len(row) == 0 {
 			continue
@@ -90,9 +92,9 @@ func fileIndex(ctx context.Context, call toolCaller, name, cwd string) string {
 		id, _ := row[0].(string)
 		about := currentMemoriesAbout(ctx, call, id)
 		for i, line := range indexLines(about, fileContextMax) {
-			if files, commit := changedFiles(about[i].Metadata, cwd); slices.Contains(files, name) {
-				line += fileChangedMark
-				since = commit
+			if commit, changed := cache.fileChanged(about[i].Metadata, name); changed {
+				line += fileChangedMark(commit)
+				anyChanged = true
 			}
 			if !seen[line] {
 				seen[line] = true
@@ -104,8 +106,8 @@ func fileIndex(ctx context.Context, call toolCaller, name, cwd string) string {
 		return ""
 	}
 	header := fmt.Sprintf("CortexDB memories about %s, newest first. Fetch any in full with memory_get memory_ids.", name)
-	if since != "" {
-		header += fmt.Sprintf(" One marked%s describes the file as it was then: check it against the code (git diff %s -- %s) and correct it with memory_update if it is no longer true.", fileChangedMark, since, shellWords([]string{name}))
+	if anyChanged {
+		header += fmt.Sprintf(" One marked [CODE CHANGED since <commit>] describes the file as it was then: check it against the code (git diff <commit> -- %s) and correct it with memory_update if it is no longer true.", shellWords([]string{name}))
 	}
 	return fitContext(header, memories, "", fileContextBudget)
 }

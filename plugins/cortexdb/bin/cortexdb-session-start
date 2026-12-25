@@ -23,15 +23,43 @@ case "$(cat "$sentinel" 2>/dev/null || true)" in
   *)   exit 0 ;;
 esac
 
-# No embedded double quotes in the directive, so no JSON escaping is needed;
-# \n stays literal (single-quoted) and the JSON parser turns it into newlines.
-directive='<important>You have persistent CortexDB memory through the available CortexDB MCP tools. Use the configured brain (CORTEXDB_REMOTE or CORTEXDB_PATH; default ~/.cortexdb/cortexdb.db) proactively.\n- Before answering from assumptions about past decisions, preferences or project background, call knowledge_memory_recall. Use only relevant returned evidence; unrelated hits do not establish an answer.\n- For relationships such as ownership and dependencies, call graph_schema then graph_cypher_query, expand_graph or SPARQL. A co_occurs edge only means two names appeared together, not ownership, usage or dependency.\n- Save durable preferences, decisions and facts through memory_save or knowledge_save with stable ids and concise content. Preserve corrections and their source.\n- If no relevant evidence is found, say so. If tools are unavailable, skip them.</important>'
+json_escape() {
+  S="$1" awk '
+    BEGIN {
+      for (i = 1; i < 32; i++) {
+        c = sprintf("%c", i)
+        if (i == 8)       esc[c] = "\\b"
+        else if (i == 9)  esc[c] = "\\t"
+        else if (i == 10) esc[c] = "\\n"
+        else if (i == 12) esc[c] = "\\f"
+        else if (i == 13) esc[c] = "\\r"
+        else              esc[c] = sprintf("\\u%04x", i)
+      }
+      s = ENVIRON["S"]
+      n = length(s)
+      for (i = 1; i <= n; i++) {
+        ch = substr(s, i, 1)
+        if (ch == "\\")      printf "%s", "\\\\"
+        else if (ch == "\"") printf "%s", "\\\""
+        else if (ch in esc)  printf "%s", esc[ch]
+        else                 printf "%s", ch
+      }
+    }
+  '
+}
+
+directive='<important>You have persistent CortexDB memory through the available CortexDB MCP tools. Use the configured brain (CORTEXDB_REMOTE or CORTEXDB_PATH; default ~/.cortexdb/cortexdb.db) proactively.
+- Before answering from assumptions about past decisions, preferences or project background, call knowledge_memory_recall. Use only relevant returned evidence; unrelated hits do not establish an answer.
+- For relationships such as ownership and dependencies, call graph_schema then graph_cypher_query, expand_graph or SPARQL. A co_occurs edge only means two names appeared together, not ownership, usage or dependency.
+- Save durable preferences, decisions and facts through memory_save or knowledge_save with stable ids and concise content. Preserve corrections and their source.
+- If no relevant evidence is found, say so. If tools are unavailable, skip them.</important>'
 
 # A machine that answered about recall before capture could be offered is asked
 # about it here, once: it is recorded as asked when it goes out.
 offer="$("$(dirname "$0")/cortexdb-capture-offer" 2>/dev/null || true)"
 if [ -n "$offer" ]; then
-  directive="${directive}\n${offer}"
+  directive="${directive}
+${offer}"
   "$(dirname "$0")/cortexdb-capture-offer" --asked 2>/dev/null || true
 fi
 
@@ -46,5 +74,5 @@ if [ -n "$bin" ]; then
   CORTEXDB_SESSION_DIRECTIVE="$directive" exec "$bin" --session-context
 fi
 
-printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"}}\n' "$directive"
+printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"}}\n' "$(json_escape "$directive")"
 exit 0

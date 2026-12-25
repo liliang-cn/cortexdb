@@ -294,3 +294,151 @@ func TestReconcileRebuildsSnapshotOfAnotherModel(t *testing.T) {
 		}
 	}
 }
+
+func TestReconcileRebuildsIVFSnapshotOfAnotherModel(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "brain-ivf.db")
+	before, after := reconcileTestVectors(20, reconcileTestDim, 11), reconcileTestVectors(20, reconcileTestDim, 12)
+
+	openIVF := func() *SQLiteStore {
+		cfg := DefaultConfig()
+		cfg.Path = path
+		cfg.VectorDim = reconcileTestDim
+		cfg.IndexType = IndexTypeIVF
+		cfg.HNSW.Enabled = false
+		cfg.IVF.Enabled = true
+		cfg.IVF.NCentroids = 4
+		cfg.AutoSave.Enabled = false
+		s, err := NewWithConfig(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Init(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+
+	s := openIVF()
+	upsertAll(t, s, "chunk:doc:", before)
+	if err := s.TrainIndex(context.Background(), 4); err != nil {
+		t.Fatal(err)
+	}
+	for i, v := range after {
+		raw, err := encoding.EncodeVector(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`UPDATE embeddings SET vector = ?, created_at = '2001-01-01 00:00:00' WHERE id = ?`, raw, fmt.Sprintf("chunk:doc:%d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	closeStore(t, s)
+
+	reopened := openIVF()
+	defer closeStore(t, reopened)
+	gotByID := map[string][]float32{}
+	for i, id := range reopened.ivfIndex.IDs {
+		gotByID[id] = reopened.ivfIndex.Vectors[i]
+	}
+	for i, v := range after {
+		id := fmt.Sprintf("chunk:doc:%d", i)
+		if !equalVectors(gotByID[id], v) {
+			t.Fatalf("IVF index still holds old model's vector for %s", id)
+		}
+	}
+}
+
+func TestReconcileBiasesSamplingTowardChunks(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "brain-chunks.db")
+	others := reconcileTestVectors(80, reconcileTestDim, 21)
+	chunksBefore := reconcileTestVectors(4, reconcileTestDim, 22)
+	chunksAfter := reconcileTestVectors(4, reconcileTestDim, 23)
+
+	s := openSnapshotStore(t, path, true)
+	upsertAll(t, s, "other:", others)
+	upsertAll(t, s, "chunk:doc:", chunksBefore)
+	for i, v := range chunksAfter {
+		raw, err := encoding.EncodeVector(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`UPDATE embeddings SET vector = ?, created_at = '2001-01-01 00:00:00' WHERE id = ?`, raw, fmt.Sprintf("chunk:doc:%d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	closeStore(t, s)
+
+	reopened := openSnapshotStore(t, path, true)
+	defer closeStore(t, reopened)
+	for i, v := range chunksAfter {
+		id := fmt.Sprintf("chunk:doc:%d", i)
+		if got := reopened.hnswIndex.Nodes[id].Vector; !equalVectors(got, v) {
+			t.Fatalf("stale snapshot survived for %s despite chunk vector change", id)
+		}
+	}
+}
+
+func TestReconcileRetrainsQuantizerWhenModelChanges(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "brain-quant.db")
+	// Model A lives in [-200, -100]; Model B lives in [100, 200].
+	// Reusing Model A's scalar quantizer bounds would clamp every Model B vector
+	// to the exact same maximum code, destroying search quality.
+	before := reconcileTestVectors(30, reconcileTestDim, 31)
+	after := reconcileTestVectors(30, reconcileTestDim, 32)
+	for i := range before {
+		for j := range before[i] {
+			before[i][j] = before[i][j]*50 - 150
+			after[i][j] = after[i][j]*50 + 150
+		}
+	}
+
+	openQuant := func() *SQLiteStore {
+		cfg := DefaultConfig()
+		cfg.Path = path
+		cfg.VectorDim = reconcileTestDim
+		cfg.HNSW.Enabled = true
+		cfg.Quantization = QuantizationConfig{Enabled: true, Type: "scalar", NBits: 8}
+		cfg.AutoSave.Enabled = false
+		s, err := NewWithConfig(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Init(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+
+	s := openQuant()
+	upsertAll(t, s, "chunk:q:", before)
+	closeStore(t, s)
+
+	// Reopen once so the trained quantizer and quantized HNSW snapshot exist,
+	// then replace the stored DB vectors with Model B before closing so the
+	// old quantized snapshot stays on disk.
+	s = openQuant()
+	for i, v := range after {
+		raw, err := encoding.EncodeVector(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`UPDATE embeddings SET vector = ?, created_at = '2001-01-01 00:00:00' WHERE id = ?`, raw, fmt.Sprintf("chunk:q:%d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	closeStore(t, s)
+
+	reopened := openQuant()
+	defer closeStore(t, reopened)
+	// After retraining on Model B ([100, 200]), searching for Model B's vectors
+	// must recover the matching IDs rather than clamping everything together.
+	hits := 0
+	for i, v := range after {
+		if got := topID(t, reopened, v); got == fmt.Sprintf("chunk:q:%d", i) {
+			hits++
+		}
+	}
+	if hits < len(after)*3/4 {
+		t.Fatalf("quantizer was not retrained on new model's vectors: only %d/%d self-hits", hits, len(after))
+	}
+}

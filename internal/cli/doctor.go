@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -102,6 +103,9 @@ func captureState() string {
 		return "enabled (CORTEXDB_LLM_BASE_URL)"
 	}
 	if len(answer) > 1 && answer[0] == "on" && answer[1] == "cli://claude" {
+		if _, err := exec.LookPath("claude"); err != nil {
+			return "enabled (cli://claude, but claude command not found in PATH)"
+		}
 		return "enabled (claude command, Claude Code sessions)"
 	}
 	return "not_configured"
@@ -168,16 +172,18 @@ func inspectBrain(ctx context.Context) (doctorReport, error) {
 	}
 	cctx, cancel := context.WithTimeout(ctx, localCheckTimeout)
 	defer cancel()
+	immutable := false
 	err = checkSQLite(cctx, absolute, false)
 	if isReadonlyDirectory(err) {
 		// Healthy, just not openable the usual way. Immutable skips the -shm
 		// a WAL reader needs; no writer can be active without one, so the file
 		// is all there is to read.
 		report.Note = "directory is not writable; checked the database file as immutable"
+		immutable = true
 		err = checkSQLite(cctx, absolute, true)
 	}
 	if err == nil {
-		report.Search = searchState(recordedModel(cctx, absolute))
+		report.Search = searchState(recordedModel(cctx, absolute, immutable))
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return report, fmt.Errorf("integrity check did not finish within %s", localCheckTimeout)
@@ -187,8 +193,12 @@ func inspectBrain(ctx context.Context) (doctorReport, error) {
 
 // recordedModel is the embedding model the brain names for itself, or "". A
 // brain from before it could name one has no such table.
-func recordedModel(ctx context.Context, path string) string {
-	uri := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro"}
+func recordedModel(ctx context.Context, path string, immutable bool) string {
+	query := "mode=ro"
+	if immutable {
+		query += "&immutable=1"
+	}
+	uri := url.URL{Scheme: "file", Path: path, RawQuery: query}
 	db, err := sql.Open("sqlite", uri.String())
 	if err != nil {
 		return ""

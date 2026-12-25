@@ -57,12 +57,13 @@ const renderGraphHTMLDescription = "Render the brain's knowledge graph to a self
 // Registered in both local and shared-brain mode, from one place, so the two
 // cannot drift into offering different contracts.
 func addRenderGraphHTMLTool(server *mcp.Server) {
+	destructive := false
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "render_graph_html",
 		Description: renderGraphHTMLDescription,
 		Annotations: &mcp.ToolAnnotations{
-			Title:        "Render knowledge graph to HTML",
-			ReadOnlyHint: true,
+			Title:           "Render knowledge graph to HTML",
+			DestructiveHint: &destructive,
 		},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in renderGraphHTMLIn) (*mcp.CallToolResult, renderGraphHTMLOut, error) {
 		res, err := renderGraphHTML(ctx, strings.TrimSpace(in.OutDir), in.Organize)

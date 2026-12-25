@@ -161,6 +161,33 @@ func (w watchedEmbedder) EmbedBatch(ctx context.Context, texts []string) ([][]fl
 	return v, err
 }
 
+// probeEmbedder strips timeout, watch, and cache wrappers so a probe calls the
+// embedder directly under its own deadline, while keeping guardedEmbedder
+// active so a switched brain reports ErrEmbedderChanged instead of flipping
+// health status back to healthy.
+func probeEmbedder(e Embedder) Embedder {
+	var guard *guardedEmbedder
+	for {
+		switch w := e.(type) {
+		case timedEmbedder:
+			e = w.Embedder
+		case watchedEmbedder:
+			e = w.Embedder
+		case guardedEmbedder:
+			g := w
+			guard = &g
+			e = w.Embedder
+		case cachedEmbedder:
+			e = w.Embedder
+		default:
+			if guard != nil {
+				return guardedEmbedder{Embedder: e, db: guard.db}
+			}
+			return e
+		}
+	}
+}
+
 // unwrapEmbedder returns the embedder the caller configured.
 func unwrapEmbedder(e Embedder) Embedder {
 	for {
@@ -374,7 +401,7 @@ func (db *DB) ProbeEmbedder(ctx context.Context, timeout time.Duration) (time.Du
 		defer cancel()
 	}
 	start := time.Now()
-	_, err := unwrapEmbedder(db.embedder).Embed(ctx, embedderProbeText)
+	_, err := probeEmbedder(db.embedder).Embed(ctx, embedderProbeText)
 	took := time.Since(start)
 	// A call that runs out its own bound is the finding here, not a caller
 	// giving up: a sleeping host answers nothing at all.

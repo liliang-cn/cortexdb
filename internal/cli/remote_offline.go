@@ -19,6 +19,7 @@ package cli
 // capture and the command line.
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -64,7 +65,7 @@ func linkBrain(client rpcv1.ToolsServiceClient, addr, token string) *brainLink {
 	sum := sha256.Sum256([]byte(addr + "\x00" + token))
 	home, err := os.UserHomeDir()
 	if err != nil {
-		home = os.TempDir()
+		home = filepath.Join(os.TempDir(), fmt.Sprintf("cortexdb-%d", os.Getuid()))
 	}
 	l := &brainLink{ToolsServiceClient: client, addr: addr, dir: filepath.Join(home, ".cortexdb", "remote", hex.EncodeToString(sum[:8]))}
 	if copyWanted() {
@@ -72,6 +73,30 @@ func linkBrain(client rpcv1.ToolsServiceClient, addr, token string) *brainLink {
 	}
 	return l
 }
+
+type remoteBrainMeta struct {
+	Addr string `json:"addr"`
+}
+
+func (l *brainLink) recordMeta() {
+	if l.addr == "" {
+		return
+	}
+	path := filepath.Join(l.dir, "brain.json")
+	if raw, err := os.ReadFile(path); err == nil {
+		var m remoteBrainMeta
+		if json.Unmarshal(raw, &m) == nil && m.Addr == l.addr {
+			return
+		}
+	}
+	if raw, err := json.Marshal(remoteBrainMeta{Addr: l.addr}); err == nil {
+		_ = writePrivate(path, raw)
+	}
+}
+
+// errOutboxBusy reports that another process holds the outbox lock, so waiting
+// saves were not drained by this call.
+var errOutboxBusy = errors.New("another process is sending the outbox")
 
 // away reports an error that says the brain did not get the call, or did not
 // answer it in time.
@@ -93,6 +118,7 @@ func (l *brainLink) ListTools(ctx context.Context, in *rpcv1.ListToolsRequest, o
 				if old, _ := os.ReadFile(l.catalogue()); string(old) != string(raw) {
 					_ = writePrivate(l.catalogue(), raw)
 				}
+				l.recordMeta()
 			}
 		}
 		return list, nil
@@ -160,8 +186,14 @@ func (l *brainLink) awayNote() string { return "the shared brain at " + l.addr +
 func (l *brainLink) CallTool(ctx context.Context, in *rpcv1.CallToolRequest, opts ...grpc.CallOption) (*rpcv1.CallToolResponse, error) {
 	name := in.GetName()
 	if !l.readOnly(name) && waiting(l.outbox()) > 0 {
-		if _, _, err := l.sendWaiting(ctx); away(err) {
-			return l.withoutBrain(ctx, name, in.GetArgsJson(), err)
+		if _, _, err := l.sendWaiting(ctx); err != nil {
+			if away(err) {
+				return l.withoutBrain(ctx, name, in.GetArgsJson(), err)
+			}
+			if id := idOf(name, in.GetArgsJson()); id != "" {
+				return l.spool(ctx, name, in.GetArgsJson(), id, "older saves are still waiting to be sent to "+l.addr, err)
+			}
+			return nil, err
 		}
 	}
 	resp, err := l.ToolsServiceClient.CallTool(ctx, in, opts...)
@@ -171,17 +203,22 @@ func (l *brainLink) CallTool(ctx context.Context, in *rpcv1.CallToolRequest, opt
 	return resp, err
 }
 
+func (l *brainLink) spool(ctx context.Context, name, args, id, why string, cause error) (*rpcv1.CallToolResponse, error) {
+	reason := status.Convert(cause).Message()
+	if err := l.keep(name, args); err != nil {
+		return nil, status.Errorf(codes.Unavailable, "%s (%s), and the save could not be kept on this machine either: %v", why, reason, err)
+	}
+	if l.copy != nil {
+		l.copy.apply(context.WithoutCancel(ctx), name, args)
+	}
+	return kept(name, id, why), nil
+}
+
 // withoutBrain does what can be done of a call while the brain is away.
 func (l *brainLink) withoutBrain(ctx context.Context, name, args string, cause error) (*rpcv1.CallToolResponse, error) {
 	reason := status.Convert(cause).Message()
-	if idOf(name, args) != "" {
-		if err := l.keep(name, args); err != nil {
-			return nil, status.Errorf(codes.Unavailable, "%s (%s), and the save could not be kept on this machine either: %v", l.awayNote(), reason, err)
-		}
-		if l.copy != nil {
-			l.copy.apply(context.WithoutCancel(ctx), name, args)
-		}
-		return kept(name, idOf(name, args), l.awayNote()), nil
+	if id := idOf(name, args); id != "" {
+		return l.spool(ctx, name, args, id, l.awayNote(), cause)
 	}
 	if !l.readOnly(name) {
 		return nil, status.Errorf(codes.Unavailable, "%s, so this was NOT done (%s). Only memory_save and knowledge_save are kept and sent later", l.awayNote(), reason)
@@ -211,9 +248,9 @@ func idOf(name, args string) string {
 	}
 	switch name {
 	case "memory_save":
-		return in.MemoryID
+		return strings.TrimSpace(in.MemoryID)
 	case "knowledge_save":
-		return in.KnowledgeID
+		return strings.TrimSpace(in.KnowledgeID)
 	}
 	return ""
 }
@@ -261,6 +298,7 @@ func (l *brainLink) keep(name, args string) error {
 	}
 	var salt [4]byte
 	_, _ = rand.Read(salt[:])
+	l.recordMeta()
 	return writePrivate(filepath.Join(l.outbox(), fmt.Sprintf("%020d-%s.json", time.Now().UnixNano(), hex.EncodeToString(salt[:]))), raw)
 }
 
@@ -304,7 +342,10 @@ func waiting(dir string) int { return len(saves(dir)) }
 func (l *brainLink) sendWaiting(ctx context.Context) (sent, refused int, err error) {
 	unlock, ok := lockDir(ctx, l.outbox())
 	if !ok {
-		return 0, 0, nil // another process of this user is sending them
+		if ctx.Err() != nil {
+			return 0, 0, ctx.Err()
+		}
+		return 0, 0, errOutboxBusy
 	}
 	defer unlock()
 	files := saves(l.outbox())
@@ -330,8 +371,12 @@ func (l *brainLink) sendWaiting(ctx context.Context) (sent, refused int, err err
 			return sent, refused, err
 		}
 		var save waitingSave
+		parsed := true
 		if err := json.Unmarshal(raw, &save); err != nil {
+			parsed = false
 			save = waitingSave{Refused: "the file cannot be read: " + err.Error()}
+		} else if strings.TrimSpace(save.Tool) == "" {
+			save.Refused = "the outbox entry has no tool name"
 		} else {
 			err = l.send(ctx, save, changed)
 			if err != nil && !refuses(err) {
@@ -356,7 +401,7 @@ func (l *brainLink) sendWaiting(ctx context.Context) (sent, refused int, err err
 		} else {
 			refused++
 			log.Printf("cortexdb: a save kept while the brain was away was not taken: %s (see `cortexdb outbox list`)", save.Refused)
-			if save.Tool != "" {
+			if parsed {
 				if raw, err = json.Marshal(save); err != nil {
 					return sent, refused, err
 				}
@@ -368,32 +413,50 @@ func (l *brainLink) sendWaiting(ctx context.Context) (sent, refused int, err err
 		if err := os.Remove(path); err != nil {
 			return sent, refused, err
 		}
+		if save.Refused != "" && l.copy != nil && !l.copy.off {
+			if id := idOf(save.Tool, string(save.Args)); id != "" {
+				if rerr := l.copy.refreshOne(ctx, l.ToolsServiceClient, save.Tool, id); rerr != nil {
+					log.Printf("cortexdb: could not refresh %s %s in the copy: %v", save.Tool, id, rerr)
+				}
+			}
+		}
 	}
 	return sent, refused, nil
 }
 
-// refuses reports an error about this save alone. One about the token or the
-// server would be the same for every save, so they are kept for later.
+// refuses reports a permanent client error about this save alone. Transient
+// server, network, or authentication errors return false so the outbox stops
+// and retries later.
 func refuses(err error) bool {
-	switch status.Code(err) {
-	case codes.Unavailable, codes.DeadlineExceeded, codes.Canceled, codes.Unauthenticated, codes.ResourceExhausted, codes.Aborted, codes.Unimplemented:
+	if err == nil {
 		return false
 	}
-	return !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled)
+	switch status.Code(err) {
+	case codes.InvalidArgument, codes.FailedPrecondition, codes.PermissionDenied, codes.NotFound, codes.OutOfRange, codes.AlreadyExists:
+		return true
+	}
+	return false
 }
 
 func (l *brainLink) send(ctx context.Context, save waitingSave, changed map[string]time.Time) error {
 	id := idOf(save.Tool, string(save.Args))
-	if at := changed[save.Tool+" "+id]; at.After(save.KeptAt) && !save.Over && !l.holds(ctx, save, id) {
-		return status.Errorf(codes.FailedPrecondition, "%s was changed or deleted on the brain at %s, after this save was made", id, at.Format(time.RFC3339))
+	if at := changed[save.Tool+" "+id]; at.After(save.KeptAt) && !save.Over {
+		same, err := l.holds(ctx, save, id)
+		if err != nil {
+			return err
+		}
+		if !same {
+			return status.Errorf(codes.FailedPrecondition, "%s was changed or deleted on the brain at %s, after this save was made", id, at.Format(time.RFC3339))
+		}
 	}
 	_, err := l.ToolsServiceClient.CallTool(ctx, &rpcv1.CallToolRequest{Name: save.Tool, ArgsJson: string(save.Args)})
 	return err
 }
 
 // holds reports whether the brain's record already has this save's text: the
-// save arrived and only the answer to it was lost.
-func (l *brainLink) holds(ctx context.Context, save waitingSave, id string) bool {
+// save arrived and only the answer to it was lost. Transient errors are
+// returned so callers retry instead of refusing on a false conflict.
+func (l *brainLink) holds(ctx context.Context, save waitingSave, id string) (bool, error) {
 	get, args := "memory_get", map[string]string{"memory_id": id}
 	if save.Tool == "knowledge_save" {
 		get, args = "knowledge_get", map[string]string{"knowledge_id": id}
@@ -401,7 +464,11 @@ func (l *brainLink) holds(ctx context.Context, save waitingSave, id string) bool
 	raw, _ := json.Marshal(args)
 	resp, err := l.ToolsServiceClient.CallTool(ctx, &rpcv1.CallToolRequest{Name: get, ArgsJson: string(raw)})
 	if err != nil {
-		return false
+		switch status.Code(err) {
+		case codes.NotFound, codes.PermissionDenied:
+			return false, nil
+		}
+		return false, err
 	}
 	var there struct {
 		Memory    cortexdb.MemoryRecord    `json:"memory"`
@@ -410,8 +477,10 @@ func (l *brainLink) holds(ctx context.Context, save waitingSave, id string) bool
 	var mine struct {
 		Content string `json:"content"`
 	}
-	return json.Unmarshal([]byte(resp.GetResultJson()), &there) == nil && json.Unmarshal(save.Args, &mine) == nil &&
-		strings.TrimSpace(there.Memory.Content+there.Knowledge.Content) == strings.TrimSpace(mine.Content)
+	if json.Unmarshal([]byte(resp.GetResultJson()), &there) != nil || json.Unmarshal(save.Args, &mine) != nil {
+		return false, nil
+	}
+	return strings.TrimSpace(there.Memory.Content+there.Knowledge.Content) == strings.TrimSpace(mine.Content), nil
 }
 
 // changedSince is when each memory and document last changed on the brain,
@@ -429,7 +498,8 @@ func (l *brainLink) changedSince(ctx context.Context, since time.Time) (map[stri
 		}
 		resp, err := l.ToolsServiceClient.CallTool(ctx, &rpcv1.CallToolRequest{Name: "changes_since", ArgsJson: string(raw)})
 		if err != nil {
-			if refuses(err) {
+			switch status.Code(err) {
+			case codes.NotFound, codes.Unimplemented, codes.PermissionDenied:
 				return nil, nil
 			}
 			return nil, err
@@ -457,30 +527,74 @@ func (l *brainLink) changedSince(ctx context.Context, since time.Time) (map[stri
 // renews it far more often.
 const lockAge = time.Minute
 
+func removeLockIfToken(path, token string) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if string(raw) != token {
+		return nil
+	}
+	return os.Remove(path)
+}
+
+func breakStaleLock(path string, age time.Duration) bool {
+	info, err := os.Stat(path)
+	if err != nil || time.Since(info.ModTime()) <= age {
+		return false
+	}
+	staleTok, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	info2, err := os.Stat(path)
+	if err != nil || !os.SameFile(info, info2) || time.Since(info2.ModTime()) <= age {
+		return false
+	}
+	curTok, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(curTok, staleTok) {
+		return false
+	}
+	return os.Remove(path) == nil
+}
+
 // lockDir makes this process the only one to send or copy in dir. It waits a
 // little for another to finish.
 func lockDir(ctx context.Context, dir string) (unlock func(), ok bool) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, false
 	}
+	var salt [16]byte
+	_, _ = rand.Read(salt[:])
+	token := fmt.Sprintf("%d-%s", os.Getpid(), hex.EncodeToString(salt[:]))
 	path := filepath.Join(dir, "lock")
 	for try := 0; ; try++ {
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if err == nil {
-			_ = f.Close()
+			_, werr := f.WriteString(token)
+			cerr := f.Close()
+			if werr != nil || cerr != nil {
+				_ = removeLockIfToken(path, token)
+				return nil, false
+			}
 			break
 		}
-		if info, serr := os.Stat(path); serr == nil && time.Since(info.ModTime()) > lockAge {
-			_ = os.Remove(path)
-			continue
-		}
-		if try == 20 || ctx.Err() != nil {
+		if try >= 20 || ctx.Err() != nil {
 			return nil, false
 		}
-		time.Sleep(100 * time.Millisecond)
+		if breakStaleLock(path, lockAge) {
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return nil, false
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
 	done := make(chan struct{})
+	stopped := make(chan struct{})
 	go func() {
+		defer close(stopped)
 		tick := time.NewTicker(lockAge / 4)
 		defer tick.Stop()
 		for {
@@ -488,11 +602,20 @@ func lockDir(ctx context.Context, dir string) (unlock func(), ok bool) {
 			case <-done:
 				return
 			case now := <-tick.C:
-				_ = os.Chtimes(path, now, now)
+				if raw, err := os.ReadFile(path); err == nil && string(raw) == token {
+					_ = os.Chtimes(path, now, now)
+				}
 			}
 		}
 	}()
-	return func() { close(done); _ = os.Remove(path) }, true
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			close(done)
+			<-stopped
+			_ = removeLockIfToken(path, token)
+		})
+	}, true
 }
 
 // linkInterval is how often a running MCP server looks whether the brain is
@@ -580,6 +703,37 @@ func (l *brainLink) relist(server *mcp.Server, was, now *rpcv1.ListToolsResponse
 	addLocalTools(server, l, l.addr)
 }
 
+// otherTokenOutboxes finds sibling remote dirs recorded for the same brain addr
+// that still have waiting or refused saves (for instance after token rotation).
+func otherTokenOutboxes(currentDir, addr string) (count int, dirs []string) {
+	parent := filepath.Dir(currentDir)
+	curBase := filepath.Base(currentDir)
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		return 0, nil
+	}
+	for _, e := range entries {
+		if !e.IsDir() || e.Name() == curBase {
+			continue
+		}
+		dir := filepath.Join(parent, e.Name())
+		raw, err := os.ReadFile(filepath.Join(dir, "brain.json"))
+		if err != nil {
+			continue
+		}
+		var m remoteBrainMeta
+		if json.Unmarshal(raw, &m) != nil || m.Addr != addr {
+			continue
+		}
+		n := waiting(filepath.Join(dir, "outbox")) + waiting(filepath.Join(dir, "refused"))
+		if n > 0 {
+			count += n
+			dirs = append(dirs, dir)
+		}
+	}
+	return count, dirs
+}
+
 // runOutboxList and runOutboxSend are `cortexdb outbox`.
 func runOutboxList(inv *invocation, _ []string) int {
 	addr, token, ok := remoteConfigured()
@@ -606,10 +760,16 @@ func runOutboxList(inv *invocation, _ []string) int {
 			rows = append(rows, row{s.Tool, idOf(s.Tool, string(s.Args)), s.KeptAt, s.Refused, path})
 		}
 	}
+	otherCount, otherDirs := otherTokenOutboxes(l.dir, addr)
 	if inv.json() {
-		return inv.printJSON(map[string]any{"brain": addr, "saves": rows})
+		payload := map[string]any{"brain": addr, "saves": rows}
+		if otherCount > 0 {
+			payload["other_token_saves"] = otherCount
+			payload["other_token_dirs"] = otherDirs
+		}
+		return inv.printJSON(payload)
 	}
-	if len(rows) == 0 {
+	if len(rows) == 0 && otherCount == 0 {
 		fmt.Fprintf(inv.stdout, "Nothing waits to be sent to %s.\n", addr)
 		return exitOK
 	}
@@ -620,7 +780,44 @@ func runOutboxList(inv *invocation, _ []string) int {
 		}
 		fmt.Fprintf(inv.stdout, "%s  %s %s  %s\n  %s\n", r.KeptAt.Local().Format("2006-01-02 15:04"), r.Tool, r.ID, state, r.File)
 	}
+	if otherCount > 0 {
+		fmt.Fprintf(inv.stdout, "Note: %d save(s) for %s exist under a different token in %s.\n", otherCount, addr, strings.Join(otherDirs, ", "))
+	}
 	return exitOK
+}
+
+func (l *brainLink) requeueRefused(ctx context.Context, inv *invocation) error {
+	unlock, ok := lockDir(ctx, l.outbox())
+	if !ok {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return errOutboxBusy
+	}
+	defer unlock()
+	for _, path := range saves(l.refused()) {
+		s, err := readSave(path)
+		if err != nil {
+			inv.note("%s cannot be read and stays where it is", path)
+			continue
+		}
+		if strings.TrimSpace(s.Tool) == "" {
+			inv.note("%s has no tool name and stays where it is", path)
+			continue
+		}
+		s.Refused, s.Over = "", true
+		raw, err := json.Marshal(s)
+		if err == nil {
+			err = writePrivate(filepath.Join(l.outbox(), filepath.Base(path)), raw)
+		}
+		if err == nil {
+			err = os.Remove(path)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func runOutboxSend(inv *invocation, args []string) int {
@@ -637,23 +834,8 @@ func runOutboxSend(inv *invocation, args []string) int {
 	ctx, stop := interruptible()
 	defer stop()
 	if slices.Contains(args, "--refused") {
-		for _, path := range saves(l.refused()) {
-			s, err := readSave(path)
-			if err != nil {
-				inv.note("%s cannot be read and stays where it is", path)
-				continue
-			}
-			s.Refused, s.Over = "", true
-			raw, err := json.Marshal(s)
-			if err == nil {
-				err = writePrivate(filepath.Join(l.outbox(), filepath.Base(path)), raw)
-			}
-			if err == nil {
-				err = os.Remove(path)
-			}
-			if err != nil {
-				return inv.fail(err)
-			}
+		if err := l.requeueRefused(ctx, inv); err != nil {
+			return inv.fail(err)
 		}
 	}
 	sent, refused, err := l.sendWaiting(ctx)

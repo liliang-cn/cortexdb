@@ -216,7 +216,7 @@ func (b *KnowledgeMemory) Recall(ctx context.Context, req KnowledgeMemoryRecallR
 	// Last, over the finished lists: what was said of these records before.
 	resp.Memories = b.db.applyMemoryMarks(ctx, query, resp.Memories)
 	if knowledgeResp != nil {
-		b.db.applyKnowledgeMarks(ctx, query, knowledgeResp)
+		b.db.applyKnowledgeMarks(ctx, query, knowledgeResp, req.TopKKnowledge, req.ChunkWindow, req.MaxContextChars)
 		resp.Knowledge, resp.Chunks = knowledgeResp.Results, knowledgeResp.Chunks
 	}
 

@@ -187,6 +187,11 @@ func parseConflictJudgment(raw string) (cortexdb.MemoryConflictJudgment, error) 
 	}, nil
 }
 
+// conflictScanOverlap keeps a 2-second lookback margin across ticks so
+// whole-second CURRENT_TIMESTAMP truncation or concurrent commits cannot be
+// skipped between scans.
+const conflictScanOverlap = 2 * time.Second
+
 // scanConflictsEvery runs incremental memory conflict scans on a ticker until
 // ctx is canceled, advancing its since watermark after each successful scan.
 func scanConflictsEvery(ctx context.Context, db *cortexdb.DB, every, timeout time.Duration, logf func(string, ...any)) {
@@ -196,7 +201,7 @@ func scanConflictsEvery(ctx context.Context, db *cortexdb.DB, every, timeout tim
 	if timeout <= 0 {
 		timeout = 2 * time.Minute
 	}
-	watermark := time.Now().UTC().Add(-every)
+	watermark := time.Now().UTC().Add(-max(every, conflictScanOverlap))
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 
@@ -217,7 +222,7 @@ func scanConflictsEvery(ctx context.Context, db *cortexdb.DB, every, timeout tim
 				}
 				continue
 			}
-			watermark = scanStart
+			watermark = scanStart.Add(-conflictScanOverlap)
 			if logf != nil && (res.Raised > 0 || len(res.Findings) > 0) {
 				logf("conflict scan: scanned=%d findings=%d raised=%d judge_calls=%d (sv=%d ent=%d sim=%d)",
 					res.ScannedMemories, len(res.Findings), res.Raised, res.JudgeCalls,

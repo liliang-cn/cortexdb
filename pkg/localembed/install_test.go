@@ -52,6 +52,7 @@ func (s *repo) whole(w http.ResponseWriter, from int) {
 func (s *repo) drop(w http.ResponseWriter, from, n int) {
 	w.Header().Set("Content-Length", strconv.Itoa(len(s.body)-from))
 	if from > 0 {
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", from, len(s.body)-1, len(s.body)))
 		w.WriteHeader(http.StatusPartialContent)
 	}
 	_, _ = w.Write(s.body[from : from+n])
@@ -136,6 +137,7 @@ func TestInstallSurvivesAServerWithoutRangesAndAStall(t *testing.T) {
 		case 1:
 			s.drop(w, 0, 300_000)
 		case 2: // connected, and then silent
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", from, len(s.body)-1, len(s.body)))
 			w.WriteHeader(http.StatusPartialContent)
 			w.(http.Flusher).Flush()
 			<-r.Context().Done()
@@ -245,5 +247,63 @@ func TestInstallFromAFolderAndRemove(t *testing.T) {
 	}
 	if _, err := os.Stat(mine); err != nil {
 		t.Errorf("removed a file that is not the model's: %v", err)
+	}
+}
+
+func TestInstallRejectsOversizedResponses(t *testing.T) {
+	t.Run("declared Content-Length too large", func(t *testing.T) {
+		s, m, path := testRepo(t, func(s *repo, w http.ResponseWriter, r *http.Request, n int64, from int) {
+			w.Header().Set("Content-Length", strconv.Itoa(len(s.body)+1024))
+			w.WriteHeader(http.StatusOK)
+		})
+		err := m.Install(context.Background(), InstallOptions{})
+		if err == nil || !strings.Contains(err.Error(), "offered") {
+			t.Fatalf("expected oversized Content-Length error, got %v", err)
+		}
+		if s.requests.Load() != int64(fruitless) {
+			t.Errorf("requests = %d, want %d", s.requests.Load(), fruitless)
+		}
+		if _, err := os.Stat(path + ".part"); !os.IsNotExist(err) {
+			t.Errorf(".part should not exist: %v", err)
+		}
+	})
+
+	t.Run("chunked body exceeds expected size without looping forever", func(t *testing.T) {
+		s, m, path := testRepo(t, func(s *repo, w http.ResponseWriter, r *http.Request, n int64, from int) {
+			// Flush header without Content-Length so Transfer-Encoding: chunked is used
+			// (e.g., captive portal HTML larger than expected file size).
+			w.WriteHeader(http.StatusOK)
+			w.(http.Flusher).Flush()
+			_, _ = w.Write(s.body)
+			_, _ = w.Write([]byte("extra captive portal bytes"))
+		})
+		err := m.Install(context.Background(), InstallOptions{})
+		if err == nil || !strings.Contains(err.Error(), "more than") {
+			t.Fatalf("expected oversized body error, got %v", err)
+		}
+		if s.requests.Load() != int64(fruitless) {
+			t.Errorf("requests = %d, want %d (must not reset retry counter on oversize)", s.requests.Load(), fruitless)
+		}
+		if _, err := os.Stat(path + ".part"); !os.IsNotExist(err) {
+			t.Errorf("oversized .part was kept: %v", err)
+		}
+	})
+}
+
+func TestInstallRejectsBad206ContentRange(t *testing.T) {
+	s, m, _ := testRepo(t, func(s *repo, w http.ResponseWriter, r *http.Request, n int64, from int) {
+		if n == 1 {
+			s.drop(w, 0, 100_000)
+		}
+		w.Header().Set("Content-Range", "bytes 0-999999/1048576")
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(s.body)
+	})
+	err := m.Install(context.Background(), InstallOptions{})
+	if err == nil || !strings.Contains(err.Error(), "Content-Range") {
+		t.Fatalf("expected Content-Range error, got %v", err)
+	}
+	if s.requests.Load() != int64(1+fruitless) {
+		t.Errorf("requests = %d, want %d", s.requests.Load(), 1+fruitless)
 	}
 }

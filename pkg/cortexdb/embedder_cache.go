@@ -27,15 +27,20 @@ type cachedEmbedder struct {
 // embedCacheEntries bounds the cache: 2048 768-dimension vectors are 6 MB.
 const embedCacheEntries = 2048
 
+type cacheKey struct {
+	query bool
+	text  string
+}
+
 type embedCache struct {
 	mu       sync.Mutex
-	entries  map[string]*list.Element
+	entries  map[cacheKey]*list.Element
 	order    *list.List // front is most recently used
-	inflight map[string]*embedCall
+	inflight map[cacheKey]*embedCall
 }
 
 type embedCacheEntry struct {
-	key    string
+	key    cacheKey
 	vector []float32
 }
 
@@ -47,14 +52,14 @@ type embedCall struct {
 
 func newCachedEmbedder(e Embedder) cachedEmbedder {
 	return cachedEmbedder{Embedder: e, cache: &embedCache{
-		entries:  map[string]*list.Element{},
+		entries:  map[cacheKey]*list.Element{},
 		order:    list.New(),
-		inflight: map[string]*embedCall{},
+		inflight: map[cacheKey]*embedCall{},
 	}}
 }
 
 func (c cachedEmbedder) Embed(ctx context.Context, text string) ([]float32, error) {
-	return c.embed(ctx, text, text, c.Embedder.Embed)
+	return c.embed(ctx, cacheKey{text: text}, c.Embedder.Embed)
 }
 
 // EmbedQuery keeps a question apart from the same words stored as a text, when
@@ -64,10 +69,10 @@ func (c cachedEmbedder) EmbedQuery(ctx context.Context, text string) ([]float32,
 	if !ok {
 		return c.Embed(ctx, text)
 	}
-	return c.embed(ctx, "question\x00"+text, text, q.EmbedQuery)
+	return c.embed(ctx, cacheKey{query: true, text: text}, q.EmbedQuery)
 }
 
-func (c cachedEmbedder) embed(ctx context.Context, key, text string, model func(context.Context, string) ([]float32, error)) ([]float32, error) {
+func (c cachedEmbedder) embed(ctx context.Context, key cacheKey, model func(context.Context, string) ([]float32, error)) ([]float32, error) {
 	cache := c.cache
 	cache.mu.Lock()
 	if el, ok := cache.entries[key]; ok {
@@ -100,7 +105,7 @@ func (c cachedEmbedder) embed(ctx context.Context, key, text string, model func(
 	callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), embedCallTimeout)
 	go func() {
 		defer cancel()
-		call.vector, call.err = model(callCtx, text)
+		call.vector, call.err = model(callCtx, key.text)
 		cache.mu.Lock()
 		delete(cache.inflight, key)
 		if call.err == nil && len(call.vector) > 0 {

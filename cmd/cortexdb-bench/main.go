@@ -20,6 +20,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"math"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -593,11 +594,12 @@ func parseMins(spec string) (map[string]float64, error) {
 			continue
 		}
 		name, value, ok := strings.Cut(part, "=")
+		name, value = strings.TrimSpace(name), strings.TrimSpace(value)
 		least, err := strconv.ParseFloat(value, 64)
-		if !ok || err != nil {
-			return nil, fmt.Errorf("bad --min %q, want a score such as recall@10=0.60", part)
+		if !ok || err != nil || math.IsNaN(least) || math.IsInf(least, 0) || least <= 0 || least > 1 {
+			return nil, fmt.Errorf("bad --min %q, want a score in (0, 1] such as recall@10=0.60", part)
 		}
-		if _, known := metric(&eval.Report{}, name); !known {
+		if !validMetricName(name) {
 			return nil, fmt.Errorf("--min: unknown score %q (mrr, or recall, hit, all or ndcg with a cutoff such as recall@10)", name)
 		}
 		mins[name] = least
@@ -605,22 +607,56 @@ func parseMins(spec string) (map[string]float64, error) {
 	return mins, nil
 }
 
-// metric is the score called name in r. A cutoff the run did not score is 0,
-// which no floor accepts.
-func metric(r *eval.Report, name string) (score float64, known bool) {
+func validMetricName(name string) bool {
+	if name == "mrr" {
+		return true
+	}
+	kind, cutoff, ok := strings.Cut(name, "@")
+	if !ok {
+		return false
+	}
+	switch kind {
+	case "recall", "hit", "all", "ndcg":
+	default:
+		return false
+	}
+	k, err := strconv.Atoi(cutoff)
+	return err == nil && k > 0
+}
+
+// metric returns the score called name in r and whether r actually scored it.
+func metric(r *eval.Report, name string) (score float64, found bool) {
+	if r == nil {
+		return 0, false
+	}
 	if name == "mrr" {
 		return r.MRR, true
 	}
-	kind, cutoff, _ := strings.Cut(name, "@")
+	kind, cutoff, ok := strings.Cut(name, "@")
+	if !ok {
+		return 0, false
+	}
 	k, err := strconv.Atoi(cutoff)
-	at, known := map[string]map[int]float64{"recall": r.RecallAtK, "hit": r.HitAtK, "all": r.AllAtK, "ndcg": r.NDCGAtK}[kind]
-	return at[k], known && err == nil && k > 0
+	if err != nil || k <= 0 {
+		return 0, false
+	}
+	at := map[string]map[int]float64{"recall": r.RecallAtK, "hit": r.HitAtK, "all": r.AllAtK, "ndcg": r.NDCGAtK}[kind]
+	if at == nil {
+		return 0, false
+	}
+	val, present := at[k]
+	return val, present
 }
 
 func checkMins(mins map[string]float64, r *eval.Report) error {
 	var low []string
 	for _, name := range sortedKeys(mins) {
-		if got, _ := metric(r, name); got < mins[name] {
+		got, found := metric(r, name)
+		if !found {
+			low = append(low, fmt.Sprintf("%s was not scored", name))
+			continue
+		}
+		if got < mins[name] {
 			low = append(low, fmt.Sprintf("%s is %.4f, below %.4f", name, got, mins[name]))
 		}
 	}

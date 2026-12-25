@@ -10,6 +10,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -18,6 +19,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -69,6 +71,7 @@ type answerer struct {
 	answer, judge         graphflow.JSONGenerator
 	answerName, judgeName string
 	workers               int
+	retryDelay            time.Duration
 
 	mu    sync.Mutex
 	known map[string]json.RawMessage
@@ -77,7 +80,15 @@ type answerer struct {
 
 func openAnswerer(judgeModel, path string, workers int) (*answerer, error) {
 	name := cli.LLMName("")
-	a := &answerer{answer: cli.LLM(""), judge: cli.LLM(judgeModel), answerName: name, judgeName: cli.LLMName(judgeModel), workers: workers, known: map[string]json.RawMessage{}}
+	a := &answerer{
+		answer:     cli.LLM(""),
+		judge:      cli.LLM(judgeModel),
+		answerName: name,
+		judgeName:  cli.LLMName(judgeModel),
+		workers:    workers,
+		retryDelay: 3 * time.Second,
+		known:      map[string]json.RawMessage{},
+	}
 	if a.answer == nil {
 		return nil, errors.New("--answer needs a language model: set CORTEXDB_LLM_BASE_URL and CORTEXDB_LLM_MODEL")
 	}
@@ -89,11 +100,33 @@ func openAnswerer(judgeModel, path string, workers int) (*answerer, error) {
 	lines.Buffer(nil, 1<<20)
 	for lines.Scan() {
 		var l reply
-		if json.Unmarshal(lines.Bytes(), &l) == nil { // a line cut off by an interruption is asked for again
+		if json.Unmarshal(lines.Bytes(), &l) == nil && l.Key != "" && len(l.Reply) > 0 { // a line cut off by an interruption is asked for again
 			a.known[l.Key] = l.Reply
 		}
 	}
-	return a, lines.Err()
+	if err := lines.Err(); err != nil {
+		_ = a.file.Close()
+		return nil, err
+	}
+	// If a prior crash left a partial line without a trailing newline, terminate
+	// it so the next appended JSONL record starts on its own line.
+	if info, err := a.file.Stat(); err != nil {
+		_ = a.file.Close()
+		return nil, err
+	} else if info.Size() > 0 {
+		var last [1]byte
+		if _, err := a.file.ReadAt(last[:], info.Size()-1); err != nil {
+			_ = a.file.Close()
+			return nil, err
+		}
+		if last[0] != '\n' {
+			if _, err := a.file.Write([]byte{'\n'}); err != nil {
+				_ = a.file.Close()
+				return nil, err
+			}
+		}
+	}
+	return a, nil
 }
 
 type reply struct {
@@ -103,15 +136,30 @@ type reply struct {
 
 func (a *answerer) close() { _ = a.file.Close() }
 
+func decodeJSON(data []byte, out any) error {
+	if rv := reflect.ValueOf(out); rv.Kind() == reflect.Pointer && !rv.IsNil() {
+		rv.Elem().SetZero()
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	return dec.Decode(out)
+}
+
+func singleLine(s string) string {
+	return strings.TrimSpace(strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ").Replace(s))
+}
+
 // ask returns the model's reply decoded into out, from disk when this very
-// question was put to this model before.
-func (a *answerer) ask(ctx context.Context, llm graphflow.JSONGenerator, model, system, user string, out any) error {
+// question was put to this model before. If valid is non-nil, replies that
+// decode as JSON but fail valid() are not cached and trigger retries instead;
+// invalid cached lines already on disk are ignored and re-asked.
+func (a *answerer) ask(ctx context.Context, llm graphflow.JSONGenerator, model, system, user string, out any, valid func() bool) error {
 	sum := sha256.Sum256([]byte(model + "\x00" + system + "\x00" + user))
 	key := hex.EncodeToString(sum[:])
 	a.mu.Lock()
 	raw, ok := a.known[key]
 	a.mu.Unlock()
-	if ok && json.Unmarshal(raw, out) == nil {
+	if ok && decodeJSON(raw, out) == nil && (valid == nil || valid()) {
 		return nil
 	}
 	var err error
@@ -120,15 +168,19 @@ func (a *answerer) ask(ctx context.Context, llm graphflow.JSONGenerator, model, 
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
-			case <-time.After(time.Duration(try) * 3 * time.Second):
+			case <-time.After(time.Duration(try) * a.retryDelay):
 			}
 		}
 		var body []byte
 		if body, err = llm.GenerateJSON(ctx, system, user); err != nil {
 			continue
 		}
-		if err = json.Unmarshal(body, out); err != nil {
+		if err = decodeJSON(body, out); err != nil {
 			err = fmt.Errorf("the model's reply is not the JSON asked for: %w", err)
+			continue
+		}
+		if valid != nil && !valid() {
+			err = errors.New("the model's reply is missing required fields")
 			continue
 		}
 		var line []byte
@@ -148,26 +200,30 @@ func (a *answerer) judged(ctx context.Context, q question) (bool, error) {
 	var user strings.Builder
 	user.WriteString("Excerpts:\n")
 	for _, e := range q.excerpts {
-		user.WriteString("- " + strings.ReplaceAll(strings.TrimSpace(e), "\n", " ") + "\n")
+		user.WriteString("- " + singleLine(e) + "\n")
 	}
-	user.WriteString("\nQuestion: " + q.text)
+	user.WriteString("\nQuestion: " + singleLine(q.text))
 	var said struct {
 		Answer any `json:"answer"`
 	}
-	if err := a.ask(ctx, a.answer, a.answerName, answerSystem, user.String(), &said); err != nil {
+	if err := a.ask(ctx, a.answer, a.answerName, answerSystem, user.String(), &said, func() bool {
+		return said.Answer != nil
+	}); err != nil {
 		return false, fmt.Errorf("answer: %w", err)
 	}
-	if said.Answer == nil || strings.TrimSpace(fmt.Sprint(said.Answer)) == "" {
+	answerText := singleLine(fmt.Sprint(said.Answer))
+	if answerText == "" {
 		return false, nil
 	}
 	var verdict struct {
 		Correct *bool `json:"correct"`
 	}
-	if err := a.ask(ctx, a.judge, a.judgeName, judgeSystem, fmt.Sprintf("Question: %s\nReference answer: %s\nAnswer to judge: %v", q.text, q.reference, said.Answer), &verdict); err != nil {
+	judgePrompt := fmt.Sprintf("Question: %s\nReference answer: %s\nAnswer to judge: %s",
+		singleLine(q.text), singleLine(q.reference), answerText)
+	if err := a.ask(ctx, a.judge, a.judgeName, judgeSystem, judgePrompt, &verdict, func() bool {
+		return verdict.Correct != nil
+	}); err != nil {
 		return false, fmt.Errorf("judge: %w", err)
-	}
-	if verdict.Correct == nil {
-		return false, errors.New("judge: the reply has no verdict")
 	}
 	return *verdict.Correct, nil
 }

@@ -220,7 +220,10 @@ func (c *cliLLM) runCommand(ctx context.Context, workDir, stdin string, args ...
 func cliSubprocessEnvList(base []string) []string {
 	out := make([]string, 0, len(base)+1)
 	for _, entry := range base {
-		if strings.HasPrefix(entry, "CORTEXDB_LLM_SUBPROCESS=") {
+		if strings.HasPrefix(entry, "CORTEXDB_LLM_SUBPROCESS=") ||
+			strings.HasPrefix(entry, "CLAUDECODE=") ||
+			strings.HasPrefix(entry, "CLAUDE_CODE_ENTRYPOINT=") ||
+			strings.HasPrefix(entry, "CLAUDE_CODE_SESSION_ID=") {
 			continue
 		}
 		out = append(out, entry)

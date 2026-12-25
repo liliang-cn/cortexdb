@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/liliang-cn/cortexdb/v2/pkg/core"
 	"github.com/liliang-cn/cortexdb/v2/pkg/graph"
@@ -260,6 +261,15 @@ func TestAProcessOpenAcrossASwitchIsTold(t *testing.T) {
 	if got, err := old.SearchMemory(ctx, MemorySearchRequest{Query: "deploy key rotates", Scope: MemoryScopeGlobal, TopK: 3}); err != nil || len(got.Results) == 0 {
 		t.Errorf("the old session no longer finds anything by words: %v", err)
 	}
+	// Probing the embedder after a switch must report ErrEmbedderChanged and
+	// keep EmbedderStatus unhealthy instead of flipping /healthz back to healthy.
+	if _, err := old.ProbeEmbedder(ctx, time.Second); !errors.Is(err, ErrEmbedderChanged) {
+		t.Errorf("ProbeEmbedder after switch = %v, want ErrEmbedderChanged", err)
+	}
+	status, err := old.EmbedderStatus(ctx)
+	if err != nil || status.Healthy || !strings.Contains(status.LastError, "restart") {
+		t.Errorf("EmbedderStatus after probe = %+v (%v), want unhealthy with ErrEmbedderChanged", status, err)
+	}
 }
 
 func TestABrainWhoseModelIsNotHere(t *testing.T) {
@@ -313,6 +323,47 @@ func TestChunksSavedWithoutTheModelAreHealed(t *testing.T) {
 	if core.CosineSimilarity(row.Vector, want) < 0.9999 || row.DocID != "late" {
 		t.Errorf("the chunk was not healed whole: doc %q", row.DocID)
 	}
+	for _, nodeID := range []string{"chunk:late:000", "doc:late"} {
+		node, err := db.Graph().GetNode(ctx, nodeID)
+		if err != nil {
+			t.Fatalf("get graph node %s: %v", nodeID, err)
+		}
+		if core.CosineSimilarity(node.Vector, want) < 0.9999 {
+			t.Errorf("graph node %s was not healed: cosine %.3f", nodeID, core.CosineSimilarity(node.Vector, want))
+		}
+	}
+}
+
+func TestSwitchEmbedderClearsSQLiteIndexSnapshots(t *testing.T) {
+	ctx := context.Background()
+	a, b := &modelEmbedder{name: "a", dim: 32}, &modelEmbedder{name: "b", dim: 32}
+	path := filepath.Join(t.TempDir(), "brain.db")
+	db := openBrain(t, path, resolveModels(a, b))
+	fillBrain(t, db)
+	if _, err := db.SwitchEmbedder(ctx, "a", a, SwitchOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	closeBrain(t, db)
+
+	// Reopen and close to ensure an HNSW snapshot is written for model a.
+	db = openBrain(t, path, resolveModels(a, b))
+	if _, err := db.SaveKnowledge(ctx, KnowledgeSaveRequest{KnowledgeID: "snap", Content: "Snapshot seed."}); err != nil {
+		t.Fatal(err)
+	}
+	closeBrain(t, db)
+
+	db = openBrain(t, path, resolveModels(a, b))
+	var beforeSnaps int
+	if err := db.queryRow(ctx, `SELECT COUNT(*) FROM index_snapshots`).Scan(&beforeSnaps); err != nil || beforeSnaps == 0 {
+		t.Fatalf("expected snapshot rows before switch, got %d (%v)", beforeSnaps, err)
+	}
+	if _, err := db.SwitchEmbedder(ctx, "b", b, SwitchOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	var afterSnaps int
+	if err := db.queryRow(ctx, `SELECT COUNT(*) FROM index_snapshots`).Scan(&afterSnaps); err != nil || afterSnaps != 0 {
+		t.Fatalf("expected index_snapshots cleared after switch, got %d (%v)", afterSnaps, err)
+	}
 }
 
 func TestSwitchEmbedderOnPostgres(t *testing.T) {
@@ -320,22 +371,30 @@ func TestSwitchEmbedderOnPostgres(t *testing.T) {
 		t.Skip("CORTEXDB_TEST_POSTGRES unset — PostgreSQL is NOT covered by this run")
 	}
 	ctx := context.Background()
-	db := openPostgresBrainWith(t, 0)
-	fillBrain(t, db)
-	last := &modelEmbedder{name: "wide", dim: 48}
-	for _, m := range []*modelEmbedder{{name: "a", dim: 32}, {name: "b", dim: 32}, last} {
-		if _, err := db.SwitchEmbedder(ctx, m.name, m, SwitchOptions{}); err != nil {
-			t.Fatalf("%s: %v", m.name, err)
-		}
-		madeBy(t, db, m)
-	}
-	if _, err := db.SaveKnowledge(ctx, KnowledgeSaveRequest{KnowledgeID: "late", Content: "Written without the model."}); err != nil {
-		t.Fatal(err)
-	}
-	db.embedder, db.embedderName = last, last.name
-	for _, want := range []int{1, 0} {
-		if n, err := db.healChunkVectors(ctx); err != nil || n != want {
-			t.Fatalf("healed %d chunks (%v), want %d", n, err, want)
-		}
+	for _, initDim := range []int{0, 32} {
+		t.Run(fmt.Sprintf("dim=%d", initDim), func(t *testing.T) {
+			db := openPostgresBrainWith(t, initDim)
+			fillBrain(t, db)
+			last := &modelEmbedder{name: "wide", dim: 48}
+			for _, m := range []*modelEmbedder{{name: "a", dim: 32}, {name: "b", dim: 32}, last} {
+				if _, err := db.SwitchEmbedder(ctx, m.name, m, SwitchOptions{}); err != nil {
+					t.Fatalf("%s: %v", m.name, err)
+				}
+				madeBy(t, db, m)
+			}
+			var mirrored int
+			if err := db.queryRow(ctx, `SELECT COUNT(*) FROM graph_node_vectors`).Scan(&mirrored); err == nil && mirrored == 0 {
+				t.Errorf("graph_node_vectors was purged instead of updated for %d-d vectors", last.dim)
+			}
+			if _, err := db.SaveKnowledge(ctx, KnowledgeSaveRequest{KnowledgeID: "late", Content: "Written without the model."}); err != nil {
+				t.Fatal(err)
+			}
+			db.embedder, db.embedderName = last, last.name
+			for _, want := range []int{1, 0} {
+				if n, err := db.healChunkVectors(ctx); err != nil || n != want {
+					t.Fatalf("healed %d chunks (%v), want %d", n, err, want)
+				}
+			}
+		})
 	}
 }

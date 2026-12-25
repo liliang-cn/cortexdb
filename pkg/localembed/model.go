@@ -50,6 +50,10 @@ type config struct {
 }
 
 func (c config) check() error {
+	minPos := 2
+	if c.ModelType == "xlm-roberta" {
+		minPos = robertaPad + 3 // robertaPad+1 skipped, plus at least BOS + EOS
+	}
 	switch {
 	case c.ModelType != "bert" && c.ModelType != "xlm-roberta":
 		return fmt.Errorf("model type %q is not supported", c.ModelType)
@@ -57,7 +61,7 @@ func (c config) check() error {
 		return fmt.Errorf("activation %q is not supported", c.Activation)
 	case c.PosKind != "" && c.PosKind != "absolute":
 		return fmt.Errorf("position embedding %q is not supported", c.PosKind)
-	case c.Dim <= 0 || c.Layers <= 0 || c.Heads <= 0 || c.Hidden <= 0 || c.Positions <= 0 || c.Vocab <= 0 || c.Segments <= 0 || c.Dim%c.Heads != 0:
+	case c.Dim <= 0 || c.Layers <= 0 || c.Heads <= 0 || c.Hidden <= 0 || c.Positions < minPos || c.Vocab <= 0 || c.Segments <= 0 || c.Dim%c.Heads != 0 || c.Eps < 0 || math.IsNaN(c.Eps) || math.IsInf(c.Eps, 0):
 		return errors.New("its dimensions make no network")
 	}
 	return nil

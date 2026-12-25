@@ -169,13 +169,17 @@ func mirrorable(vec []float32, dim int) bool {
 // similarity, and one of another width than the table's (an embedder changed
 // since the table was made) is left to the search in Go.
 func (g *GraphStore) pgUpsertVector(ctx context.Context, tx *sql.Tx, nodeID string, vec []float32) error {
+	return g.pgUpsertVectorWithDim(ctx, tx, nodeID, vec, g.vecCap.Dimensions)
+}
+
+func (g *GraphStore) pgUpsertVectorWithDim(ctx context.Context, tx *sql.Tx, nodeID string, vec []float32, dim int) error {
 	exec := g.exec
 	if tx != nil {
 		exec = func(ctx context.Context, q string, args ...any) (sql.Result, error) {
 			return g.txExec(ctx, tx, q, args...)
 		}
 	}
-	if !mirrorable(vec, g.vecCap.Dimensions) {
+	if !mirrorable(vec, dim) {
 		_, err := exec(ctx, `DELETE FROM graph_node_vectors WHERE node_id = ?`, nodeID)
 		return err
 	}
@@ -184,6 +188,154 @@ func (g *GraphStore) pgUpsertVector(ctx context.Context, tx *sql.Tx, nodeID stri
 		ON CONFLICT (node_id) DO UPDATE SET embedding = EXCLUDED.embedding`,
 		nodeID, pgVectorLiteral(vec))
 	return err
+}
+
+// pgVectorColumnDimTx reads graph_node_vectors.embedding's actual type modifier
+// inside tx: >0 for a fixed vector(N) column, 0 for an unconstrained vector
+// column. Falls back to g.vecCap.Dimensions if the catalogue lookup fails.
+func (g *GraphStore) pgVectorColumnDimTx(ctx context.Context, tx *sql.Tx) int {
+	var width int
+	err := tx.QueryRowContext(ctx, `SELECT a.atttypmod FROM pg_attribute a
+		WHERE a.attrelid = to_regclass('graph_node_vectors')
+		  AND a.attname = 'embedding'
+		  AND a.attnum > 0 AND NOT a.attisdropped`).Scan(&width)
+	if err == nil {
+		if width > 0 {
+			return width
+		}
+		return 0
+	}
+	return g.vecCap.Dimensions
+}
+
+// PrepareVectorDimensionTx migrates graph_node_vectors.embedding to vector(dim)
+// inside tx when it currently has a different fixed width. Returns whether the
+// column was altered (so the caller should rebuild its index after writing the
+// new vectors).
+func (g *GraphStore) PrepareVectorDimensionTx(ctx context.Context, tx *sql.Tx, dim int) (bool, error) {
+	if g.dialect == nil || g.dialect.Kind() != sqldialect.Postgres || !g.vecCap.Enabled || dim <= 0 {
+		return false, nil
+	}
+	var width int
+	err := tx.QueryRowContext(ctx, `SELECT a.atttypmod FROM pg_attribute a
+		WHERE a.attrelid = to_regclass('graph_node_vectors')
+		  AND a.attname = 'embedding'
+		  AND a.attnum > 0 AND NOT a.attisdropped`).Scan(&width)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return false, nil
+		}
+		return false, err
+	}
+	if width <= 0 || width == dim {
+		return false, nil
+	}
+	rows, err := tx.QueryContext(ctx, `
+		SELECT DISTINCT quote_ident(ns.nspname) || '.' || quote_ident(idx.relname)
+		FROM pg_index i
+		JOIN pg_class idx ON idx.oid = i.indexrelid
+		JOIN pg_namespace ns ON ns.oid = idx.relnamespace
+		JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attname = 'embedding' AND a.attnum > 0
+		WHERE i.indrelid = to_regclass('graph_node_vectors')
+		  AND NOT i.indisprimary
+		  AND (
+			a.attnum = ANY(i.indkey)
+			OR EXISTS (
+				SELECT 1 FROM pg_depend d
+				WHERE d.classid = 'pg_class'::regclass
+				  AND d.objid = i.indexrelid
+				  AND d.refclassid = 'pg_class'::regclass
+				  AND d.refobjid = i.indrelid
+				  AND d.refobjsubid = a.attnum
+			)
+		  )`)
+	if err != nil {
+		return false, err
+	}
+	var indexes []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			_ = rows.Close()
+			return false, err
+		}
+		indexes = append(indexes, name)
+	}
+	if err := rows.Close(); err != nil {
+		return false, err
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	for _, idxName := range indexes {
+		if _, err := tx.ExecContext(ctx, `DROP INDEX IF EXISTS `+idxName); err != nil {
+			return false, fmt.Errorf("drop graph_node_vectors index %s: %w", idxName, err)
+		}
+	}
+	// graph_node_vectors mirrors graph_nodes for ANN search; rows of the old
+	// width cannot stay in a vector(dim) column and the new vectors are written
+	// right after by SetNodeVectorsTx.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM graph_node_vectors WHERE vector_dims(embedding) <> $1`, dim); err != nil {
+		return false, fmt.Errorf("clear mismatched graph_node_vectors: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`ALTER TABLE graph_node_vectors ALTER COLUMN embedding TYPE vector(%d)`, dim)); err != nil {
+		return false, fmt.Errorf("alter graph_node_vectors.embedding to vector(%d): %w", dim, err)
+	}
+	return true, nil
+}
+
+// RebuildVectorIndexTx creates the ANN index for graph_node_vectors at dim
+// inside tx (non-fatal via SAVEPOINT, matching initPgVector) and returns a
+// callback that updates the store's in-memory capability once tx commits.
+func (g *GraphStore) RebuildVectorIndexTx(ctx context.Context, tx *sql.Tx, dim int) (func(), error) {
+	if g.dialect == nil || g.dialect.Kind() != sqldialect.Postgres || !g.vecCap.Enabled {
+		return nil, nil
+	}
+	cap := vectorCapability{Enabled: true, Dimensions: dim}
+	execIndex := func(ddl string) error {
+		if _, err := tx.ExecContext(ctx, `SAVEPOINT cortexdb_graph_vec_idx`); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, ddl); err != nil {
+			_, _ = tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT cortexdb_graph_vec_idx`)
+			_, _ = tx.ExecContext(ctx, `RELEASE SAVEPOINT cortexdb_graph_vec_idx`)
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `RELEASE SAVEPOINT cortexdb_graph_vec_idx`)
+		return err
+	}
+	switch {
+	case dim <= 0:
+		cap.Reason = "no fixed dimension: an index needs one, so search is exact"
+	case dim <= pgvectorMaxIndexedDims:
+		idx := `CREATE INDEX IF NOT EXISTS idx_graph_node_vectors_cos
+		        ON graph_node_vectors USING hnsw (embedding vector_cosine_ops)`
+		if err := execIndex(idx); err != nil {
+			cap.Reason = "index not built, search is exact: " + err.Error()
+		} else {
+			cap.Indexed = true
+		}
+	case dim <= pgvectorMaxHalfvecDims:
+		if !pgscan.SupportsHalfvec(pgscan.ExtensionVersion(ctx, tx)) {
+			cap.Reason = fmt.Sprintf(
+				"%d dimensions exceeds pgvector's %d-dimension float vector index limit (pgvector >= 0.7 needed for halfvec), so search is exact",
+				dim, pgvectorMaxIndexedDims)
+		} else {
+			idx := fmt.Sprintf(`CREATE INDEX IF NOT EXISTS idx_graph_node_vectors_hv
+			        ON graph_node_vectors USING hnsw ((embedding::halfvec(%d)) halfvec_cosine_ops)`, dim)
+			if err := execIndex(idx); err != nil {
+				cap.Reason = "halfvec index not built, search is exact: " + err.Error()
+			} else {
+				cap.Indexed = true
+				cap.Halfvec = true
+			}
+		}
+	default:
+		cap.Reason = fmt.Sprintf(
+			"%d dimensions exceeds pgvector's %d-dimension halfvec index limit, so search is exact",
+			dim, pgvectorMaxHalfvecDims)
+	}
+	return func() { g.vecCap = cap }, nil
 }
 
 // mirrorBackfillPage is how many nodes pgBackfillVectors reads at a time.
@@ -480,6 +632,10 @@ func (g *GraphStore) SetNodeVectorsTx(ctx context.Context, tx *sql.Tx, vectors m
 	if len(vectors) == 0 {
 		return nil
 	}
+	colDim := 0
+	if g.vecCap.Enabled {
+		colDim = g.pgVectorColumnDimTx(ctx, tx)
+	}
 	stmt, err := tx.PrepareContext(ctx, g.dialect.Rebind(`UPDATE graph_nodes SET vector = ? WHERE id = ?`))
 	if err != nil {
 		return err
@@ -494,7 +650,7 @@ func (g *GraphStore) SetNodeVectorsTx(ctx context.Context, tx *sql.Tx, vectors m
 			return fmt.Errorf("set vector of node %s: %w", id, err)
 		}
 		if g.vecCap.Enabled {
-			if err := g.pgUpsertVector(ctx, tx, id, vector); err != nil {
+			if err := g.pgUpsertVectorWithDim(ctx, tx, id, vector, colDim); err != nil {
 				return fmt.Errorf("set searchable vector of node %s: %w", id, err)
 			}
 		}
