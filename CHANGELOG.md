@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.189.0] - 2026-12-25
+
 ### Changed
 
 - **`cortexdb serve` lists 20 tools instead of about 180.** The definitions of all of them take some 45,000 tokens, which most hosts put in front of every conversation. The everyday tools are listed, and `find_tools`, `call_read_tool` and `call_write_tool` reach the rest. Nothing was removed, and a tool that is not listed still runs by name. `CORTEXDB_TOOLS=all` or `serve --tools all` lists them all again; names and patterns (`core,workflow_*`) work too.
