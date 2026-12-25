@@ -65,7 +65,7 @@ func TestCachedEmbedderEmbedsADocumentOnceAcrossRuns(t *testing.T) {
 	embedded.Store(0) // the dimension probe is not a document
 	path := filepath.Join(t.TempDir(), "embeddings-fake.bin")
 
-	first, err := openCachedEmbedder(inner, path)
+	first, err := openCachedEmbedder(inner, "fake", path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestCachedEmbedderEmbedsADocumentOnceAcrossRuns(t *testing.T) {
 	_, _ = f.Write([]byte{1, 2, 3})
 	f.Close()
 
-	second, err := openCachedEmbedder(inner, path)
+	second, err := openCachedEmbedder(inner, "fake", path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +127,7 @@ func TestWarmedChunksAreTheOnesSaveKnowledgeEmbeds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cache, err := openCachedEmbedder(inner, filepath.Join(t.TempDir(), "embeddings-fake.bin"))
+	cache, err := openCachedEmbedder(inner, "fake", filepath.Join(t.TempDir(), "embeddings-fake.bin"))
 	if err != nil {
 		t.Fatal(err)
 	}

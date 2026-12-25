@@ -75,6 +75,7 @@ const (
 	groupTools  = "Tools"
 	groupGraph  = "Graph"
 	groupMemory = "Memory"
+	groupModel  = "Embedding model"
 	groupImport = "Import"
 	groupLearn  = "Learning graph"
 	groupAsk    = "Questions"
@@ -82,7 +83,7 @@ const (
 	groupShell  = "Shell"
 )
 
-var groupOrder = []string{groupBrain, groupTools, groupAsk, groupGraph, groupMemory, groupImport, groupLearn, groupHooks, groupShell}
+var groupOrder = []string{groupBrain, groupTools, groupAsk, groupGraph, groupMemory, groupModel, groupImport, groupLearn, groupHooks, groupShell}
 
 // commands is filled in init: several entries' run functions read the table
 // itself (help, completion), which a package-level initializer cannot.
@@ -247,6 +248,17 @@ func init() {
 			summary: "report which memories recall surfaces and which it never has",
 			flags:   []flagSpec{{name: "--top", value: "N", help: "rows per list"}, {name: "--stale-days", value: "D", help: "unrecalled for this many days counts as stale"}},
 			run:     void(runMemoryUsage)},
+		{path: []string{"model", "list"}, group: groupModel, jsonArgs: jsonAsIs,
+			summary: "list the built-in embedding models and the one this brain uses", run: runModelList},
+		{path: []string{"model", "use"}, group: groupModel, args: "NAME|env|none", minArgs: 1, maxArgs: 1, jsonArgs: jsonAsIs,
+			summary: "search this brain by meaning: install the model if needed and embed the brain with it",
+			flags:   []flagSpec{dryRunFlag}, run: runModelUse},
+		{path: []string{"model", "install"}, group: groupModel, args: "NAME", minArgs: 1, maxArgs: 1,
+			summary: "download a model without using it yet",
+			flags:   []flagSpec{{name: "--from", value: "DIR", help: "take the files from this folder instead of the network"}}, run: runModelInstall},
+		{path: []string{"model", "remove"}, group: groupModel, args: "NAME", minArgs: 1, maxArgs: 1,
+			summary: "delete a model's files from this machine", run: runModelRemove},
+
 		{path: []string{"memory", "reembed"}, legacy: "--reembed-memories", group: groupMemory,
 			summary: "embed memories whose vector is missing or the wrong size",
 			flags:   []flagSpec{dryRunFlag, limitFlag},

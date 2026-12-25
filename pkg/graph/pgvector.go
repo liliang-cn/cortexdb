@@ -471,3 +471,33 @@ func pgVectorLiteral(vec []float32) string {
 	b.WriteByte(']')
 	return b.String()
 }
+
+// SetNodeVectorsTx replaces the vectors of existing nodes and nothing else,
+// inside the caller's transaction. A vector is derived from what the node
+// says, so making it again is no new version of the node and is not a change
+// for the feed.
+func (g *GraphStore) SetNodeVectorsTx(ctx context.Context, tx *sql.Tx, vectors map[string][]float32) error {
+	if len(vectors) == 0 {
+		return nil
+	}
+	stmt, err := tx.PrepareContext(ctx, g.dialect.Rebind(`UPDATE graph_nodes SET vector = ? WHERE id = ?`))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = stmt.Close() }()
+	for id, vector := range vectors {
+		encoded, err := encodeNodeVector(vector)
+		if err != nil {
+			return fmt.Errorf("encode vector of node %s: %w", id, err)
+		}
+		if _, err := stmt.ExecContext(ctx, encoded, id); err != nil {
+			return fmt.Errorf("set vector of node %s: %w", id, err)
+		}
+		if g.vecCap.Enabled {
+			if err := g.pgUpsertVector(ctx, tx, id, vector); err != nil {
+				return fmt.Errorf("set searchable vector of node %s: %w", id, err)
+			}
+		}
+	}
+	return nil
+}

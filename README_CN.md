@@ -52,7 +52,7 @@ winget install liliang-cn.CortexDB
 - **agent 记得住。** 偏好、决定、项目里的事实边做边记，下一次提问前自动召回。
 - **一个大脑，多个 agent。** 所有 agent 和机器连同一个 `cortexdb-grpc`，共用一份记忆。
 - **看得见它记了什么。** 网页实时视图：图谱、每一次召回、每一处改动，手机上也能看。
-- **不需要模型。** 没有 embedding 模型也能用；接上模型就有语义检索。
+- **不需要模型。** 没有 embedding 模型也能用。要按意思搜索，运行 `cortexdb model use multilingual`：模型在 CortexDB 进程内运行，不需要 API key 或其他服务。
 - **带记录的 agent 工作流。** 推理、执行、决策、校验节点组成 DAG，按命名策略推进，工具和记忆读写都有类型约束，每次调用都写进只追加的记录。
 - **真正的知识图谱。** SPARQL、Cypher、本体、推理、历史版本，想深入就有。
 

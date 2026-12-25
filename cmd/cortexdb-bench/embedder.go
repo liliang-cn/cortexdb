@@ -16,7 +16,36 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	cortexdb "github.com/liliang-cn/cortexdb/v2/pkg/cortexdb"
+	"github.com/liliang-cn/cortexdb/v2/pkg/localembed"
 )
+
+// localPrefix marks an --embedder that is one of CortexDB's own models rather
+// than one an Ollama serves.
+const localPrefix = "local://"
+
+// openEmbedder opens the embedder a run names, and the name its cached
+// vectors go by. With fetch, a model of CortexDB's own is installed first.
+func openEmbedder(ctx context.Context, name, ollamaURL string, fetch bool) (cortexdb.Embedder, string, error) {
+	local, ok := strings.CutPrefix(name, localPrefix)
+	if !ok {
+		e, err := newOllamaEmbedder(ctx, ollamaURL, name)
+		return e, name, err
+	}
+	m, ok := localembed.Find(local)
+	if !ok {
+		return nil, "", fmt.Errorf("there is no built-in model %q", local)
+	}
+	if fetch && !m.Installed() {
+		logf("installing %s (%d MB)", m.Name, m.Size()/1e6)
+		if err := m.Install(ctx, localembed.InstallOptions{}); err != nil {
+			return nil, "", err
+		}
+	}
+	e, err := m.Open()
+	return e, name + "@" + m.Revision, err
+}
 
 // ollamaEmbedder calls Ollama's native /api/embed endpoint with plain net/http,
 // keeping pkg/ free of any model SDK as the repository requires.
@@ -143,7 +172,8 @@ func (e *ollamaEmbedder) post(ctx context.Context, body []byte) ([][]float32, er
 // inside every measured query: a latency figure that skipped the query
 // embedding would flatter the vector modes against lexical.
 type cachedEmbedder struct {
-	inner *ollamaEmbedder
+	inner cortexdb.Embedder
+	model string
 	path  string
 
 	mu       sync.Mutex
@@ -157,8 +187,8 @@ type cachedEmbedder struct {
 // openCachedEmbedder loads the cache file at path, creating it if absent. A
 // truncated trailing record — a run killed mid-write — is ignored rather than
 // treated as corruption, and is overwritten by the next append.
-func openCachedEmbedder(inner *ollamaEmbedder, path string) (*cachedEmbedder, error) {
-	c := &cachedEmbedder{inner: inner, path: path, vectors: map[[32]byte][]float32{}}
+func openCachedEmbedder(inner cortexdb.Embedder, model, path string) (*cachedEmbedder, error) {
+	c := &cachedEmbedder{inner: inner, model: model, path: path, vectors: map[[32]byte][]float32{}}
 	recLen := 32 + 4*inner.Dim()
 	data, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -192,13 +222,29 @@ func openCachedEmbedder(inner *ollamaEmbedder, path string) (*cachedEmbedder, er
 }
 
 func (c *cachedEmbedder) key(text string) [32]byte {
-	return sha256.Sum256([]byte(c.inner.model + "\x00" + text))
+	return sha256.Sum256([]byte(c.model + "\x00" + text))
 }
 
 func (c *cachedEmbedder) Dim() int { return c.inner.Dim() }
 
 func (c *cachedEmbedder) Embed(ctx context.Context, text string) ([]float32, error) {
 	return c.inner.Embed(ctx, text)
+}
+
+// EmbedQuery and RelevanceFloors are the model's own where it has them, so a
+// run measures what the library does with that model.
+func (c *cachedEmbedder) EmbedQuery(ctx context.Context, text string) ([]float32, error) {
+	if q, ok := c.inner.(cortexdb.QueryEmbedder); ok {
+		return q.EmbedQuery(ctx, text)
+	}
+	return c.inner.Embed(ctx, text)
+}
+
+func (c *cachedEmbedder) RelevanceFloors() (memory, knowledge float64) {
+	if f, ok := c.inner.(cortexdb.RelevanceFloorEmbedder); ok {
+		return f.RelevanceFloors()
+	}
+	return 0, 0
 }
 
 func (c *cachedEmbedder) EmbedBatch(ctx context.Context, texts []string) ([][]float32, error) {

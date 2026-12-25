@@ -196,7 +196,7 @@ func (db *DB) SearchTextInCollection(ctx context.Context, collection string, que
 		})
 	}
 
-	vec, err := db.embedder.Embed(ctx, query)
+	vec, err := embedQuery(ctx, db.embedder, query)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrEmbeddingFailed, err)
 	}
@@ -214,7 +214,7 @@ func (db *DB) HybridSearchText(ctx context.Context, query string, topK int) ([]c
 	}
 	var vec []float32
 	if db.embedder != nil {
-		embedded, err := db.embedder.Embed(ctx, query)
+		embedded, err := embedQuery(ctx, db.embedder, query)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrEmbeddingFailed, err)
 		}

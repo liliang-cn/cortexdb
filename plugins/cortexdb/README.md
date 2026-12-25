@@ -236,6 +236,16 @@ ${CLAUDE_PLUGIN_ROOT}/bin/cortexdb-recall --enable    # turn on
 ${CLAUDE_PLUGIN_ROOT}/bin/cortexdb-recall --disable   # turn off
 ```
 
+## Search by meaning
+
+By default the brain is searched by words. One command adds search by meaning, with a model that runs on your machine and needs no API key (219 MB, 12 languages including Chinese and English):
+
+```bash
+cortexdb model use multilingual
+```
+
+Without the `cortexdb` command, use the plugin's own: `/path/to/cortexdb/bin/cortexdb-mcp model use multilingual`. Restart your agent sessions afterwards. For a shared brain, run it where the server runs.
+
 ## Saving what a session decided (SessionEnd)
 
 When a session ends, `bin/cortexdb-session-end` can have a model read its transcript and save the decisions, facts and preferences in it, so later sessions know them. It needs a model, and is off until there is one:

@@ -78,7 +78,7 @@ func parseFlags(argv []string) (options, []string, error) {
 	fs := flag.NewFlagSet("cortexdb-bench", flag.ContinueOnError)
 	fs.StringVar(&o.dataset, "dataset", "", "benchmark: "+strings.Join(eval.BenchNames(), " | "))
 	fs.StringVar(&o.mode, "mode", modeLexical, "retrieval mode: "+strings.Join(allModes, " | "))
-	fs.StringVar(&o.embedder, "embedder", "", "Ollama embedding model (required for vector and hybrid; optional for graph, ppr and auto)")
+	fs.StringVar(&o.embedder, "embedder", "", "embedding model: one an Ollama serves, or local://NAME for a built-in one (required for vector and hybrid; optional for graph, ppr and auto)")
 	fs.StringVar(&o.ollamaURL, "ollama-url", "http://localhost:11434", "Ollama base URL")
 	fs.IntVar(&o.limit, "limit", 0, "score at most this many questions, chosen by --seed (0 = all)")
 	fs.Uint64Var(&o.seed, "seed", 1, "seed for choosing questions when --limit is set")
@@ -86,7 +86,7 @@ func parseFlags(argv []string) (options, []string, error) {
 	fs.IntVar(&o.depth, "depth", 0, "results to retrieve per query (default: the largest cutoff)")
 	fs.StringVar(&o.dataDir, "data-dir", filepath.Join(home, ".cortexdb", "bench"), "where benchmark files live")
 	fs.StringVar(&o.out, "out", "", "write the result JSON here (default: stdout)")
-	fs.BoolVar(&o.fetch, "fetch", false, "download missing dataset files from their pinned official URLs first")
+	fs.BoolVar(&o.fetch, "fetch", false, "first download missing dataset files from their pinned official URLs, and a missing built-in model")
 	fs.BoolVar(&o.perQuery, "per-query", false, "include every query's ranked ids in the result")
 	fs.BoolVar(&o.noCache, "no-embed-cache", false, "embed every document afresh instead of using the on-disk cache")
 	fs.BoolVar(&o.merge, "merge", false, "merge result files given as arguments into one JSON array at --out")
@@ -193,7 +193,7 @@ func run(ctx context.Context, o options) error {
 	var cache *cachedEmbedder
 	dim := 0
 	if o.embedder != "" {
-		inner, err := newOllamaEmbedder(ctx, o.ollamaURL, o.embedder)
+		inner, cacheName, err := openEmbedder(ctx, o.embedder, o.ollamaURL, o.fetch)
 		if err != nil {
 			return err
 		}
@@ -201,7 +201,7 @@ func run(ctx context.Context, o options) error {
 		embedder = inner
 		if !o.noCache {
 			path := filepath.Join(o.dataDir, o.dataset, "embeddings-"+safeName(o.embedder)+".bin")
-			cache, err = openCachedEmbedder(inner, path)
+			cache, err = openCachedEmbedder(inner, cacheName, path)
 			if err != nil {
 				return fmt.Errorf("embedding cache: %w", err)
 			}
@@ -388,7 +388,11 @@ func openTempDB(embedder cortexdb.Embedder) (*cortexdb.DB, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	var opts []cortexdb.Option
+	// The floors can be set as they can in the binaries, to measure them.
+	opts, err := cortexdb.RelevanceFloorOptionsFromEnv()
+	if err != nil {
+		return nil, nil, err
+	}
 	if embedder != nil {
 		opts = append(opts, cortexdb.WithEmbedder(embedder))
 	}

@@ -37,9 +37,10 @@ import (
 // that is plainly far off is rebuilt without the id pass. Vectors are read
 // only for the rows that need them. On the 529-row brain the whole check takes
 // a few milliseconds; at 100,000 rows it is one scan of the id column, small
-// beside decoding the snapshot itself. The pass cannot see a vector changed
-// under the same id by another process before the snapshot was written; the
-// window it refreshes (snapshotRefreshMargin before the snapshot's time) is
+// beside decoding the snapshot itself. A few vectors are
+// compared to catch an index built from another model's. The pass cannot see a
+// single vector changed under the same id by another process before the
+// snapshot was written; the window it refreshes (snapshotRefreshMargin before the snapshot's time) is
 // there for clock skew between the nodes of a failover pair, not for that.
 
 // snapshotRebuildFraction is how much of the table a reconciliation may
@@ -145,6 +146,13 @@ func (s *SQLiteStore) reconcileLoadedIndex(ctx context.Context, idx loadedIndex)
 	}
 	if idx.tombstones > len(idx.live) {
 		res.unusable = fmt.Sprintf("%d of its %d nodes are deleted", idx.tombstones, idx.tombstones+len(idx.live))
+		return res, nil
+	}
+
+	if other, err := s.holdsOtherVectors(ctx, idx); err != nil {
+		return res, fmt.Errorf("compare vectors: %w", err)
+	} else if other {
+		res.unusable = "its vectors are not the ones stored"
 		return res, nil
 	}
 
@@ -272,6 +280,46 @@ func (s *SQLiteStore) reconcileLoadedIndex(ctx context.Context, idx loadedIndex)
 		return res, fmt.Errorf("fetch recent vectors: %w", err)
 	}
 	return res, nil
+}
+
+// snapshotSample is how many vectors of a loaded index are compared with the
+// table's.
+const snapshotSample = 8
+
+// holdsOtherVectors reports whether the index was built from other vectors
+// than the ones stored under the same ids: the brain was embedded again with
+// another model of the same width while a process still held the old index,
+// and that process saved it afterwards. Then nearly every vector differs, so a
+// few tell. Only HNSW says whether writing a vector changed anything.
+func (s *SQLiteStore) holdsOtherVectors(ctx context.Context, idx loadedIndex) (bool, error) {
+	if idx.kind != "HNSW" {
+		return false, nil
+	}
+	ids := make([]string, 0, snapshotSample)
+	for id := range idx.live {
+		if ids = append(ids, id); len(ids) == snapshotSample {
+			break
+		}
+	}
+	vectors, err := s.vectorsByID(ctx, ids)
+	if err != nil {
+		return false, err
+	}
+	compared, changed := 0, 0
+	for id, vec := range vectors {
+		if len(vec) != idx.live[id] {
+			continue // widths are reconciled by themselves
+		}
+		before := s.indexMutations()
+		if err := idx.upsert(id, vec); err != nil {
+			continue
+		}
+		compared++
+		if s.indexMutations() != before {
+			changed++
+		}
+	}
+	return changed*2 > compared, nil
 }
 
 // vectorsByID reads the stored vectors of ids.

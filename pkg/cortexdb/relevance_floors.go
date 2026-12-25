@@ -51,6 +51,27 @@ const DefaultKnowledgeVectorFloor = 0.40
 // covered 0.274 of its question; 0.30 lost it, 0.20 and 0.25 lost nothing.
 const DefaultKnowledgeKeywordFloor = 0.25
 
+// setSemanticFloors settles the two floors that depend on the embedding model,
+// where no option set them: the model's own, or the defaults.
+func (db *DB) setSemanticFloors() {
+	memory, knowledge := DefaultMemorySemanticFloor, DefaultKnowledgeVectorFloor
+	if e, ok := db.embedder.(RelevanceFloorEmbedder); ok {
+		m, k := e.RelevanceFloors()
+		if m > 0 && m < 1 {
+			memory = m
+		}
+		if k > 0 && k < 1 {
+			knowledge = k
+		}
+	}
+	if db.memoryFloor <= 0 {
+		db.memoryFloor = memory
+	}
+	if db.knowledgeVectorFloor < 0 {
+		db.knowledgeVectorFloor = knowledge
+	}
+}
+
 // WithMemoryKeywordFloor sets the rarity-weighted coverage a memory found by
 // keyword search must reach. 0 turns the floor off; a value < 0 or >= 1 keeps
 // the default.

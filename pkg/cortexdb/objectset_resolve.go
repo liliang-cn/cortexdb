@@ -414,7 +414,7 @@ func (db *DB) applyObjectSetVectorPredicate(ctx context.Context, source objectSe
 		if db.embedder == nil {
 			return nil, fmt.Errorf("predicate %q needs either an explicit vector or a configured embedder", predicate.Op)
 		}
-		embedded, err := db.embedder.Embed(ctx, predicate.Value)
+		embedded, err := embedQuery(ctx, db.embedder, predicate.Value)
 		if err != nil {
 			return nil, fmt.Errorf("embed nearest_neighbors query: %w", err)
 		}

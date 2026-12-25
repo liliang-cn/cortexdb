@@ -11,13 +11,15 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/cortexdb-grpc ./cmd/cortexdb-grpc
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/ ./cmd/cortexdb-grpc ./cmd/cortexdb
 
 FROM alpine:3.25
 RUN apk add --no-cache ca-certificates \
  && adduser -D -u 10001 cortex \
  && mkdir -p /data && chown cortex /data
-COPY --from=build /out/cortexdb-grpc /usr/local/bin/cortexdb-grpc
+# cortexdb is the command line: `docker exec CONTAINER cortexdb model use NAME`
+# gives the brain a built-in embedding model, kept on the volume beside it.
+COPY --from=build /out/ /usr/local/bin/
 VOLUME /data
 USER cortex
 
@@ -27,6 +29,7 @@ USER cortex
 # port by setting CORTEXDB_GRPC_ADDR — the healthcheck below reads the same
 # variable, so the probe follows the port automatically.
 ENV CORTEXDB_PATH=/data/cortexdb.db \
+    CORTEXDB_MODELS_DIR=/data/models \
     CORTEXDB_GRPC_ADDR=0.0.0.0:47821
 EXPOSE 47821
 

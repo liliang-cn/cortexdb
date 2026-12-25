@@ -10,7 +10,14 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- **Built-in embedding models.** `cortexdb model use multilingual` (or `english`) gives a brain search by meaning with a model that runs inside the CortexDB process, in pure Go: no API key, no other service. On 200 Chinese questions the right passage was among the first ten 96.5% of the time, against 70% by words; on LoCoMo's 1,536 English ones 70.2%, or 71.9% with `english`, against 62.5%.
+- **A brain names its embedding model.** `SwitchEmbedder` makes every vector again and records the model in one transaction. Programs that open the brain use that model, and one still running with the old model is told to restart instead of writing vectors the others cannot compare. Before, two models of the same width could be mixed without anything noticing.
+- **The container image has the `cortexdb` command line**, and `cortexdb doctor` reports how a brain is searched under `search`.
 - **Session capture with your own `claude` command.** The plugin asks once, in Claude Code only, whether finished sessions may be read by Haiku through the user's `claude` command; no API key is needed. `cortexdb-session-end --enable cli://claude [MODEL]` and `--disable` change the answer, and `cortexdb doctor` reports it under `capture`.
+
+### Fixed
+
+- **A saved vector index built from another model's vectors is rebuilt.** One that had the same ids and the same width as the stored vectors used to be trusted.
 
 ## [2.188.3] - 2026-12-25
 

@@ -20,6 +20,40 @@ type Embedder interface {
 	Dim() int
 }
 
+// QueryEmbedder is an Embedder whose model reads a question differently from
+// the text that answers it. The e5, bge and arctic models are trained that way:
+// each kind gets an instruction of its own in front. Searches use EmbedQuery
+// when the embedder has it, and Embed otherwise.
+type QueryEmbedder interface {
+	Embedder
+
+	// EmbedQuery converts a question into a vector to compare with the
+	// vectors Embed gives stored texts.
+	EmbedQuery(ctx context.Context, text string) ([]float32, error)
+}
+
+// RelevanceFloorEmbedder is an Embedder that knows which similarities of its
+// model mean nothing. Cosines are not comparable between models — unrelated
+// texts score 0.2 with one and 0.7 with another — so the floors a brain uses
+// belong to the model. They stand in for DefaultMemorySemanticFloor and
+// DefaultKnowledgeVectorFloor; WithMemorySemanticFloor and WithKnowledgeFloors
+// still win.
+type RelevanceFloorEmbedder interface {
+	Embedder
+
+	// RelevanceFloors returns the cosine a memory and a knowledge chunk must
+	// reach. Zero keeps the default.
+	RelevanceFloors() (memory, knowledge float64)
+}
+
+// embedQuery embeds a question, the way the embedder does questions.
+func embedQuery(ctx context.Context, e Embedder, text string) ([]float32, error) {
+	if q, ok := e.(QueryEmbedder); ok {
+		return q.EmbedQuery(ctx, text)
+	}
+	return e.Embed(ctx, text)
+}
+
 // Errors related to embedder operations
 var (
 	// ErrEmbedderNotConfigured is returned when text operations are called

@@ -266,3 +266,31 @@ func liveNodes(s *SQLiteStore) map[string]int {
 	}
 	return out
 }
+
+// A process that held the index while another embedded everything again with a
+// model of the same width saves the old vectors over the ids of the new ones.
+func TestReconcileRebuildsSnapshotOfAnotherModel(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "brain.db")
+	before, after := reconcileTestVectors(20, reconcileTestDim, 5), reconcileTestVectors(20, reconcileTestDim, 6)
+
+	s := openSnapshotStore(t, path, true)
+	upsertAll(t, s, "v", before)
+	for i, v := range after {
+		raw, err := encoding.EncodeVector(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`UPDATE embeddings SET vector = ?, created_at = '2001-01-01 00:00:00' WHERE id = ?`, raw, fmt.Sprintf("v%d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	closeStore(t, s)
+
+	reopened := openSnapshotStore(t, path, true)
+	defer closeStore(t, reopened)
+	for i, v := range after {
+		if got := reopened.hnswIndex.Nodes[fmt.Sprintf("v%d", i)].Vector; !equalVectors(got, v) {
+			t.Fatalf("the index holds the other model's vector for v%d", i)
+		}
+	}
+}

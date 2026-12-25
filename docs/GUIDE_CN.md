@@ -567,6 +567,39 @@ server := db.NewMCPServer(cortexdb.MCPServerOptions{})  // MCP server
 
 工具分组（100+ 个工具，进程内与 MCP 同名）：GraphRAG（`ingest_document`、`search_text`、`build_context`、`expand_graph`、`search_paths`、`find_nodes`、`delete_document_graph`）、统一检索（`cortex_query`）、knowledge/memory（`knowledge_save`、`memory_search` …）、KnowledgeMemory（`knowledge_memory_recall`、`_reflect`、`_consolidate`、`extract_conversation`）、KG（`knowledge_graph_query`、`_shacl_validate`、`apply_inference`）、ontology（`ontology_save`、`ontology_history`、`ontology_action_apply`、`object_set_resolve`）、历史（`graph_history`、`knowledge_graph_history`）、媒体（`ingest_media`、`search_media`）、导入的表（`imported_tables_list`、`_describe`、`_query`）、维护（`vector_dimension_repair`、`sweep_expired`）。`cortexdb-mcp-stdio` 这个二进制额外提供 `render_graph_html`（交互式知识图谱视图）、`serve_graph_3d`、`side_graph_*`、`import_agent_memory`、导入工具（`importflow_plan`、`importflow_run`、`importflow_ddl_plan`、`importflow_ddl_plan_ai`；共享大脑模式下由 `cortexdb-grpc` 提供），本地模式下还有 `global_search` / `build_community_hierarchy`；`db.NewMCPServer` 只提供 facade 自己的工具。`memoryflow`/`graphflow`/`importflow`/`connector` 各自也暴露自己的 toolbox。
 
+### 按意思搜索，不需要外部服务
+
+没有 embedding 模型时，大脑靠词和图来搜索。CortexDB 内置了两个模型，直接在自己的进程里运行：不需要 API key，不需要 Python，不需要别的服务，数据也不离开本机。
+
+```bash
+cortexdb model list
+cortexdb model use multilingual   # 或者 english
+```
+
+| 名字 | 模型 | 下载大小 | 适合 |
+| --- | --- | --- | --- |
+| `multilingual` | `granite-embedding-107m-multilingual`（Apache-2.0） | 219 MB | 中文，或者内容不止一种语言。支持 12 种：阿拉伯语、中文、捷克语、荷兰语、英语、法语、德语、意大利语、日语、韩语、葡萄牙语、西班牙语 |
+| `english` | `bge-small-en-v1.5`（MIT） | 133 MB | 内容全是英文 |
+
+前十条结果里有正确段落的比例：
+
+| | 只按词 | `multilingual` | `english` |
+| --- | --- | --- | --- |
+| 英文对话（LoCoMo，1,536 个问题） | 62.5% | 70.2% | 71.9% |
+| 中文段落（MIRACL，200 个问题） | 70.0% | 96.5% | 62.0% |
+
+内容不是英文时，`english` 模型的效果比只按词搜索还差。拿不准就用 `multilingual`。
+
+`model use` 会按需下载并校验模型，为大脑里已有的内容生成向量，再把所用模型记进大脑。完成之前大脑照常工作，中途中断则什么都不会改变。之后每个打开这个大脑的程序都用这个模型，不管 `CORTEXDB_EMBED_*` 怎么设，因为两个模型的向量不能互相比较。正在运行的 agent 会话和服务需要重启；重启前它们只按词搜索，并且拒绝保存 knowledge。
+
+- `cortexdb model use none` 回到只按词搜索。`cortexdb model use env` 用环境变量配置的 embedder 重新生成向量。
+- `--dry-run` 只显示要处理多少内容。`cortexdb model install NAME --from DIR` 从文件夹安装，给不能上网的机器用。
+- 模型放在 `~/.cortexdb/models`（`CORTEXDB_MODELS_DIR`）。机器上有大脑但没有它的模型时，按词搜索，`cortexdb doctor` 会说明该装哪个模型。
+- 共享大脑要在服务所在的机器上运行这个命令，然后重启 `cortexdb-grpc`。容器里：`docker exec CONTAINER cortexdb model use multilingual`，再重启容器。
+- 生成向量默认用一半的处理器，`CORTEXDB_EMBED_THREADS` 可以改。
+
+在 Go 里，`localembed.Find("multilingual")` 取得模型，`Install` 和 `Open` 准备好它，`db.SwitchEmbedder` 把大脑换到这个模型。打开大脑时加上 `WithEmbedderResolver`，它就会使用自己记录的模型。
+
 ### agent 看到哪些工具
 
 `cortexdb serve` 默认只列出 17 个日常工具（召回、记忆和知识的读写、图查询、常驻规则、反馈），外加三个能找到其余工具的入口，这样会话开头就不用先装进约 45,000 token 的工具定义：
@@ -595,7 +628,7 @@ cortexdb workflow log <实例> [--node N]                      # 实例的只追
 
 `--arg key=value` 按工具的 schema 定类型（字符串还是字符串；数字、布尔、JSON 对象会解析；数组每个 `--arg` 加一个元素，或者直接给 JSON 数组），并且覆盖 `--json` 里的同名参数（`--json -` 从 stdin 读）。destructive 的工具要 `--yes`，或者在终端里回答 yes；没有终端就直接拒绝，脚本不会误删。
 
-`cortexdb-mcp-stdio` 的各个模式都成了子命令：`cortexdb doctor`、`graph html|3d|export-neo4j|update|cleanup|resolve-entities`、`memory html|export|sync|usage|reembed`、`import agent-memory|code-graph|learning-graph`、`learn path|next|mastered`、`multi-hop`、`global-search`、`facts-as-of`、`recall-eval`、`sweep-expired`，agent 的 hook 在 `hook` 下面。`cortexdb-mcp-stdio --<模式>` 照旧能用，不带参数的 `cortexdb-mcp-stdio` 仍然是 MCP server（即 `cortexdb serve`）。
+`cortexdb-mcp-stdio` 的各个模式都成了子命令：`cortexdb doctor`、`graph html|3d|export-neo4j|update|cleanup|resolve-entities`、`memory html|export|sync|usage|reembed`、`model list|use|install|remove`、`import agent-memory|code-graph|learning-graph`、`learn path|next|mastered`、`multi-hop`、`global-search`、`facts-as-of`、`recall-eval`、`sweep-expired`，agent 的 hook 在 `hook` 下面。`cortexdb-mcp-stdio --<模式>` 照旧能用，不带参数的 `cortexdb-mcp-stdio` 仍然是 MCP server（即 `cortexdb serve`）。
 
 所有命令都接受 `--db PATH`、`--remote HOST:PORT`、`--remote-token-file PATH`（token 不放在参数里）、`--format text|json` 和 `--quiet`；参数优先于对应的环境变量。`--format json` 只输出一个 JSON 值：工具的结构化结果，或者它返回的 JSON 文本，否则是 `{"text": …}`。每个命令都有 `-h`/`--help`；命令或参数打错了会以退出码 2 退出并给出建议，不会去启动 server。退出码：0 成功，1 失败，2 命令行有误。
 
@@ -1028,6 +1061,7 @@ haiku 用的是 Claude Code 自己的模型额度，不需要 API key。语言�
 | `CORTEXDB_EMBED_BASE_URL` / `CORTEXDB_EMBED_API_KEY` | `cortexdb-mcp-stdio`：OpenAI 兼容的 embeddings 端点和它的 key（没设时退回 `OPENAI_BASE_URL` / `OPENAI_API_KEY`）；不设就是词法模式 |
 | `OPENAI_BASE_URL` / `OPENAI_API_KEY` | 服务端：embeddings 端点和 key（`cortexdb-grpc` 只读这两个，不读 `CORTEXDB_EMBED_BASE_URL`）；不设就是词法模式 |
 | `CORTEXDB_EMBED_MODEL` / `CORTEXDB_EMBED_DIM` | embedding 模型和维度，两边都读（默认 `text-embedding-3-small` / `1536`） |
+| `CORTEXDB_MODELS_DIR` / `CORTEXDB_EMBED_THREADS` | 内置模型：存放目录（默认 `~/.cortexdb/models`），以及使用的线程数（默认一半处理器）。见[按意思搜索，不需要外部服务](#按意思搜索不需要外部服务) |
 | `CORTEXDB_REVIEW_GATE` | 服务端和 `cortexdb-mcp-stdio`：`1` 时待审和被拒的文档、记忆不进搜索和召回（默认关；这是整理用的过滤，不是权限控制） |
 | `CORTEXDB_SLOW_MS` | 服务端：超过这个毫秒数的请求记日志，带各阶段耗时（默认 `1000`，`0` 不记） |
 | `CORTEXDB_TRACE` / `CORTEXDB_TRACE_FILE` | 服务端：每个请求都记；同时把记录追加到 JSON lines 文件 |

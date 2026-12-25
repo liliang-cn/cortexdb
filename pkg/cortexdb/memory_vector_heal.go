@@ -149,6 +149,12 @@ func (w watchedEmbedder) Embed(ctx context.Context, text string) ([]float32, err
 	return v, err
 }
 
+func (w watchedEmbedder) EmbedQuery(ctx context.Context, text string) ([]float32, error) {
+	v, err := embedQuery(ctx, w.Embedder, text)
+	w.heal.note(err)
+	return v, err
+}
+
 func (w watchedEmbedder) EmbedBatch(ctx context.Context, texts []string) ([][]float32, error) {
 	v, err := w.Embedder.EmbedBatch(ctx, texts)
 	w.heal.note(err)
@@ -162,6 +168,8 @@ func unwrapEmbedder(e Embedder) Embedder {
 		case timedEmbedder:
 			e = w.Embedder
 		case watchedEmbedder:
+			e = w.Embedder
+		case guardedEmbedder:
 			e = w.Embedder
 		case cachedEmbedder:
 			e = w.Embedder
@@ -289,12 +297,15 @@ func (db *DB) startVectorHealer() {
 				}
 			}
 			remaining, healed, err := db.healMemoryVectors(bg, opts.Batch)
+			if err == nil {
+				_, err = db.healChunkVectors(bg)
+			}
 			if bg.Err() != nil {
 				return
 			}
 			switch {
 			case err != nil:
-				log.Printf("cortexdb: memory vectors still missing (%d), retrying in %s: %v", remaining, backoff, err)
+				log.Printf("cortexdb: vectors not made (%d memories without one), retrying in %s: %v", remaining, backoff, err)
 				wait = backoff
 				backoff *= 2
 				if backoff > opts.MaxBackoff {

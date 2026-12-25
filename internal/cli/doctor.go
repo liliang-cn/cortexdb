@@ -14,6 +14,7 @@ import (
 
 	cortexdbroot "github.com/liliang-cn/cortexdb/v2"
 	"github.com/liliang-cn/cortexdb/v2/pkg/cortexdb"
+	"github.com/liliang-cn/cortexdb/v2/pkg/localembed"
 	rpcv1 "github.com/liliang-cn/cortexdb/v2/pkg/rpc/v1"
 )
 
@@ -25,11 +26,14 @@ type doctorReport struct {
 	TokenConfigured bool   `json:"token_configured"`
 	AutoRecall      string `json:"auto_recall"`
 	Capture         string `json:"capture"`
-	Status          string `json:"status"`
-	Tools           int    `json:"tools,omitempty"`
-	SelfTest        string `json:"self_test,omitempty"`
-	Note            string `json:"note,omitempty"`
-	Error           string `json:"error,omitempty"`
+	// Search says what the brain is searched with: words, the environment's
+	// embedder, or a model of its own.
+	Search   string `json:"search,omitempty"`
+	Status   string `json:"status"`
+	Tools    int    `json:"tools,omitempty"`
+	SelfTest string `json:"self_test,omitempty"`
+	Note     string `json:"note,omitempty"`
+	Error    string `json:"error,omitempty"`
 }
 
 // localCheckTimeout bounds the integrity check, which reads every page: at
@@ -149,6 +153,7 @@ func inspectBrain(ctx context.Context) (doctorReport, error) {
 		return report, err
 	}
 	report.Database = absolute
+	report.Search = searchState("")
 	if _, err := os.Stat(absolute); os.IsNotExist(err) {
 		report.Status = "not_initialized"
 		return report, nil
@@ -165,10 +170,50 @@ func inspectBrain(ctx context.Context) (doctorReport, error) {
 		report.Note = "directory is not writable; checked the database file as immutable"
 		err = checkSQLite(cctx, absolute, true)
 	}
+	if err == nil {
+		report.Search = searchState(recordedModel(cctx, absolute))
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return report, fmt.Errorf("integrity check did not finish within %s", localCheckTimeout)
 	}
 	return report, err
+}
+
+// recordedModel is the embedding model the brain names for itself, or "". A
+// brain from before it could name one has no such table.
+func recordedModel(ctx context.Context, path string) string {
+	uri := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro"}
+	db, err := sql.Open("sqlite", uri.String())
+	if err != nil {
+		return ""
+	}
+	defer db.Close()
+	var value string
+	if db.QueryRowContext(ctx, `SELECT value FROM brain_settings WHERE key = 'embedder'`).Scan(&value) != nil {
+		return ""
+	}
+	var rec cortexdb.EmbedderRecord
+	if json.Unmarshal([]byte(value), &rec) != nil {
+		return ""
+	}
+	return rec.Name
+}
+
+func searchState(model string) string {
+	if model == "" {
+		if env := envEmbedderName(); env != "" {
+			return "words and meaning, with " + env + " from the environment"
+		}
+		return "words only; `cortexdb model use NAME` adds search by meaning"
+	}
+	m, err := localembed.FromURL(model)
+	switch {
+	case err != nil:
+		return "words only: " + err.Error()
+	case !m.Installed():
+		return "words only: this brain uses " + m.Name + ", which is not installed here; run `cortexdb model install " + m.Alias + "`"
+	}
+	return "words and meaning, with " + m.Name
 }
 
 // checkSQLite runs the integrity and schema checks over a read-only

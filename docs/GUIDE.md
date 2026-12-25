@@ -718,6 +718,39 @@ server := db.NewMCPServer(cortexdb.MCPServerOptions{})  // MCP server
 
 Tool groups (100+ tools, same names in-process and over MCP): GraphRAG (`ingest_document`, `search_text`, `build_context`, `expand_graph`, `search_paths`, `find_nodes`, `delete_document_graph`), unified retrieval (`cortex_query`), knowledge/memory (`knowledge_save`, `memory_search`, …), KnowledgeMemory (`knowledge_memory_recall`, `_reflect`, `_consolidate`, `extract_conversation`), KG (`knowledge_graph_query`, `_shacl_validate`, `apply_inference`), ontology (`ontology_save`, `ontology_history`, `ontology_action_apply`, `object_set_resolve`), history (`graph_history`, `knowledge_graph_history`), media (`ingest_media`, `search_media`), imported tables (`imported_tables_list`, `_describe`, `_query`), and maintenance (`vector_dimension_repair`, `sweep_expired`). The `cortexdb-mcp-stdio` binary adds `render_graph_html` (an interactive knowledge-graph view), `serve_graph_3d`, `side_graph_*`, `import_agent_memory`, the import tools (`importflow_plan`, `importflow_run`, `importflow_ddl_plan`, `importflow_ddl_plan_ai`; in shared-brain mode `cortexdb-grpc` serves them), and `global_search` / `build_community_hierarchy` (in shared-brain mode `cortexdb-grpc` serves them with no model; there `global_search` never builds, and a confined key is refused both); `db.NewMCPServer` serves the facade's tools only. `memoryflow`/`graphflow`/`importflow`/`connector` expose their own toolboxes too.
 
+### Search by meaning, without a service
+
+Without an embedding model a brain is searched by its words and its graph. Two models are built in, and run inside the CortexDB process: no API key, no Python, no other server, and nothing leaves the machine.
+
+```bash
+cortexdb model list
+cortexdb model use multilingual   # or: english
+```
+
+| Name | Model | Download | For |
+| --- | --- | --- | --- |
+| `multilingual` | `granite-embedding-107m-multilingual` (Apache-2.0) | 219 MB | Chinese, or a brain in more than one language. It covers 12: Arabic, Chinese, Czech, Dutch, English, French, German, Italian, Japanese, Korean, Portuguese and Spanish |
+| `english` | `bge-small-en-v1.5` (MIT) | 133 MB | a brain that is all in English |
+
+How often a right passage is among the first ten:
+
+| | words only | `multilingual` | `english` |
+| --- | --- | --- | --- |
+| English conversations (LoCoMo, 1,536 questions) | 62.5% | 70.2% | 71.9% |
+| Chinese passages (MIRACL, 200 questions) | 70.0% | 96.5% | 62.0% |
+
+The `english` model makes other languages harder to find than words alone do. If in doubt, take `multilingual`.
+
+`model use` downloads the model if needed, checks it, embeds what the brain holds, and records the model in the brain. Until it is done the brain works as before, and an interrupted run changes nothing. From then on every program that opens the brain uses that model, whatever `CORTEXDB_EMBED_*` says, because vectors of two models cannot be compared. Restart the agent sessions and servers that are running: until then they search by words, and refuse to save knowledge.
+
+- `cortexdb model use none` goes back to words only. `cortexdb model use env` embeds the brain with the embedder the environment configures.
+- `--dry-run` shows how much there is to embed. `cortexdb model install NAME --from DIR` takes the files from a folder, for a machine without internet access.
+- Models are kept in `~/.cortexdb/models` (`CORTEXDB_MODELS_DIR`). On a machine that has the brain but not its model, search is by words, and `cortexdb doctor` says which model to install.
+- For a shared brain, run it on the server's machine, then restart `cortexdb-grpc`. In the container: `docker exec CONTAINER cortexdb model use multilingual`, then restart the container.
+- An embedding uses half the processors; `CORTEXDB_EMBED_THREADS` sets another number.
+
+In Go, `localembed.Find("multilingual")` gives the model, `Install` and `Open` prepare it, and `db.SwitchEmbedder` moves a brain to it. Open the brain `WithEmbedderResolver` to have it use the model it names.
+
 ### Which tools an agent is shown
 
 `cortexdb serve` lists 17 everyday tools (recall, saving and reading memories and knowledge, the graph queries, standing rules, feedback) and three that reach all the others, so a session does not start with some 45,000 tokens of tool definitions:
@@ -746,7 +779,7 @@ cortexdb workflow log <instance> [--node N]                 # the instance's app
 
 `--arg key=value` is typed by the tool's schema (a string stays a string; numbers, booleans and JSON objects are parsed; an array grows by one element per `--arg` or takes a JSON array) and wins over `--json` (`--json -` reads stdin). A destructive tool runs with `--yes` or after a yes at a terminal; without a terminal it is refused, so a script never deletes by accident.
 
-The modes of `cortexdb-mcp-stdio` are subcommands: `cortexdb doctor`, `graph html|3d|export-neo4j|update|cleanup|resolve-entities`, `memory html|export|sync|usage|reembed`, `import agent-memory|code-graph|learning-graph`, `learn path|next|mastered`, `multi-hop`, `global-search`, `facts-as-of`, `recall-eval`, `sweep-expired`, and the agent hooks under `hook`. `cortexdb-mcp-stdio --<mode>` keeps working, and `cortexdb-mcp-stdio` with no arguments is still the MCP server (`cortexdb serve`).
+The modes of `cortexdb-mcp-stdio` are subcommands: `cortexdb doctor`, `graph html|3d|export-neo4j|update|cleanup|resolve-entities`, `memory html|export|sync|usage|reembed`, `model list|use|install|remove`, `import agent-memory|code-graph|learning-graph`, `learn path|next|mastered`, `multi-hop`, `global-search`, `facts-as-of`, `recall-eval`, `sweep-expired`, and the agent hooks under `hook`. `cortexdb-mcp-stdio --<mode>` keeps working, and `cortexdb-mcp-stdio` with no arguments is still the MCP server (`cortexdb serve`).
 
 Every command takes `--db PATH`, `--remote HOST:PORT`, `--remote-token-file PATH` (the token is never an argument), `--format text|json` and `--quiet`; a flag wins over the environment variable it names. `--format json` prints one JSON value: a tool's structured result, or the JSON text it returned, or `{"text": …}`. `-h`/`--help` works on every command, and a mistyped command or flag exits 2 with a suggestion instead of starting the server. Exit codes: 0 done, 1 failed, 2 wrong command line.
 
@@ -1342,6 +1375,7 @@ Haiku runs on Claude Code's own model access, so no API key is needed. Language:
 | `CORTEXDB_EMBED_BASE_URL` / `CORTEXDB_EMBED_API_KEY` | `cortexdb-mcp-stdio`: OpenAI-compatible embeddings endpoint and its key (fall back to `OPENAI_BASE_URL` / `OPENAI_API_KEY`); unset = lexical mode |
 | `OPENAI_BASE_URL` / `OPENAI_API_KEY` | Server: the embeddings endpoint and key (`cortexdb-grpc` reads only these, not `CORTEXDB_EMBED_BASE_URL`); unset = lexical mode |
 | `CORTEXDB_EMBED_MODEL` / `CORTEXDB_EMBED_DIM` | Embedding model and dimension, for both (default `text-embedding-3-small` / `1536`) |
+| `CORTEXDB_MODELS_DIR` / `CORTEXDB_EMBED_THREADS` | Built-in models: the folder they are kept in (default `~/.cortexdb/models`), and the threads one uses (default half the processors). See [Search by meaning, without a service](#search-by-meaning-without-a-service) |
 | `CORTEXDB_VECTOR_INDEX` / `CORTEXDB_BINARY_OVERSAMPLE` | Server: `hnsw` (default) or, on a SQLite store, `binary` (1-bit codes in memory, 1/32 of the vectors, each search rescored from the stored vectors, no snapshot); the oversample is the binary shortlist multiplier, from 1 to 1000 (default `8`) |
 | `CORTEXDB_WAL_AUTOCHECKPOINT` | Server, SQLite store: when a commit folds the write-ahead log into the database and syncs the file. Unset = SQLite's default (past 1000 pages, 4 MB); a whole number of pages from `1` to `2147483647`; `off` = no commit does, the store's periodic checkpoint (every 30 s) and the close do, so the log holds up to a period of writes and a power cut can lose that period's commits. For writes of many megabytes each on a disk where a sync is slow |
 | `CORTEXDB_REVIEW_GATE` | Server and `cortexdb-mcp-stdio`: `1` leaves proposed and rejected documents and memories out of search and recall (default off; a curation filter, not access control) |

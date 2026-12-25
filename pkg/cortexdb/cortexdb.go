@@ -31,9 +31,11 @@ type DB struct {
 	// keepCredentials stores saved text as given; see RedactCredentials.
 	keepCredentials  bool
 	graph            *graph.GraphStore
-	embedder         Embedder         // Optional embedder for text operations
-	reranker         Reranker         // Optional cross-encoder reranker for retrieval
-	queryTransformer QueryTransformer // Optional pre-retrieval query rewriter (rewrite + HyDE)
+	embedder         Embedder                            // Optional embedder for text operations
+	openEmbedder     func(name string) (Embedder, error) // WithEmbedderResolver
+	embedderName     string                              // the brain's own record of it, empty for one the caller gave
+	reranker         Reranker                            // Optional cross-encoder reranker for retrieval
+	queryTransformer QueryTransformer                    // Optional pre-retrieval query rewriter (rewrite + HyDE)
 	// querySources are external retrieval lanes, registered by name. They
 	// name candidates; this brain still owns the content. See query_source.go.
 	querySources             map[string]QuerySource
@@ -300,13 +302,12 @@ func Open(config Config, opts ...Option) (*DB, error) {
 	}
 
 	db := &DB{
-		store:       store,
-		graph:       graphStore,
-		dialect:     sqldialect.For(kind),
-		memoryFloor: DefaultMemorySemanticFloor,
+		store:   store,
+		graph:   graphStore,
+		dialect: sqldialect.For(kind),
 
 		memoryKeywordFloor:    DefaultMemoryKeywordFloor,
-		knowledgeVectorFloor:  DefaultKnowledgeVectorFloor,
+		knowledgeVectorFloor:  -1, // not set; see setSemanticFloors
 		knowledgeKeywordFloor: DefaultKnowledgeKeywordFloor,
 	}
 
@@ -314,8 +315,10 @@ func Open(config Config, opts ...Option) (*DB, error) {
 	for _, opt := range opts {
 		opt(db)
 	}
+	db.useRecordedEmbedder(ctx)
+	db.setSemanticFloors()
 	if db.embedder != nil {
-		db.embedder = timedEmbedder{watchedEmbedder{Embedder: newCachedEmbedder(db.embedder), heal: &db.heal}}
+		db.embedder = timedEmbedder{watchedEmbedder{Embedder: db.guarded(newCachedEmbedder(db.embedder)), heal: &db.heal}}
 	}
 
 	// The recall log's tables are made here, before any search runs, rather
