@@ -241,8 +241,8 @@ func (s *PostgresStore) searchWithFacets(ctx context.Context, query []float32, o
 		q        string
 		sqlLimit int
 	)
-	if opts.Threshold <= 0 && s.halfvec && topK <= pgscan.MaxEfSearch {
-		dim := s.vectorDim()
+	dim, _, _, isHalfvec, _ := s.indexState()
+	if opts.Threshold <= 0 && isHalfvec && topK <= pgscan.MaxEfSearch {
 		shortlist := s.halfvecShortlist(topK)
 		sqlLimit = shortlist
 		q = fmt.Sprintf(`

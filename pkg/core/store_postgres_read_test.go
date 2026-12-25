@@ -364,3 +364,20 @@ func TestPostgresConfigAndGetDBAreTheStoresOwn(t *testing.T) {
 		t.Fatalf("the handle GetDB returned is not usable: %v", err)
 	}
 }
+
+func TestPostgresStoreSetVectorDimension(t *testing.T) {
+	s := NewPostgresStore(nil, Config{VectorDim: 32})
+	if got := s.Config().VectorDim; got != 32 {
+		t.Fatalf("initial VectorDim = %d, want 32", got)
+	}
+	s.SetVectorDimension(48, true, false, true, "")
+	if got := s.Config().VectorDim; got != 48 {
+		t.Fatalf("updated VectorDim = %d, want 48", got)
+	}
+	if indexed, why := s.Indexed(); !indexed || why != "" {
+		t.Fatalf("Indexed() = (%v, %q), want (true, \"\")", indexed, why)
+	}
+	if dim, indexed, bin, half, why := s.indexState(); dim != 48 || !indexed || bin || !half || why != "" {
+		t.Fatalf("indexState() = (%d, %v, %v, %v, %q), want (48, true, false, true, \"\")", dim, indexed, bin, half, why)
+	}
+}

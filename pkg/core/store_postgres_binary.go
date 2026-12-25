@@ -69,7 +69,7 @@ func (s *PostgresStore) binaryOversample() int {
 }
 
 // searchBinary is the unfiltered search through the bit index.
-func (s *PostgresStore) searchBinary(ctx context.Context, query []float32, topK int, threshold float64) ([]ScoredEmbedding, error) {
+func (s *PostgresStore) searchBinary(ctx context.Context, query []float32, dim, topK int, threshold float64) ([]ScoredEmbedding, error) {
 	shortlist := topK * s.binaryOversample()
 	q := fmt.Sprintf(`
 		SELECT %[1]s, 1 - (vector <=> $1) AS score
@@ -77,7 +77,7 @@ func (s *PostgresStore) searchBinary(ctx context.Context, query []float32, topK 
 		      ORDER BY binary_quantize(vector)::bit(%[2]d) <~> binary_quantize($1::vector(%[2]d))
 		      LIMIT $2) AS embeddings
 		ORDER BY vector <=> $1
-		LIMIT $3`, pgSearchColumns, s.vectorDim())
+		LIMIT $3`, pgSearchColumns, dim)
 	var out []ScoredEmbedding
 	err := s.queryVectorRows(ctx, shortlist, false, q, []any{PgVectorLiteral(query), shortlist, topK}, func(rs rowScanner) (bool, error) {
 		e, err := scanPgScored(rs)

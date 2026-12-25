@@ -524,14 +524,16 @@ func (db *DB) writeVectorsTx(ctx context.Context, tx *sql.Tx, p *vectorPlan, vec
 		}
 	}
 
+	var applyStoreCap func()
 	if isPG {
 		if migratedMessages {
-			if err := db.finalizePostgresVectorColumnTx(ctx, tx, "messages", "vector", dim); err != nil {
+			if _, err := db.finalizePostgresVectorColumnTx(ctx, tx, "messages", "vector", dim); err != nil {
 				return nil, err
 			}
 		}
 		if migratedEmbeddings {
-			if err := db.finalizePostgresVectorColumnTx(ctx, tx, "embeddings", "vector", dim); err != nil {
+			var err error
+			if applyStoreCap, err = db.finalizePostgresVectorColumnTx(ctx, tx, "embeddings", "vector", dim); err != nil {
 				return nil, err
 			}
 		}
@@ -580,10 +582,13 @@ func (db *DB) writeVectorsTx(ctx context.Context, tx *sql.Tx, p *vectorPlan, vec
 	_, err := db.txExec(ctx, tx, `UPDATE collections SET dimensions = ? WHERE name = ? OR id IN (SELECT collection_id FROM embeddings WHERE id LIKE 'chunk:%')`,
 		dim, defaultGraphRAGCollection)
 	migratedPG := isPG && (migratedMessages || migratedEmbeddings || migratedGraph)
-	if applyGraphCap == nil && !migratedPG {
+	if applyStoreCap == nil && applyGraphCap == nil && !migratedPG {
 		return nil, err
 	}
 	postCommit := func() {
+		if applyStoreCap != nil {
+			applyStoreCap()
+		}
 		if applyGraphCap != nil {
 			applyGraphCap()
 		}
@@ -718,23 +723,41 @@ func (db *DB) preparePostgresVectorColumnTx(ctx context.Context, tx *sql.Tx, tab
 // finalizePostgresVectorColumnTx tightens table.column to vector(targetDim) and
 // recreates its ANN index when every non-null row in table now has targetDim.
 // If non-migrated rows of another width remain (e.g. "others"), the column
-// stays unconstrained vector so those rows are preserved.
-func (db *DB) finalizePostgresVectorColumnTx(ctx context.Context, tx *sql.Tx, table, column string, targetDim int) error {
+// stays unconstrained vector so those rows are preserved. For "embeddings", it
+// also returns a post-commit callback that updates PostgresStore's in-memory
+// vector dimension and index capability flags.
+func (db *DB) finalizePostgresVectorColumnTx(ctx context.Context, tx *sql.Tx, table, column string, targetDim int) (func(), error) {
+	storeCapCallback := func(dim int, indexed, binary, halfvec bool, why string) func() {
+		if table != "embeddings" {
+			return nil
+		}
+		pgStore, ok := db.store.(*core.PostgresStore)
+		if !ok {
+			return nil
+		}
+		return func() {
+			pgStore.SetVectorDimension(dim, indexed, binary, halfvec, why)
+		}
+	}
 	var hasOther bool
 	if err := tx.QueryRowContext(ctx,
 		fmt.Sprintf(`SELECT EXISTS (SELECT 1 FROM %s WHERE %s IS NOT NULL AND vector_dims(%s) <> $1)`, table, column, column),
 		targetDim).Scan(&hasOther); err != nil {
-		return fmt.Errorf("check %s.%s dimensions: %w", table, column, err)
+		return nil, fmt.Errorf("check %s.%s dimensions: %w", table, column, err)
 	}
 	if hasOther {
-		return nil
+		return storeCapCallback(0, false, false, false, "mixed vector dimensions: search is exact"), nil
 	}
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s TYPE vector(%d)`, table, column, targetDim)); err != nil {
-		return fmt.Errorf("alter %s.%s to vector(%d): %w", table, column, targetDim, err)
+		return nil, fmt.Errorf("alter %s.%s to vector(%d): %w", table, column, targetDim, err)
 	}
 	cfg := db.store.Config()
 	if cfg.IndexType == core.IndexTypeFlat || targetDim <= 0 {
-		return nil
+		why := "IndexTypeFlat configured: search is exact"
+		if targetDim <= 0 {
+			why = "no fixed dimension yet: an ANN index needs one, so search is exact"
+		}
+		return storeCapCallback(targetDim, false, false, false, why), nil
 	}
 	withClause := ""
 	var withParts []string
@@ -751,12 +774,20 @@ func (db *DB) finalizePostgresVectorColumnTx(ctx context.Context, tx *sql.Tx, ta
 	if table == "messages" {
 		whereClause = " WHERE vector IS NOT NULL"
 	}
-	var ddl string
+	var (
+		ddl       string
+		wantBin   bool
+		wantHalf  bool
+		fallbackY string
+	)
 	switch {
 	case cfg.IndexType == core.IndexTypeBinary:
 		if targetDim <= 64000 && pgscan.SupportsHalfvec(pgscan.ExtensionVersion(ctx, tx)) {
 			ddl = fmt.Sprintf(`CREATE INDEX IF NOT EXISTS idx_%s_vec_bq ON %s USING hnsw ((binary_quantize(%s)::bit(%d)) bit_hamming_ops)%s%s`,
 				table, table, column, targetDim, withClause, whereClause)
+			wantBin = true
+		} else {
+			fallbackY = fmt.Sprintf("binary index unavailable for %d dimensions, so search is exact", targetDim)
 		}
 	case targetDim <= 2000:
 		ddl = fmt.Sprintf(`CREATE INDEX IF NOT EXISTS idx_%s_vec ON %s USING hnsw (%s vector_cosine_ops)%s%s`,
@@ -765,19 +796,33 @@ func (db *DB) finalizePostgresVectorColumnTx(ctx context.Context, tx *sql.Tx, ta
 		if pgscan.SupportsHalfvec(pgscan.ExtensionVersion(ctx, tx)) {
 			ddl = fmt.Sprintf(`CREATE INDEX IF NOT EXISTS idx_%s_vec_hv ON %s USING hnsw ((%s::halfvec(%d)) halfvec_cosine_ops)%s%s`,
 				table, table, column, targetDim, withClause, whereClause)
+			wantHalf = true
+		} else {
+			fallbackY = fmt.Sprintf("%d dimensions requires pgvector >= 0.7 for halfvec, so search is exact", targetDim)
 		}
+	default:
+		fallbackY = fmt.Sprintf("%d dimensions is past pgvector's 4000-dimension halfvec index limit, so search is exact", targetDim)
 	}
 	if ddl == "" {
-		return nil
+		return storeCapCallback(targetDim, false, false, false, fallbackY), nil
 	}
 	if _, err := tx.ExecContext(ctx, `SAVEPOINT cortexdb_vec_idx`); err != nil {
-		return err
+		return nil, err
 	}
+	indexed := true
+	why := ""
 	if _, err := tx.ExecContext(ctx, ddl); err != nil {
 		_, _ = tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT cortexdb_vec_idx`)
+		indexed = false
+		wantBin = false
+		wantHalf = false
+		why = "index not built, search is exact: " + err.Error()
 	}
 	_, err := tx.ExecContext(ctx, `RELEASE SAVEPOINT cortexdb_vec_idx`)
-	return err
+	if err != nil {
+		return nil, err
+	}
+	return storeCapCallback(targetDim, indexed, wantBin, wantHalf, why), nil
 }
 
 // healChunkVectors embeds the knowledge chunks a process without the brain's
