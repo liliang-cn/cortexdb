@@ -34,10 +34,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: 'go.mod'
 
@@ -67,10 +67,10 @@ jobs:
         part: [cortexdb-1, cortexdb-2, cortexdb-3, cortexdb-4, graph, core, rest]
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: 'go.mod'
           cache: false
@@ -79,7 +79,7 @@ jobs:
       # it seldom holds the packages built for the race detector: two minutes of
       # building SQLite in every part.
       - name: Cache the race build
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/go/pkg/mod
@@ -93,7 +93,7 @@ jobs:
         run: TMPDIR=/dev/shm ./scripts/test-part.sh ${{ matrix.part }} coverage.txt
 
       - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v5
+        uses: codecov/codecov-action@v6
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./coverage.txt
@@ -102,15 +102,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: 'go.mod'
 
       - name: Cache Go modules
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/go/pkg/mod
           key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}
@@ -138,7 +138,7 @@ jobs:
         run: go test -count=1 -run 'TestALargeUpsertDoesNotExhaustTheSQLPlaceholders|TestFindNodesFoldsEachNodeOnceACall' ./pkg/cortexdb
 
       - name: Upload coverage reports to Codecov
-        uses: codecov/codecov-action@v5
+        uses: codecov/codecov-action@v6
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./coverage-cypher.txt,./coverage-cross.txt
@@ -176,15 +176,15 @@ jobs:
           --health-retries 10
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: 'go.mod'
 
       - name: Cache Go modules
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/go/pkg/mod
           key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}
@@ -199,7 +199,7 @@ jobs:
           go test -count=1 -timeout 20m -coverprofile=coverage-pg-cortexdb.txt -covermode=atomic -coverpkg=./pkg/core,./pkg/graph,./pkg/cortexdb -run 'Postgres|Parity|PG|Decision|Lexical|Temporal|Changes|GraphExport' ./pkg/cortexdb
 
       - name: Upload PostgreSQL coverage to Codecov
-        uses: codecov/codecov-action@v5
+        uses: codecov/codecov-action@v6
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./coverage-pg.txt,./coverage-pg-cortexdb.txt
@@ -208,10 +208,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: 'go.mod'
 
@@ -247,10 +247,10 @@ jobs:
         working-directory: plugins/dsh-cortexdb-memory
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "24"
 
@@ -266,10 +266,10 @@ jobs:
         working-directory: plugins/obsidian-cortexdb
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "24"
 
@@ -289,10 +289,10 @@ jobs:
         working-directory: pkg/liveview/ui
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "24"
 
@@ -317,10 +317,10 @@ jobs:
       contents: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           generate_release_notes: true
         env:
@@ -343,10 +343,10 @@ jobs:
           - { goos: windows, goarch: arm64 }
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: 'go.mod'
 
@@ -379,7 +379,7 @@ jobs:
           fi
 
       - name: Upload release assets
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             dist/cortexdb-grpc_${{ matrix.goos }}_${{ matrix.goarch }}.tar.gz
@@ -393,7 +393,7 @@ jobs:
 
       - name: Upload Windows portable zip bundle
         if: matrix.goos == 'windows'
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             dist/cortexdb-windows-${{ matrix.goarch }}.zip
@@ -409,10 +409,10 @@ jobs:
       contents: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "24"
 
@@ -426,7 +426,7 @@ jobs:
           (cd dist && zip -r cortexdb-obsidian.zip cortexdb && shasum -a 256 cortexdb-obsidian.zip > cortexdb-obsidian.zip.sha256)
 
       - name: Upload release assets
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             plugins/obsidian-cortexdb/dist/cortexdb-obsidian.zip
@@ -445,7 +445,7 @@ jobs:
       TAP_TOKEN: ${{ secrets.TAP_TOKEN }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Update liliang-cn/homebrew-tap
         if: ${{ env.TAP_DEPLOY_KEY != '' || env.TAP_TOKEN != '' }}

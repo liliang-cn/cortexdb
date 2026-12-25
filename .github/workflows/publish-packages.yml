@@ -33,7 +33,7 @@ jobs:
       TAP_TOKEN: ${{ secrets.TAP_TOKEN }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Update Formula/cortexdb.rb
         if: ${{ env.TAP_DEPLOY_KEY != '' || env.TAP_TOKEN != '' }}
