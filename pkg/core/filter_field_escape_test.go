@@ -20,7 +20,14 @@ func TestAFilterFieldCannotLeaveItsQuotes(t *testing.T) {
 	}
 	defer func() { _ = s.Close() }()
 	for id, meta := range map[string]map[string]string{
-		"mine":   {"owner": "me", "作者": "我"},
+		"mine": {
+			"owner":    "me",
+			"作者":       "我",
+			`a"b`:      "quoted",
+			`user's`:   "apostrophe",
+			"with.dot": "dotted",
+			"a b":      "spaced",
+		},
 		"theirs": {"owner": "them"},
 	} {
 		if err := s.Upsert(ctx, &Embedding{ID: id, Vector: []float32{1, 0}, Content: id, Metadata: meta}); err != nil {
@@ -38,10 +45,23 @@ func TestAFilterFieldCannotLeaveItsQuotes(t *testing.T) {
 		}
 		return hits
 	}
-	if hits := search("x') = 1 OR 1=1 OR json_extract(e.metadata, '$.x", "nobody"); len(hits) != 0 {
-		t.Errorf("a crafted field name matched %d rows, want none", len(hits))
+	for _, crafted := range []string{
+		"x') = 1 OR 1=1 OR json_extract(e.metadata, '$.x",
+		`x") = 1 OR 1=1 --`,
+		`x\"') OR 1=1 --`,
+	} {
+		if hits := search(crafted, "nobody"); len(hits) != 0 {
+			t.Errorf("crafted field %q matched %d rows, want none", crafted, len(hits))
+		}
 	}
-	for field, value := range map[string]string{"owner": "me", "作者": "我"} {
+	for field, value := range map[string]string{
+		"owner":    "me",
+		"作者":       "我",
+		`a"b`:      "quoted",
+		`user's`:   "apostrophe",
+		"with.dot": "dotted",
+		"a b":      "spaced",
+	} {
 		if hits := search(field, value); len(hits) != 1 || hits[0].ID != "mine" {
 			t.Errorf("field %q: %d hits, want the one row that has it", field, len(hits))
 		}

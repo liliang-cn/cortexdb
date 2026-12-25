@@ -247,9 +247,10 @@ func buildSQLFromFilter(filter *FilterExpression, paramIndex *int, metaCol strin
 	}
 
 	params := []interface{}{}
-	// The field sits inside the quotes of a JSON path, and a doubled quote is
-	// the only thing it needs to stay there.
-	field := strings.ReplaceAll(filter.Field, "'", "''")
+	// Bind the JSON path as a parameter rather than splicing the field name
+	// into the SQL string, and quote the member name so quotes, spaces, and
+	// dots stay literal metadata keys instead of JSON path syntax.
+	path := sqliteJSONFieldPath(filter.Field)
 
 	switch filter.Operator {
 	case FilterAND:
@@ -275,60 +276,78 @@ func buildSQLFromFilter(filter *FilterExpression, paramIndex *int, metaCol strin
 		return strings.Join(clauses, " OR "), params
 
 	case FilterEQ:
-		*paramIndex++
-		params = append(params, filter.Value)
-		return fmt.Sprintf("json_extract(%s, '$.%s') = ?", metaCol, field), params
+		*paramIndex += 2
+		params = append(params, path, filter.Value)
+		return fmt.Sprintf("json_extract(%s, ?) = ?", metaCol), params
 
 	case FilterNE:
-		*paramIndex++
-		params = append(params, filter.Value)
-		return fmt.Sprintf("json_extract(%s, '$.%s') != ?", metaCol, field), params
+		*paramIndex += 2
+		params = append(params, path, filter.Value)
+		return fmt.Sprintf("json_extract(%s, ?) != ?", metaCol), params
 
 	case FilterGT:
-		*paramIndex++
-		params = append(params, filter.Value)
-		return fmt.Sprintf("CAST(json_extract(%s, '$.%s') AS REAL) > ?", metaCol, field), params
+		*paramIndex += 2
+		params = append(params, path, filter.Value)
+		return fmt.Sprintf("CAST(json_extract(%s, ?) AS REAL) > ?", metaCol), params
 
 	case FilterGTE:
-		*paramIndex++
-		params = append(params, filter.Value)
-		return fmt.Sprintf("CAST(json_extract(%s, '$.%s') AS REAL) >= ?", metaCol, field), params
+		*paramIndex += 2
+		params = append(params, path, filter.Value)
+		return fmt.Sprintf("CAST(json_extract(%s, ?) AS REAL) >= ?", metaCol), params
 
 	case FilterLT:
-		*paramIndex++
-		params = append(params, filter.Value)
-		return fmt.Sprintf("CAST(json_extract(%s, '$.%s') AS REAL) < ?", metaCol, field), params
+		*paramIndex += 2
+		params = append(params, path, filter.Value)
+		return fmt.Sprintf("CAST(json_extract(%s, ?) AS REAL) < ?", metaCol), params
 
 	case FilterLTE:
-		*paramIndex++
-		params = append(params, filter.Value)
-		return fmt.Sprintf("CAST(json_extract(%s, '$.%s') AS REAL) <= ?", metaCol, field), params
+		*paramIndex += 2
+		params = append(params, path, filter.Value)
+		return fmt.Sprintf("CAST(json_extract(%s, ?) AS REAL) <= ?", metaCol), params
 
 	case FilterBETWEEN:
 		values := filter.Value.([]interface{})
-		*paramIndex += 2
-		params = append(params, values[0], values[1])
-		return fmt.Sprintf("CAST(json_extract(%s, '$.%s') AS REAL) BETWEEN ? AND ?", metaCol, field), params
+		*paramIndex += 3
+		params = append(params, path, values[0], values[1])
+		return fmt.Sprintf("CAST(json_extract(%s, ?) AS REAL) BETWEEN ? AND ?", metaCol), params
 
 	case FilterIN:
 		values := filter.Value.([]interface{})
 		placeholders := make([]string, len(values))
+		*paramIndex++
+		params = append(params, path)
 		for i, v := range values {
 			*paramIndex++
 			placeholders[i] = "?"
 			params = append(params, v)
 		}
-		return fmt.Sprintf("json_extract(%s, '$.%s') IN (%s)",
-			metaCol, field, strings.Join(placeholders, ",")), params
+		return fmt.Sprintf("json_extract(%s, ?) IN (%s)",
+			metaCol, strings.Join(placeholders, ",")), params
 
 	case FilterLIKE:
-		*paramIndex++
-		params = append(params, filter.Value)
-		return fmt.Sprintf("json_extract(%s, '$.%s') LIKE ?", metaCol, field), params
+		*paramIndex += 2
+		params = append(params, path, filter.Value)
+		return fmt.Sprintf("json_extract(%s, ?) LIKE ?", metaCol), params
 
 	default:
 		return "", nil
 	}
+}
+
+// sqliteJSONFieldPath formats a flat metadata key as a SQLite JSON path
+// ($."...") with backslashes and double quotes escaped.
+func sqliteJSONFieldPath(field string) string {
+	var b strings.Builder
+	b.Grow(len(field) + 4)
+	b.WriteString(`$."`)
+	for i := 0; i < len(field); i++ {
+		if field[i] == '\\' || field[i] == '"' {
+			b.WriteByte('\\')
+		}
+		b.WriteByte(field[i])
+	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 // MetadataFilter helper for building filter expressions

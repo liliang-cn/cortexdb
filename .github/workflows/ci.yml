@@ -310,7 +310,7 @@ jobs:
           git diff --exit-code --stat -- pkg/liveview/dist
 
   release:
-    needs: [test, postgres-test, rust-client, liveview-ui]
+    needs: [test, postgres-test, rust-client, liveview-ui, dsh-plugin, obsidian-plugin]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
