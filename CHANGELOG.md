@@ -2,6 +2,28 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- **`cortexdb serve` lists 20 tools instead of about 180.** The definitions of all of them take some 45,000 tokens, which most hosts put in front of every conversation. The everyday tools are listed, and `find_tools`, `call_read_tool` and `call_write_tool` reach the rest. Nothing was removed, and a tool that is not listed still runs by name. `CORTEXDB_TOOLS=all` or `serve --tools all` lists them all again; names and patterns (`core,workflow_*`) work too.
+- **Search with an embedder ranks better.** The vector and keyword results are joined by how good each match is instead of by its place in the list, so a clear best match stays first. With the `multilingual` model, recall in the first ten went from 61.8% to 63.5% on LoCoMo and from 78.8% to 81.9% on 400 questions of 2WikiMultiHopQA, and on the Chinese questions the share with a right passage among them went from 93.5% to 96.5%. A model used on a language it does not know now does more harm: `english` on Chinese went from 67.5% to 62.0%. Search without an embedder is unchanged.
+- **`recall_feedback` marks change the order of later recalls.** A record marked useful moves up to three places forward, one marked noise up to three back, most for a question in the same words. Marks exist only where the recall log is on.
+
+### Added
+
+- **A shared brain may be out of reach.** The MCP server now starts without it. `memory_save` and `knowledge_save` are kept on this machine and sent in order when the brain answers again, without overwriting what was changed there meanwhile; other writes fail and say that they were not done. `cortexdb outbox list` and `outbox send` show and send what waits. `CORTEXDB_REMOTE_COPY=1` also keeps a copy of the brain's memories and knowledge to read from while it is away.
+- **Memories say when their code has changed.** A memory about files of a git repository remembers what they held. When a file is different now, the automatic recall and the file's list of memories say so, with the `git diff` command to check it.
+- **`cortexdb-bench --answer`** has a language model answer LoCoMo's questions from what was retrieved and judges the answers. `--min recall@10=0.60` fails a run that scores lower, and a nightly workflow holds LoCoMo to such floors, by words and with both built-in models.
+- **Built-in embedding models.** `cortexdb model use multilingual` (or `english`) gives a brain search by meaning with a model that runs inside the CortexDB process, in pure Go: no API key, no other service. On 200 Chinese questions the right passage was among the first ten 96.5% of the time, against 70% by words; on LoCoMo's 1,536 English ones 70.2%, or 71.9% with `english`, against 62.5%.
+- **A brain names its embedding model.** `SwitchEmbedder` makes every vector again and records the model in one transaction. Programs that open the brain use that model, and one still running with the old model is told to restart instead of writing vectors the others cannot compare. Before, two models of the same width could be mixed without anything noticing.
+- **The container image has the `cortexdb` command line**, and `cortexdb doctor` reports how a brain is searched under `search`.
+- **Session capture with your own `claude` command.** The plugin asks once, in Claude Code only, whether finished sessions may be read by Haiku through the user's `claude` command; no API key is needed. `cortexdb-session-end --enable cli://claude [MODEL]` and `--disable` change the answer, and `cortexdb doctor` reports it under `capture`.
+
+### Fixed
+
+- **A saved vector index built from another model's vectors is rebuilt.** One that had the same ids and the same width as the stored vectors used to be trusted.
+
 ## [2.188.3] - 2026-12-25
 
 v2.188.1 and v2.188.2 were tagged but not published. This release has everything listed under them.

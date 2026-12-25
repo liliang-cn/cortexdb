@@ -510,7 +510,7 @@ func (db *DB) searchMemory(ctx context.Context, req MemorySearchRequest, recordR
 		// answers by keyword, which is what it did anyway once the caller gave
 		// up — only now it is 3 seconds in, not 24.
 		embedCtx, cancelEmbed := context.WithTimeout(ctx, queryEmbedTimeout)
-		queryVec, err := db.embedder.Embed(embedCtx, resolution.Plan.Query)
+		queryVec, err := embedQuery(embedCtx, db.embedder, resolution.Plan.Query)
 		cancelEmbed()
 		if err != nil {
 			slog.Warn("cortexdb: memory semantic embed fallback to lexical", observability.LogArgs(ctx, "err", err)...)
@@ -874,6 +874,7 @@ func (db *DB) SearchMemoryForCaller(ctx context.Context, tool string, req Memory
 	if err != nil || resp == nil {
 		return resp, err
 	}
+	resp.Results = db.applyMemoryMarks(ctx, resp.Query, resp.Results)
 	rreq := KnowledgeMemoryRecallRequest{Query: req.Query, Project: req.Project, DisableKnowledge: true}
 	rresp := &KnowledgeMemoryRecallResponse{
 		Query: resp.Query, MemoryPlan: resp.Plan, MemoryDecision: resp.Decision,

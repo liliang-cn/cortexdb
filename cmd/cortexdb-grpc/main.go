@@ -54,6 +54,7 @@ import (
 
 	"github.com/liliang-cn/cortexdb/v2/pkg/cortexdb"
 	"github.com/liliang-cn/cortexdb/v2/pkg/httpapi"
+	"github.com/liliang-cn/cortexdb/v2/pkg/localembed"
 	"github.com/liliang-cn/cortexdb/v2/pkg/media"
 	"github.com/liliang-cn/cortexdb/v2/pkg/observability"
 	"github.com/liliang-cn/cortexdb/v2/pkg/rpcserver"
@@ -146,6 +147,20 @@ func main() {
 	} else {
 		log.Printf("embedder: none (lexical mode)")
 	}
+	// `cortexdb model use` on this database names the model for every program
+	// that opens it.
+	opts = append(opts, cortexdb.WithEmbedderResolver(func(name string) (cortexdb.Embedder, error) {
+		log.Printf("embedder: %s, the model this database names for itself", name)
+		m, err := localembed.FromURL(name)
+		if err != nil {
+			return nil, err
+		}
+		e, err := m.Open()
+		if err != nil {
+			return nil, err
+		}
+		return newMeteredEmbedder(e, metrics), nil
+	}))
 	// Model-specific: the default is calibrated on embeddinggemma.
 	if v := os.Getenv("CORTEXDB_MEMORY_SEMANTIC_FLOOR"); v != "" {
 		floor, err := strconv.ParseFloat(v, 64)

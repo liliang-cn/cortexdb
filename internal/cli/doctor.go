@@ -8,12 +8,14 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
 	cortexdbroot "github.com/liliang-cn/cortexdb/v2"
 	"github.com/liliang-cn/cortexdb/v2/pkg/cortexdb"
+	"github.com/liliang-cn/cortexdb/v2/pkg/localembed"
 	rpcv1 "github.com/liliang-cn/cortexdb/v2/pkg/rpc/v1"
 )
 
@@ -24,11 +26,19 @@ type doctorReport struct {
 	Remote          string `json:"remote,omitempty"`
 	TokenConfigured bool   `json:"token_configured"`
 	AutoRecall      string `json:"auto_recall"`
-	Status          string `json:"status"`
-	Tools           int    `json:"tools,omitempty"`
-	SelfTest        string `json:"self_test,omitempty"`
-	Note            string `json:"note,omitempty"`
-	Error           string `json:"error,omitempty"`
+	Capture         string `json:"capture"`
+	// Search says what the brain is searched with: words, the environment's
+	// embedder, or a model of its own.
+	Search   string `json:"search,omitempty"`
+	Status   string `json:"status"`
+	Tools    int    `json:"tools,omitempty"`
+	SelfTest string `json:"self_test,omitempty"`
+	// Waiting and Refused count the saves made while a shared brain was away:
+	// see `cortexdb outbox list`.
+	Waiting int    `json:"waiting_saves,omitempty"`
+	Refused int    `json:"refused_saves,omitempty"`
+	Note    string `json:"note,omitempty"`
+	Error   string `json:"error,omitempty"`
 }
 
 // localCheckTimeout bounds the integrity check, which reads every page: at
@@ -71,14 +81,39 @@ func runDoctor(args []string) error {
 	return err
 }
 
-func inspectBrain(ctx context.Context) (doctorReport, error) {
-	report := doctorReport{Version: cortexdbroot.Version, Mode: "local", Status: "ready", AutoRecall: "not_configured"}
+// hookCacheDir is where the plugin's hook scripts keep this machine's answers.
+func hookCacheDir() string {
 	cache := os.Getenv("XDG_CACHE_HOME")
 	if cache == "" {
 		home, _ := os.UserHomeDir()
 		cache = filepath.Join(home, ".cache")
 	}
-	if data, err := os.ReadFile(filepath.Join(cache, "cortexdb", "autorecall")); err == nil {
+	return filepath.Join(cache, "cortexdb")
+}
+
+// captureState says whether a finished session is distilled into memories,
+// and by what: the decision bin/cortexdb-session-end makes, in its order.
+func captureState() string {
+	data, _ := os.ReadFile(filepath.Join(hookCacheDir(), "autocapture"))
+	answer := strings.Fields(string(data))
+	if len(answer) > 0 && strings.HasPrefix(answer[0], "off") {
+		return "disabled"
+	}
+	if base := firstEnv("CORTEXDB_LLM_BASE_URL", "CORTEXDB_LLM_URL"); base != "" {
+		return "enabled (CORTEXDB_LLM_BASE_URL)"
+	}
+	if len(answer) > 1 && answer[0] == "on" && answer[1] == "cli://claude" {
+		if _, err := exec.LookPath("claude"); err != nil {
+			return "enabled (cli://claude, but claude command not found in PATH)"
+		}
+		return "enabled (claude command, Claude Code sessions)"
+	}
+	return "not_configured"
+}
+
+func inspectBrain(ctx context.Context) (doctorReport, error) {
+	report := doctorReport{Version: cortexdbroot.Version, Mode: "local", Status: "ready", AutoRecall: "not_configured", Capture: captureState()}
+	if data, err := os.ReadFile(filepath.Join(hookCacheDir(), "autorecall")); err == nil {
 		report.AutoRecall = "disabled"
 		if strings.HasPrefix(string(data), "on") {
 			report.AutoRecall = "enabled"
@@ -88,6 +123,8 @@ func inspectBrain(ctx context.Context) (doctorReport, error) {
 		report.Mode, report.Remote = "remote", remote
 		token := os.Getenv("CORTEXDB_GRPC_TOKEN")
 		report.TokenConfigured = token != ""
+		link := linkBrain(nil, remote, token)
+		report.Waiting, report.Refused = waiting(link.outbox()), waiting(link.refused())
 		conn, err := dialCortexDB(remote, token)
 		if err != nil {
 			return report, err
@@ -126,6 +163,7 @@ func inspectBrain(ctx context.Context) (doctorReport, error) {
 		return report, err
 	}
 	report.Database = absolute
+	report.Search = searchState("")
 	if _, err := os.Stat(absolute); os.IsNotExist(err) {
 		report.Status = "not_initialized"
 		return report, nil
@@ -134,18 +172,64 @@ func inspectBrain(ctx context.Context) (doctorReport, error) {
 	}
 	cctx, cancel := context.WithTimeout(ctx, localCheckTimeout)
 	defer cancel()
+	immutable := false
 	err = checkSQLite(cctx, absolute, false)
 	if isReadonlyDirectory(err) {
 		// Healthy, just not openable the usual way. Immutable skips the -shm
 		// a WAL reader needs; no writer can be active without one, so the file
 		// is all there is to read.
 		report.Note = "directory is not writable; checked the database file as immutable"
+		immutable = true
 		err = checkSQLite(cctx, absolute, true)
+	}
+	if err == nil {
+		report.Search = searchState(recordedModel(cctx, absolute, immutable))
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return report, fmt.Errorf("integrity check did not finish within %s", localCheckTimeout)
 	}
 	return report, err
+}
+
+// recordedModel is the embedding model the brain names for itself, or "". A
+// brain from before it could name one has no such table.
+func recordedModel(ctx context.Context, path string, immutable bool) string {
+	query := "mode=ro"
+	if immutable {
+		query += "&immutable=1"
+	}
+	uri := url.URL{Scheme: "file", Path: path, RawQuery: query}
+	db, err := sql.Open("sqlite", uri.String())
+	if err != nil {
+		return ""
+	}
+	defer db.Close()
+	var value string
+	if db.QueryRowContext(ctx, `SELECT value FROM brain_settings WHERE key = 'embedder'`).Scan(&value) != nil {
+		return ""
+	}
+	var rec cortexdb.EmbedderRecord
+	if json.Unmarshal([]byte(value), &rec) != nil {
+		return ""
+	}
+	return rec.Name
+}
+
+func searchState(model string) string {
+	if model == "" {
+		if env := envEmbedderName(); env != "" {
+			return "words and meaning, with " + env + " from the environment"
+		}
+		return "words only; `cortexdb model use NAME` adds search by meaning"
+	}
+	m, err := localembed.FromURL(model)
+	switch {
+	case err != nil:
+		return "words only: " + err.Error()
+	case !m.Installed():
+		return "words only: this brain uses " + m.Name + ", which is not installed here; run `cortexdb model install " + m.Alias + "`"
+	}
+	return "words and meaning, with " + m.Name
 }
 
 // checkSQLite runs the integrity and schema checks over a read-only

@@ -72,6 +72,26 @@ func (m *meteredEmbedder) Embed(ctx context.Context, text string) ([]float32, er
 	return v, err
 }
 
+// EmbedQuery and RelevanceFloors pass on what the embedder underneath has:
+// the interfaces are optional, and a wrapper without them would hide them.
+func (m *meteredEmbedder) EmbedQuery(ctx context.Context, text string) ([]float32, error) {
+	q, ok := m.Embedder.(cortexdb.QueryEmbedder)
+	if !ok {
+		return m.Embed(ctx, text)
+	}
+	start := time.Now()
+	v, err := q.EmbedQuery(ctx, text)
+	m.observe("single", start, err)
+	return v, err
+}
+
+func (m *meteredEmbedder) RelevanceFloors() (memory, knowledge float64) {
+	if f, ok := m.Embedder.(cortexdb.RelevanceFloorEmbedder); ok {
+		return f.RelevanceFloors()
+	}
+	return 0, 0
+}
+
 func (m *meteredEmbedder) EmbedBatch(ctx context.Context, texts []string) ([][]float32, error) {
 	start := time.Now()
 	v, err := m.Embedder.EmbedBatch(ctx, texts)

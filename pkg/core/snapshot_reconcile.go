@@ -37,9 +37,10 @@ import (
 // that is plainly far off is rebuilt without the id pass. Vectors are read
 // only for the rows that need them. On the 529-row brain the whole check takes
 // a few milliseconds; at 100,000 rows it is one scan of the id column, small
-// beside decoding the snapshot itself. The pass cannot see a vector changed
-// under the same id by another process before the snapshot was written; the
-// window it refreshes (snapshotRefreshMargin before the snapshot's time) is
+// beside decoding the snapshot itself. A few vectors are
+// compared to catch an index built from another model's. The pass cannot see a
+// single vector changed under the same id by another process before the
+// snapshot was written; the window it refreshes (snapshotRefreshMargin before the snapshot's time) is
 // there for clock skew between the nodes of a failover pair, not for that.
 
 // snapshotRebuildFraction is how much of the table a reconciliation may
@@ -63,16 +64,20 @@ type loadedIndex struct {
 	tombstones int
 	upsert     func(id string, vector []float32) error
 	remove     func(id string) error
+	// matches reports whether the index already holds vector for id without
+	// mutating it. When nil, holdsOtherVectors compares via upsert + mutations.
+	matches func(id string, vector []float32) bool
 }
 
 // reconcileResult says what reconciliation did, or why it gave up.
 type reconcileResult struct {
-	unusable  string // non-empty: rebuild instead, for this reason
-	added     int
-	removed   int
-	refreshed int
-	failed    int
-	elapsed   time.Duration
+	unusable     string // non-empty: rebuild instead, for this reason
+	otherVectors bool   // true when holdsOtherVectors detected vectors from another model
+	added        int
+	removed      int
+	refreshed    int
+	failed       int
+	elapsed      time.Duration
 }
 
 func (r reconcileResult) changed() bool { return r.added+r.removed+r.refreshed+r.failed > 0 }
@@ -145,6 +150,14 @@ func (s *SQLiteStore) reconcileLoadedIndex(ctx context.Context, idx loadedIndex)
 	}
 	if idx.tombstones > len(idx.live) {
 		res.unusable = fmt.Sprintf("%d of its %d nodes are deleted", idx.tombstones, idx.tombstones+len(idx.live))
+		return res, nil
+	}
+
+	if other, err := s.holdsOtherVectors(ctx, idx); err != nil {
+		return res, fmt.Errorf("compare vectors: %w", err)
+	} else if other {
+		res.unusable = "its vectors are not the ones stored"
+		res.otherVectors = true
 		return res, nil
 	}
 
@@ -272,6 +285,76 @@ func (s *SQLiteStore) reconcileLoadedIndex(ctx context.Context, idx loadedIndex)
 		return res, fmt.Errorf("fetch recent vectors: %w", err)
 	}
 	return res, nil
+}
+
+// snapshotSample is how many vectors of a loaded index are compared with the
+// table's.
+const snapshotSample = 8
+
+// holdsOtherVectors reports whether the index was built from other vectors
+// than the ones stored under the same ids: the brain was embedded again with
+// another model of the same width while a process still held the old index,
+// and that process saved it afterwards. Sampling is biased toward chunk: rows
+// because SwitchEmbedder re-embeds knowledge chunks while leaving non-chunk
+// "others" untouched.
+func (s *SQLiteStore) holdsOtherVectors(ctx context.Context, idx loadedIndex) (bool, error) {
+	if idx.kind != "HNSW" && idx.kind != "IVF" {
+		return false, nil
+	}
+	chunks := make([]string, 0, snapshotSample)
+	others := make([]string, 0, snapshotSample)
+	for id := range idx.live {
+		if strings.HasPrefix(id, "chunk:") {
+			if len(chunks) < snapshotSample {
+				chunks = append(chunks, id)
+				if len(chunks) == snapshotSample {
+					break
+				}
+			}
+		} else if len(others) < snapshotSample {
+			others = append(others, id)
+		}
+	}
+	ids := chunks
+	if need := snapshotSample - len(ids); need > 0 && len(others) > 0 {
+		ids = append(ids, others[:min(need, len(others))]...)
+	}
+	vectors, err := s.vectorsByID(ctx, ids)
+	if err != nil {
+		return false, err
+	}
+	chunkCompared, chunkChanged := 0, 0
+	otherCompared, otherChanged := 0, 0
+	for id, vec := range vectors {
+		if dim := idx.live[id]; dim > 0 && len(vec) != dim {
+			continue // widths are reconciled by themselves
+		}
+		var differs bool
+		if idx.matches != nil {
+			differs = !idx.matches(id, vec)
+		} else {
+			before := s.indexMutations()
+			if err := idx.upsert(id, vec); err != nil {
+				continue
+			}
+			differs = s.indexMutations() != before
+		}
+		if strings.HasPrefix(id, "chunk:") {
+			chunkCompared++
+			if differs {
+				chunkChanged++
+			}
+		} else {
+			otherCompared++
+			if differs {
+				otherChanged++
+			}
+		}
+	}
+	if chunkCompared > 0 && chunkChanged*2 > chunkCompared {
+		return true, nil
+	}
+	return otherCompared > 0 && otherChanged*2 > otherCompared, nil
 }
 
 // vectorsByID reads the stored vectors of ids.

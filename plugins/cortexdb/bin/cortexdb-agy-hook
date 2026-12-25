@@ -68,6 +68,7 @@ def emit(obj):
 def load_cortexdb_env(bin_dir: str) -> dict:
     """Build subprocess env enriched with CORTEXDB_* from Antigravity/Claude configs."""
     env = dict(os.environ)
+    env["CORTEXDB_HOOK_HOST"] = "agy"
     plugin_root = os.environ.get("PLUGIN_ROOT") or os.path.dirname(bin_dir)
     home = os.path.expanduser("~")
 

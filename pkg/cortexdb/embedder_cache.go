@@ -17,7 +17,7 @@ import (
 // text to the same vector, so the second request has nothing to learn from
 // the model.
 //
-// Only Embed is cached. EmbedBatch is the write path's — documents and
+// Only Embed and EmbedQuery are cached. EmbedBatch is the write path's — documents and
 // memories being stored, rarely repeated — and goes straight through.
 type cachedEmbedder struct {
 	Embedder
@@ -27,15 +27,20 @@ type cachedEmbedder struct {
 // embedCacheEntries bounds the cache: 2048 768-dimension vectors are 6 MB.
 const embedCacheEntries = 2048
 
+type cacheKey struct {
+	query bool
+	text  string
+}
+
 type embedCache struct {
 	mu       sync.Mutex
-	entries  map[string]*list.Element
+	entries  map[cacheKey]*list.Element
 	order    *list.List // front is most recently used
-	inflight map[string]*embedCall
+	inflight map[cacheKey]*embedCall
 }
 
 type embedCacheEntry struct {
-	text   string
+	key    cacheKey
 	vector []float32
 }
 
@@ -47,22 +52,36 @@ type embedCall struct {
 
 func newCachedEmbedder(e Embedder) cachedEmbedder {
 	return cachedEmbedder{Embedder: e, cache: &embedCache{
-		entries:  map[string]*list.Element{},
+		entries:  map[cacheKey]*list.Element{},
 		order:    list.New(),
-		inflight: map[string]*embedCall{},
+		inflight: map[cacheKey]*embedCall{},
 	}}
 }
 
 func (c cachedEmbedder) Embed(ctx context.Context, text string) ([]float32, error) {
+	return c.embed(ctx, cacheKey{text: text}, c.Embedder.Embed)
+}
+
+// EmbedQuery keeps a question apart from the same words stored as a text, when
+// the model tells the two apart.
+func (c cachedEmbedder) EmbedQuery(ctx context.Context, text string) ([]float32, error) {
+	q, ok := c.Embedder.(QueryEmbedder)
+	if !ok {
+		return c.Embed(ctx, text)
+	}
+	return c.embed(ctx, cacheKey{query: true, text: text}, q.EmbedQuery)
+}
+
+func (c cachedEmbedder) embed(ctx context.Context, key cacheKey, model func(context.Context, string) ([]float32, error)) ([]float32, error) {
 	cache := c.cache
 	cache.mu.Lock()
-	if el, ok := cache.entries[text]; ok {
+	if el, ok := cache.entries[key]; ok {
 		cache.order.MoveToFront(el)
 		v := el.Value.(*embedCacheEntry).vector
 		cache.mu.Unlock()
 		return append([]float32(nil), v...), nil
 	}
-	if call, ok := cache.inflight[text]; ok {
+	if call, ok := cache.inflight[key]; ok {
 		cache.mu.Unlock()
 		select {
 		case <-call.done:
@@ -75,7 +94,7 @@ func (c cachedEmbedder) Embed(ctx context.Context, text string) ([]float32, erro
 		}
 	}
 	call := &embedCall{done: make(chan struct{})}
-	cache.inflight[text] = call
+	cache.inflight[key] = call
 	cache.mu.Unlock()
 
 	// The call runs on a context of its own: a request that gives up first
@@ -86,18 +105,18 @@ func (c cachedEmbedder) Embed(ctx context.Context, text string) ([]float32, erro
 	callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), embedCallTimeout)
 	go func() {
 		defer cancel()
-		call.vector, call.err = c.Embedder.Embed(callCtx, text)
+		call.vector, call.err = model(callCtx, key.text)
 		cache.mu.Lock()
-		delete(cache.inflight, text)
+		delete(cache.inflight, key)
 		if call.err == nil && len(call.vector) > 0 {
-			if el, ok := cache.entries[text]; ok {
+			if el, ok := cache.entries[key]; ok {
 				cache.order.Remove(el)
 			}
-			cache.entries[text] = cache.order.PushFront(&embedCacheEntry{text: text, vector: call.vector})
+			cache.entries[key] = cache.order.PushFront(&embedCacheEntry{key: key, vector: call.vector})
 			for cache.order.Len() > embedCacheEntries {
 				oldest := cache.order.Back()
 				cache.order.Remove(oldest)
-				delete(cache.entries, oldest.Value.(*embedCacheEntry).text)
+				delete(cache.entries, oldest.Value.(*embedCacheEntry).key)
 			}
 		}
 		cache.mu.Unlock()

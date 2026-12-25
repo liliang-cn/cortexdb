@@ -111,11 +111,11 @@ func TestFileIndexListsTheFilesMemoriesOncePerSession(t *testing.T) {
 		}
 	}
 	call := localToolCaller(db)
-	block := fileIndex(ctx, call, "pkg/semantic-router/embedder.go")
+	block := fileIndex(ctx, call, "pkg/semantic-router/embedder.go", "")
 	if !strings.Contains(block, "- race ") || !strings.Contains(block, "CachedEmbedder needs its mutex") || strings.Contains(block, "threshold") {
 		t.Fatalf("block:\n%s", block)
 	}
-	if got := fileIndex(ctx, call, "pkg/unknown.go"); got != "" {
+	if got := fileIndex(ctx, call, "pkg/unknown.go", ""); got != "" {
 		t.Fatalf("unknown file: %q", got)
 	}
 

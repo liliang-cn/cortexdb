@@ -106,7 +106,7 @@ func (db *DB) RangeSearchText(ctx context.Context, query string, opts VectorRang
 		return nil, fmt.Errorf("%w, got %v", ErrNonPositiveRadius, opts.Radius)
 	}
 
-	vector, err := db.embedder.Embed(ctx, query)
+	vector, err := embedQuery(ctx, db.embedder, query)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrEmbeddingFailed, err)
 	}

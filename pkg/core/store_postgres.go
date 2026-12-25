@@ -85,7 +85,32 @@ func newOwnedPostgresStore(db *sql.DB, config Config) *PostgresStore {
 
 // Indexed reports what search will actually do, and why if it is not what you
 // would want. See the note on the field.
-func (s *PostgresStore) Indexed() (bool, string) { return s.indexed, s.why }
+func (s *PostgresStore) Indexed() (bool, string) {
+	s.mu.RLock()
+	indexed, why := s.indexed, s.why
+	s.mu.RUnlock()
+	return indexed, why
+}
+
+func (s *PostgresStore) indexState() (dim int, indexed, binary, halfvec bool, why string) {
+	s.mu.RLock()
+	dim, indexed, binary, halfvec, why = s.config.VectorDim, s.indexed, s.binary, s.halfvec, s.why
+	s.mu.RUnlock()
+	return dim, indexed, binary, halfvec, why
+}
+
+// SetVectorDimension updates the store's in-memory vector dimension and ANN
+// index capability flags after a DDL migration (for example, SwitchEmbedder
+// altering embeddings.vector and rebuilding its index).
+func (s *PostgresStore) SetVectorDimension(dim int, indexed, binary, halfvec bool, why string) {
+	s.mu.Lock()
+	s.config.VectorDim = dim
+	s.indexed = indexed
+	s.binary = binary
+	s.halfvec = halfvec
+	s.why = why
+	s.mu.Unlock()
+}
 
 func (s *PostgresStore) Init(ctx context.Context) error {
 	// EnsureExtension rather than the CREATE directly: two stores opening the
@@ -434,8 +459,9 @@ func (s *PostgresStore) search(ctx context.Context, query []float32, opts Search
 	}
 
 	ids := chunkset.JSON(ctx)
-	if s.binary && ids == "" && opts.Collection == "" && len(opts.Filter) == 0 {
-		return s.searchBinary(ctx, query, topK, opts.Threshold)
+	dim, _, isBinary, isHalfvec, _ := s.indexState()
+	if isBinary && ids == "" && opts.Collection == "" && len(opts.Filter) == 0 {
+		return s.searchBinary(ctx, query, dim, topK, opts.Threshold)
 	}
 
 	where := []string{}
@@ -478,8 +504,7 @@ func (s *PostgresStore) search(ctx context.Context, query []float32, opts Search
 		q         string
 		scanLimit = topK
 	)
-	if s.halfvec && ids == "" && topK <= pgscan.MaxEfSearch {
-		dim := s.vectorDim()
+	if isHalfvec && ids == "" && topK <= pgscan.MaxEfSearch {
 		shortlist := s.halfvecShortlist(topK)
 		scanLimit = shortlist
 		args = append(args, shortlist, topK)

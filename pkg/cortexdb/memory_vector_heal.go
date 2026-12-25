@@ -149,10 +149,43 @@ func (w watchedEmbedder) Embed(ctx context.Context, text string) ([]float32, err
 	return v, err
 }
 
+func (w watchedEmbedder) EmbedQuery(ctx context.Context, text string) ([]float32, error) {
+	v, err := embedQuery(ctx, w.Embedder, text)
+	w.heal.note(err)
+	return v, err
+}
+
 func (w watchedEmbedder) EmbedBatch(ctx context.Context, texts []string) ([][]float32, error) {
 	v, err := w.Embedder.EmbedBatch(ctx, texts)
 	w.heal.note(err)
 	return v, err
+}
+
+// probeEmbedder strips timeout, watch, and cache wrappers so a probe calls the
+// embedder directly under its own deadline, while keeping guardedEmbedder
+// active so a switched brain reports ErrEmbedderChanged instead of flipping
+// health status back to healthy.
+func probeEmbedder(e Embedder) Embedder {
+	var guard *guardedEmbedder
+	for {
+		switch w := e.(type) {
+		case timedEmbedder:
+			e = w.Embedder
+		case watchedEmbedder:
+			e = w.Embedder
+		case guardedEmbedder:
+			g := w
+			guard = &g
+			e = w.Embedder
+		case cachedEmbedder:
+			e = w.Embedder
+		default:
+			if guard != nil {
+				return guardedEmbedder{Embedder: e, db: guard.db}
+			}
+			return e
+		}
+	}
 }
 
 // unwrapEmbedder returns the embedder the caller configured.
@@ -162,6 +195,8 @@ func unwrapEmbedder(e Embedder) Embedder {
 		case timedEmbedder:
 			e = w.Embedder
 		case watchedEmbedder:
+			e = w.Embedder
+		case guardedEmbedder:
 			e = w.Embedder
 		case cachedEmbedder:
 			e = w.Embedder
@@ -289,12 +324,15 @@ func (db *DB) startVectorHealer() {
 				}
 			}
 			remaining, healed, err := db.healMemoryVectors(bg, opts.Batch)
+			if err == nil {
+				_, err = db.healChunkVectors(bg)
+			}
 			if bg.Err() != nil {
 				return
 			}
 			switch {
 			case err != nil:
-				log.Printf("cortexdb: memory vectors still missing (%d), retrying in %s: %v", remaining, backoff, err)
+				log.Printf("cortexdb: vectors not made (%d memories without one), retrying in %s: %v", remaining, backoff, err)
 				wait = backoff
 				backoff *= 2
 				if backoff > opts.MaxBackoff {
@@ -363,7 +401,7 @@ func (db *DB) ProbeEmbedder(ctx context.Context, timeout time.Duration) (time.Du
 		defer cancel()
 	}
 	start := time.Now()
-	_, err := unwrapEmbedder(db.embedder).Embed(ctx, embedderProbeText)
+	_, err := probeEmbedder(db.embedder).Embed(ctx, embedderProbeText)
 	took := time.Since(start)
 	// A call that runs out its own bound is the finding here, not a caller
 	// giving up: a sleeping host answers nothing at all.

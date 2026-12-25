@@ -902,7 +902,7 @@ lexical hash vector and the write still goes through. A search hit names the
 objects its chunks mention whatever their object type, in auto mode as well as
 graph mode; an explicit lexical mode or `disable_graph` still leaves the graph
 untouched. Hybrid results carry each retriever's score and rank beside the
-fused score, which is a reciprocal-rank value that is right to order by and
+fused score, which is relative to the other results: right to order by and
 wrong to read.
 
 Known limitation: `modify_object` does not rewrite a node's stored display
@@ -1263,6 +1263,8 @@ a read has `readOnlyHint` and `idempotentHint`; a write has `idempotentHint` whe
 with the same arguments changes nothing more (an upsert on a stated id, a delete) and
 `destructiveHint` when it may delete or overwrite. Remote mode passes them through from
 `ListTools`.
+
+Agents are shown 17 everyday tools by default. A tool named in this skill that is not in your list is still there: find it with `find_tools`, then run it by name with `call_read_tool`, or `call_write_tool` if it changes anything. `CORTEXDB_TOOLS=all` (or `serve --tools all`) lists them all.
 
 From a shell, `cortexdb` (`cmd/cortexdb`) reaches every tool through the same MCP server
 `cortexdb serve` runs, connected in memory: `cortexdb tool list|describe|call`, with

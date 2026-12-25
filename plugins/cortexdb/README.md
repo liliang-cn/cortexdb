@@ -108,7 +108,9 @@ ${CLAUDE_PLUGIN_ROOT}/bin/cortexdb-mcp.cmd
 | `CORTEXDB_PATH` | `~/.cortexdb/cortexdb.db` | Path to the SQLite database file the MCP server opens. Defaults to a single **global** store shared by every project on the machine (the directory is created automatically; SQLite WAL makes concurrent sessions safe). Export it — e.g. to a project-local `.cortexdb/cortexdb.db` — to use a different file; it is inherited by the launched server. |
 | `CORTEXDB_MCP_BIN` | _(unset)_ | Path to a local MCP server binary to run instead of downloading (e.g. a dev build). |
 | `CORTEXDB_REMOTE` | _(unset)_ | `host:port` of a central `cortexdb-grpc` (plaintext, for loopback, a LAN or a tailnet), or `https://host[:port]` for one published behind a TLS-terminating proxy (port 443 by default). **Setting it switches the MCP server into shared-brain client mode**: it opens no local database and forwards every tool call to that one server, so Claude Code, Codex, VMs and other machines all use the same brain. See [Shared brain](#shared-brain-one-cortexdb-many-agents-and-machines). |
+| `CORTEXDB_REMOTE_COPY` | _(unset)_ | `1` keeps a copy of the shared brain on this machine, to read while the brain cannot be reached. |
 | `CORTEXDB_GRPC_TOKEN` | _(unset)_ | Bearer token for `CORTEXDB_REMOTE`; must match the token the server was started with. |
+| `CORTEXDB_TOOLS` | `core` | Tools the MCP server lists: `core` (17 everyday tools, and `find_tools`, `call_read_tool`, `call_write_tool` to reach the others), `all`, or names and patterns such as `core,workflow_*`. |
 | `CORTEXDB_RECALL_TOPK` | `3` | How many matched memories the auto-recall hook injects per prompt (see below). |
 | `CORTEXDB_SESSION_CONTEXT_MAX` | `30` | How many of the project's memories the SessionStart index lists (see [Proactive memory](#proactive-memory-sessionstart)). |
 | `CORTEXDB_SESSION_RULES_CHARS` | `2400` | How many characters the standing rules take at SessionStart. |
@@ -116,7 +118,7 @@ ${CLAUDE_PLUGIN_ROOT}/bin/cortexdb-mcp.cmd
 | `CORTEXDB_EMBED_MODEL` | `text-embedding-3-small` | Embedding model name (e.g. `embeddinggemma` for a local Ollama). |
 | `CORTEXDB_EMBED_DIM` | `1536` | Embedding dimension — must match the model (e.g. `768` for `embeddinggemma`). |
 | `CORTEXDB_EMBED_API_KEY` | _(unset)_ | API key for the embeddings endpoint (Ollama accepts any value). `OPENAI_API_KEY` is accepted as a fallback. |
-| `CORTEXDB_LLM_BASE_URL` | _(unset)_ | Chat endpoint for **LLM graph distillation**. When set, `/cortexdb-graph` and `/cortexdb-import-memory` use an LLM to extract clean, typed entities and only explicitly-stated relations, instead of the deterministic heuristic (which can surface noisy candidates). A bare Ollama host (`http://localhost:11434`) uses the native `/api/chat` with `think:false` — fast and well-formed for reasoning models like `qwen3.5`; a `/v1` base uses OpenAI-compatible `/chat/completions`. |
+| `CORTEXDB_LLM_BASE_URL` | _(unset)_ | Chat endpoint for **LLM graph distillation** and session capture; `cli://claude` uses your own `claude` command, with no API key. When set, `/cortexdb-graph` and `/cortexdb-import-memory` use an LLM to extract clean, typed entities and only explicitly-stated relations, instead of the deterministic heuristic (which can surface noisy candidates). A bare Ollama host (`http://localhost:11434`) uses the native `/api/chat` with `think:false` — fast and well-formed for reasoning models like `qwen3.5`; a `/v1` base uses OpenAI-compatible `/chat/completions`. |
 | `CORTEXDB_LLM_MODEL` | `qwen3.5` | Chat model for graph distillation. |
 | `CORTEXDB_LLM_API_KEY` | _(unset)_ | Bearer token for the OpenAI-compatible chat path (Ollama needs none). |
 | `CORTEXDB_RERANK_BASE_URL` | _(unset)_ | Cross-encoder **reranker** endpoint. When set, retrieval (SearchKnowledge / GraphRAG / hybrid) reorders candidates with a real cross-encoder before the built-in MMR diversity pass — a semantic upgrade to the default lexical-overlap rerank. Calls the `/rerank` shape shared by Cohere, Jina, vLLM, and Hugging Face TEI, so a local `bge-reranker` via TEI (`http://localhost:8080`) or a hosted reranker both work. |
@@ -187,6 +189,7 @@ Notes:
 - **Auto-recall follows the shared brain.** The `UserPromptSubmit` hook (`--recall`) queries the remote when `CORTEXDB_REMOTE` is set, so injected memories come from the same brain the tools write to. Before this it always opened the local file — a silent failure that looks like working software: memories are injected, they are just frozen at whenever the machine switched over.
 - **`--memory-html` and `--export-memory` follow the shared brain too** — they fetch every record over gRPC, so the dashboard and the Markdown export show what the tools actually write.
 - The remaining one-shot modes (`--graph-html`, `--learn-path`, …) still act on a **local** database; run them on the host that owns the file, or point `CORTEXDB_PATH` at it there.
+- **The brain may be out of reach.** New memories and knowledge are kept on this machine and sent when it answers again (`cortexdb outbox list`); other writes fail and say so. `CORTEXDB_REMOTE_COPY=1` also keeps a copy to read from meanwhile. See [the guide](../../docs/GUIDE.md#shared-brain--one-cortexdb-many-agents-and-machines).
 - Other languages can join the same brain directly with the Rust/Python/Node `cortexdb-client` packages.
 
 ## Slash commands
@@ -235,11 +238,38 @@ ${CLAUDE_PLUGIN_ROOT}/bin/cortexdb-recall --enable    # turn on
 ${CLAUDE_PLUGIN_ROOT}/bin/cortexdb-recall --disable   # turn off
 ```
 
+## Search by meaning
+
+By default the brain is searched by words. One command adds search by meaning, with a model that runs on your machine and needs no API key (219 MB, 12 languages including Chinese and English):
+
+```bash
+cortexdb model use multilingual
+```
+
+Without the `cortexdb` command, use the plugin's own: `/path/to/cortexdb/bin/cortexdb-mcp model use multilingual`. Restart your agent sessions afterwards. For a shared brain, run it where the server runs.
+
+## Saving what a session decided (SessionEnd)
+
+When a session ends, `bin/cortexdb-session-end` can have a model read its transcript and save the decisions, facts and preferences in it, so later sessions know them. It needs a model, and is off until there is one:
+
+- **Your own `claude` command.** In Claude Code the plugin asks once whether to turn this on. No API key is needed: Haiku reads the scrubbed transcript through `claude`, one or two calls a session, counted against your plan. The yes covers Claude Code sessions only; Cursor, Codex and Grok sessions are not sent.
+- **Any other model**, for every host: set `CORTEXDB_LLM_BASE_URL` and `CORTEXDB_LLM_MODEL`. It is used in place of the `claude` command.
+
+```bash
+${CLAUDE_PLUGIN_ROOT}/bin/cortexdb-session-end --enable cli://claude          # Haiku
+${CLAUDE_PLUGIN_ROOT}/bin/cortexdb-session-end --enable cli://claude sonnet   # another model
+${CLAUDE_PLUGIN_ROOT}/bin/cortexdb-session-end --disable                      # off, whatever is configured
+```
+
+The answer is kept in `${XDG_CACHE_HOME:-~/.cache}/cortexdb/autocapture`, and `cortexdb doctor` shows it under `capture`. The capture runs in the background after the session has ended and never delays the exit.
+
 ## Memories about files (PreToolUse)
 
 A capture lists the files the session read and modified, named from their repository root (`pkg/cortexdb/brain.go`), and links each memory to the files it is about as entities of type `file`. A `PreToolUse` hook on `Read`, `Edit` and `Write` (`bin/cortexdb-file-context` → `cortexdb-mcp --file-context`) then hands the agent the current memories about a file before it opens it — "the race in CachedEmbedder was fixed with a mutex on 2026-10-13" before it reads the code, not after it has worked it out again. Each file is looked up once per session, a file the brain knows nothing about adds nothing, and the block is capped at 3,000 characters. It follows the auto-recall switch.
 
 ## Privacy: `<private>` and credentials
+
+A memory also remembers what its files held when it was saved. When one of them is different now, the recall and the file's list of memories say `CODE CHANGED since`, with the `git diff` command that shows what changed.
 
 What a capture sends to the model that distils it, and what it saves, is scrubbed first:
 

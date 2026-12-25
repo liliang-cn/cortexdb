@@ -5,6 +5,7 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"os"
 	"strings"
@@ -18,14 +19,23 @@ import (
 
 // serve runs the MCP stdio server: on a shared brain when CORTEXDB_REMOTE
 // is set, on the local file otherwise. It is what cortexdb-mcp-stdio does
-// with no arguments, the way every MCP client launches it.
+// with no arguments, the way every MCP client launches it. CORTEXDB_TOOLS says
+// which tools it lists (see tool_profile.go).
 func serve() int {
+	// What the agent is shown, decided first: a CORTEXDB_TOOLS that cannot be
+	// read is said before a brain is opened.
+	tools, err := parseToolSelection(os.Getenv(toolsEnv))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "cortexdb: %v\n", err)
+		return exitUsage
+	}
+
 	// Shared-brain client mode: with CORTEXDB_REMOTE set, serve MCP on stdio but
 	// forward every tool call to one central cortexdb-grpc instead of opening a
 	// local file — so several machines share a single brain. Checked before the
 	// local open, since in this mode there is no local database at all.
 	if remote := strings.TrimSpace(os.Getenv("CORTEXDB_REMOTE")); remote != "" {
-		if err := runRemoteMCPStdio(context.Background(), remote, os.Getenv("CORTEXDB_GRPC_TOKEN")); err != nil {
+		if err := runRemoteMCPStdio(context.Background(), remote, os.Getenv("CORTEXDB_GRPC_TOKEN"), tools); err != nil {
 			log.Fatalf("run remote mcp stdio server: %v", err)
 		}
 		return exitOK
@@ -43,6 +53,8 @@ func serve() int {
 	}()
 
 	server := newLocalMCPServer(db, dbPath)
+	stampFileVersions(server)
+	limitTools(server, tools)
 	if err := server.Run(context.Background(), &mcp.StdioTransport{}); err != nil {
 		log.Fatalf("run mcp stdio server: %v", err)
 	}

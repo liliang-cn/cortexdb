@@ -269,7 +269,7 @@ func (db *DB) runQueryPrefetch(ctx context.Context, req QueryRequest, prefetch Q
 			if strings.TrimSpace(query) == "" {
 				return nil, ErrEmptyText
 			}
-			embedded, err := db.embedder.Embed(ctx, query)
+			embedded, err := embedQuery(ctx, db.embedder, query)
 			if err != nil {
 				return nil, fmt.Errorf("%w: %v", ErrEmbeddingFailed, err)
 			}
@@ -293,7 +293,7 @@ func (db *DB) runQueryPrefetch(ctx context.Context, req QueryRequest, prefetch Q
 			return nil, ErrEmptyText
 		}
 		if len(vector) == 0 && db.embedder != nil {
-			embedded, err := db.embedder.Embed(ctx, query)
+			embedded, err := embedQuery(ctx, db.embedder, query)
 			if err != nil {
 				return nil, fmt.Errorf("%w: %v", ErrEmbeddingFailed, err)
 			}

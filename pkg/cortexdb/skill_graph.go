@@ -154,10 +154,7 @@ func (db *DB) SaveSkill(ctx context.Context, req SkillSaveRequest) (*SkillRecord
 	composite := req.Quality.Composite()
 	now := time.Now().UTC().Format(time.RFC3339)
 
-	embedText := name + "\n" + desc
-	if len(tags) > 0 {
-		embedText += "\n" + strings.Join(tags, " ")
-	}
+	embedText := skillEmbedText(name, desc, tags)
 	var vec []float32
 	if db.embedder != nil {
 		if v, err := db.embedder.Embed(ctx, embedText); err == nil && len(v) > 0 {
@@ -271,7 +268,7 @@ func (db *DB) DiscoverSkills(ctx context.Context, req SkillDiscoverRequest) (*Sk
 	query := strings.TrimSpace(req.Query)
 	var queryVec []float32
 	if query != "" && db.embedder != nil {
-		if v, err := db.embedder.Embed(ctx, query); err == nil && len(v) > 0 {
+		if v, err := embedQuery(ctx, db.embedder, query); err == nil && len(v) > 0 {
 			queryVec = v
 		}
 	}
@@ -396,6 +393,15 @@ func skillRecordFromNode(n *graph.GraphNode, includeInstructions bool) SkillReco
 	rec.RecentFailures = propStringSlice(props, "recent_failures")
 	rec.CompositeQuality = rec.Quality.Composite()
 	return rec
+}
+
+// skillEmbedText is what a skill's vector is made from.
+func skillEmbedText(name, description string, tags []string) string {
+	text := name + "\n" + description
+	if len(tags) > 0 {
+		text += "\n" + strings.Join(tags, " ")
+	}
+	return text
 }
 
 func computeSkillRelevance(query string, queryTokens []string, queryVec []float32, n *graph.GraphNode, rec SkillRecord) float64 {

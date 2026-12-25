@@ -548,10 +548,8 @@ func (db *DB) searchGraphRAG(ctx context.Context, query string, opts GraphRAGQue
 	// HyDE: embed a hypothetical answer passage when one was supplied, so the
 	// vector seed search matches passages by semantic content rather than by
 	// question phrasing. The raw query still drives QueryText (lexical) below.
-	embedText := query
-	if strings.TrimSpace(opts.EmbedText) != "" {
-		embedText = opts.EmbedText
-	}
+	// Being an answer, it is embedded as one.
+	hypothetical := strings.TrimSpace(opts.EmbedText) != ""
 	// Bounded like a memory recall's when a keyword search runs beside this
 	// one (searchKnowledgeHybrid): it answers when this gives up, and a model
 	// that takes eight seconds otherwise takes the whole recall with it. A
@@ -562,7 +560,13 @@ func (db *DB) searchGraphRAG(ctx context.Context, query string, opts GraphRAGQue
 		embedCtx, cancelEmbed = context.WithTimeout(ctx, queryEmbedTimeout)
 		defer cancelEmbed()
 	}
-	queryVector, err := db.embedder.Embed(embedCtx, embedText)
+	var queryVector []float32
+	var err error
+	if hypothetical {
+		queryVector, err = db.embedder.Embed(embedCtx, opts.EmbedText)
+	} else {
+		queryVector, err = embedQuery(embedCtx, db.embedder, query)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrEmbeddingFailed, err)
 	}

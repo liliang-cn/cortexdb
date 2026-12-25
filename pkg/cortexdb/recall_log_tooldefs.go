@@ -51,7 +51,7 @@ func recallLogToolDefinitions() []ToolDefinition {
 		},
 		{
 			Name:        "recall_feedback",
-			Description: "Mark a hit of a past recall as useful or noise (or clear the mark). The marks become recall-eval golden cases through recall_feedback_export.",
+			Description: "Mark a hit of a past recall as useful or noise (or clear the mark). A later recall that asks much the same moves the record up or down by up to three places. The marks also become recall-eval golden cases through recall_feedback_export.",
 			InputSchema: toolObjectSchema([]string{"recall_id", "record_id", "verdict"}, map[string]any{
 				"recall_id": toolStringSchema("The recall, from recall_log_list."),
 				"record_id": toolStringSchema("The memory or knowledge id of the hit."),

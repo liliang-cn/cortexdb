@@ -54,7 +54,7 @@ func TestCLISessionFileContextSideGraphAndCaptureSession(t *testing.T) {
 		t.Logf("sessionRules returned empty (ok if standing rules filter differs)")
 	}
 	_ = sessionIndex(ctx, call, []string{"demo-proj"}, 10, 2000)
-	_ = fileIndex(ctx, call, "pkg/core/store.go")
+	_ = fileIndex(ctx, call, "pkg/core/store.go", "")
 
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	if !firstLookup("sess-fc-1", "pkg/core/store.go") {

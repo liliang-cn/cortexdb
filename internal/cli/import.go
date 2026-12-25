@@ -21,7 +21,7 @@ func openBrainWriter() (w brainClient, label string, db *cortexdb.DB, closeFn fu
 		if derr != nil {
 			return nil, "", nil, nil, fmt.Errorf("connect to %s: %w", addr, derr)
 		}
-		return remoteBrain{rpcv1.NewToolsServiceClient(conn)}, addr, nil, func() { _ = conn.Close() }, nil
+		return remoteBrain{linkBrain(rpcv1.NewToolsServiceClient(conn), addr, token)}, addr, nil, func() { _ = conn.Close() }, nil
 	}
 	dbPath := os.Getenv("CORTEXDB_PATH")
 	if dbPath == "" {

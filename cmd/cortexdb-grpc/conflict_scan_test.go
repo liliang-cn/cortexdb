@@ -128,10 +128,12 @@ func TestScanConflictsEveryRaisesFindingsAndStopsCleanly(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		scanConflictsEvery(ctx, db, 40*time.Millisecond, 5*time.Second, nil)
+		// The overlap margin keeps the lookback at least 2s even with a fast
+		// ticker, so memories dated to the whole second are never skipped.
+		scanConflictsEvery(ctx, db, 50*time.Millisecond, 5*time.Second, nil)
 	}()
 
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		if judge.calls.Load() > 0 {
 			recs, err := db.NeedsAttention(baseCtx, 10)
@@ -141,7 +143,7 @@ func TestScanConflictsEveryRaisesFindingsAndStopsCleanly(t *testing.T) {
 				return
 			}
 		}
-		time.Sleep(25 * time.Millisecond)
+		time.Sleep(15 * time.Millisecond)
 	}
 	cancel()
 	<-done

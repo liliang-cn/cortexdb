@@ -114,6 +114,9 @@ Worth knowing before you plan around it, because none of it fails loudly:
   `cortexdb-grpc` reads `OPENAI_BASE_URL` and friends and nothing else; there is
   no LLM in it. Set the embedder and vector search turns on for every client at
   once — clients configure neither.
+- **Or give the brain a built-in model**, which needs no endpoint: run
+  `cortexdb model use multilingual` where the database is, then restart the
+  service. The model is recorded in the brain and wins over `OPENAI_BASE_URL`.
 - **Without an embedder the service still works**, in lexical mode. That is a
   supported path, not a broken one, and the startup log and `-health` both say
   which mode you are in (`embedder=on` / `embedder=none`).

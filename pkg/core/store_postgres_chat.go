@@ -183,8 +183,8 @@ func (s *PostgresStore) searchChatHistoryScored(ctx context.Context, queryVec []
 		args      []any
 		scanLimit = limit
 	)
-	if s.halfvec && limit <= pgscan.MaxEfSearch {
-		dim := s.vectorDim()
+	dim, _, _, isHalfvec, _ := s.indexState()
+	if isHalfvec && limit <= pgscan.MaxEfSearch {
 		shortlist := s.halfvecShortlist(limit)
 		scanLimit = shortlist
 		q = fmt.Sprintf(`

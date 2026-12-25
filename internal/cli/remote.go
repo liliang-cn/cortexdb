@@ -15,6 +15,7 @@ import (
 	rpcv1 "github.com/liliang-cn/cortexdb/v2/pkg/rpc/v1"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/backoff"
 	"google.golang.org/grpc/metadata"
 )
 
@@ -40,17 +41,23 @@ import (
 const remoteDialTimeout = 15 * time.Second
 
 // runRemoteMCPStdio serves MCP on stdio, backed by a remote CortexDB.
-func runRemoteMCPStdio(ctx context.Context, addr, token string) error {
+func runRemoteMCPStdio(ctx context.Context, addr, token string, tools toolSelection) error {
 	conn, err := dialCortexDB(addr, token)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = conn.Close() }()
 
-	server, err := newRemoteMCPServer(ctx, rpcv1.NewToolsServiceClient(conn), addr)
+	brain := linkBrain(rpcv1.NewToolsServiceClient(conn), addr, token)
+	server, err := newRemoteMCPServer(ctx, brain, addr)
 	if err != nil {
 		return err
 	}
+	stampFileVersions(server)
+	limitTools(server, tools)
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	go brain.follow(ctx, server)
 	return server.Run(ctx, &mcp.StdioTransport{})
 }
 
@@ -88,6 +95,12 @@ func newRemoteMCPServer(ctx context.Context, client rpcv1.ToolsServiceClient, ad
 	for _, def := range list.GetTools() {
 		addRemoteTool(server, client, def)
 	}
+	addLocalTools(server, client, addr)
+	return server, nil
+}
+
+// addLocalTools registers the tools of remote mode that run on this machine.
+func addLocalTools(server *mcp.Server, client rpcv1.ToolsServiceClient, addr string) {
 	// Registered after the proxied ones and handled here rather than forwarded:
 	// the caller wants the rendered file on its own filesystem. See
 	// graph_html_tool.go.
@@ -97,7 +110,6 @@ func newRemoteMCPServer(ctx context.Context, client rpcv1.ToolsServiceClient, ad
 	// Also handled here: the files it imports are on this machine, not the
 	// brain's. See import_agent.go.
 	addImportAgentMemoryTool(server, remoteBrain{client}, addr)
-	return server, nil
 }
 
 // addRemoteTool registers one discovered remote tool, forwarding calls over
@@ -148,7 +160,10 @@ func dialCortexDB(addr, token string) (*grpc.ClientConn, error) {
 	if err != nil {
 		return nil, err
 	}
-	opts := append(rpc.DialOptions(), grpc.WithTransportCredentials(creds))
+	opts := append(rpc.DialOptions(), grpc.WithTransportCredentials(creds),
+		// Up to two minutes between tries by default, all of which would fail
+		// after the brain is back.
+		grpc.WithConnectParams(grpc.ConnectParams{Backoff: backoff.Config{BaseDelay: time.Second, Multiplier: 1.6, Jitter: 0.2, MaxDelay: 10 * time.Second}, MinConnectTimeout: 5 * time.Second}))
 	if token != "" {
 		opts = append(opts, grpc.WithUnaryInterceptor(bearerInterceptor(token)))
 	}

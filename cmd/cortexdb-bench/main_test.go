@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	cortexdb "github.com/liliang-cn/cortexdb/v2/pkg/cortexdb"
+	"github.com/liliang-cn/cortexdb/v2/pkg/eval"
 )
 
 // fakeOllama serves /api/embed with a deterministic 4-dimensional vector per
@@ -65,7 +66,7 @@ func TestCachedEmbedderEmbedsADocumentOnceAcrossRuns(t *testing.T) {
 	embedded.Store(0) // the dimension probe is not a document
 	path := filepath.Join(t.TempDir(), "embeddings-fake.bin")
 
-	first, err := openCachedEmbedder(inner, path)
+	first, err := openCachedEmbedder(inner, "fake", path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +90,7 @@ func TestCachedEmbedderEmbedsADocumentOnceAcrossRuns(t *testing.T) {
 	_, _ = f.Write([]byte{1, 2, 3})
 	f.Close()
 
-	second, err := openCachedEmbedder(inner, path)
+	second, err := openCachedEmbedder(inner, "fake", path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +128,7 @@ func TestWarmedChunksAreTheOnesSaveKnowledgeEmbeds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cache, err := openCachedEmbedder(inner, filepath.Join(t.TempDir(), "embeddings-fake.bin"))
+	cache, err := openCachedEmbedder(inner, "fake", filepath.Join(t.TempDir(), "embeddings-fake.bin"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,5 +269,28 @@ func TestRecordedCommandOmitsMachineLocalPaths(t *testing.T) {
 	got := commandLine([]string{"--dataset", "musique", "--out", "/tmp/x.json", "--data-dir=/home/a/bench", "--mode", "vector", "--embedder", "embeddinggemma"})
 	if want := "go run ./cmd/cortexdb-bench --dataset musique --mode vector --embedder embeddinggemma"; got != want {
 		t.Errorf("command = %q, want %q", got, want)
+	}
+}
+
+func TestMetricReportsWhetherCutoffWasScored(t *testing.T) {
+	r := &eval.Report{
+		MRR:       0.42,
+		RecallAtK: map[int]float64{10: 0.65},
+		NDCGAtK:   map[int]float64{5: 0.0},
+	}
+	if v, ok := metric(r, "mrr"); !ok || v != 0.42 {
+		t.Errorf("mrr = (%v, %v), want (0.42, true)", v, ok)
+	}
+	if v, ok := metric(r, "recall@10"); !ok || v != 0.65 {
+		t.Errorf("recall@10 = (%v, %v), want (0.65, true)", v, ok)
+	}
+	if v, ok := metric(r, "ndcg@5"); !ok || v != 0 {
+		t.Errorf("ndcg@5 = (%v, %v), want (0, true)", v, ok)
+	}
+	if _, ok := metric(r, "recall@20"); ok {
+		t.Error("unscored recall@20 reported found=true")
+	}
+	if _, ok := metric(nil, "mrr"); ok {
+		t.Error("nil report reported found=true")
 	}
 }

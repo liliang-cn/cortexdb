@@ -34,7 +34,7 @@ type cliLLM struct {
 
 // newCLILLM parses a cli://<backend> URL (e.g. cli://agy, cli://claude,
 // cli://codex). Returns nil if baseURL does not use the cli:// scheme.
-func newCLILLM(baseURL string) graphflow.JSONGenerator {
+func newCLILLM(baseURL, model string) graphflow.JSONGenerator {
 	trimmed := strings.TrimSpace(baseURL)
 	if len(trimmed) < len(cliLLMScheme) || !strings.EqualFold(trimmed[:len(cliLLMScheme)], cliLLMScheme) {
 		return nil
@@ -51,7 +51,7 @@ func newCLILLM(baseURL string) graphflow.JSONGenerator {
 	return &cliLLM{
 		kind:    kind,
 		bin:     bin,
-		model:   firstEnv("CORTEXDB_LLM_MODEL"),
+		model:   model,
 		effort:  effort,
 		timeout: cliLLMTimeout,
 	}
@@ -220,7 +220,10 @@ func (c *cliLLM) runCommand(ctx context.Context, workDir, stdin string, args ...
 func cliSubprocessEnvList(base []string) []string {
 	out := make([]string, 0, len(base)+1)
 	for _, entry := range base {
-		if strings.HasPrefix(entry, "CORTEXDB_LLM_SUBPROCESS=") {
+		if strings.HasPrefix(entry, "CORTEXDB_LLM_SUBPROCESS=") ||
+			strings.HasPrefix(entry, "CLAUDECODE=") ||
+			strings.HasPrefix(entry, "CLAUDE_CODE_ENTRYPOINT=") ||
+			strings.HasPrefix(entry, "CLAUDE_CODE_SESSION_ID=") {
 			continue
 		}
 		out = append(out, entry)

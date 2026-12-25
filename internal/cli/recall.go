@@ -70,7 +70,8 @@ func runRecall() {
 	// before the CORTEXDB_REMOTE check ever runs, and a machine on a shared
 	// brain keeps injecting memories from a file nothing writes to any more.
 	if remote := strings.TrimSpace(os.Getenv("CORTEXDB_REMOTE")); remote != "" {
-		emitRecall(formatRecallHits(unseenHitsPerKind(in.SessionID, runRecallRemote(remote, os.Getenv("CORTEXDB_GRPC_TOKEN"), prompt, situation, fetchK), topK)))
+		hits := runRecallRemote(remote, os.Getenv("CORTEXDB_GRPC_TOKEN"), prompt, situation, fetchK)
+		emitRecall(formatRecallHits(noteChangedFiles(unseenHitsPerKind(in.SessionID, hits, topK), in.Cwd)))
 		return
 	}
 
@@ -107,7 +108,7 @@ func runRecall() {
 		return
 	}
 
-	emitRecall(formatRecallHits(unseenHitsPerKind(in.SessionID, hitsFromRecall(resp), topK)))
+	emitRecall(formatRecallHits(noteChangedFiles(unseenHitsPerKind(in.SessionID, hitsFromRecall(resp), topK), in.Cwd)))
 }
 
 // recallFetchTopK widens the candidate pool fetched before session dedup so

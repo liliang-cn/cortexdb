@@ -21,6 +21,9 @@ import (
 // Env (CORTEXDB_EMBED_* preferred; OPENAI_* accepted for parity with
 // cortexdb-grpc):
 //
+// A brain that names a built-in model (`cortexdb model use`) uses that one
+// whatever the environment says.
+//
 //	CORTEXDB_EMBED_BASE_URL / OPENAI_BASE_URL  embeddings base URL (enables it)
 //	CORTEXDB_EMBED_API_KEY  / OPENAI_API_KEY   API key (Ollama accepts any)
 //	CORTEXDB_EMBED_MODEL                       model (default text-embedding-3-small)
@@ -36,7 +39,7 @@ import (
 //	CORTEXDB_MEDIA_*                           ingest_media's describer and transcriber
 //	                                           (see media.OptionsFromEnv)
 func openBrainDB(dbPath string) (*cortexdb.DB, error) {
-	var opts []cortexdb.Option
+	opts := []cortexdb.Option{cortexdb.WithEmbedderResolver(openLocalModel)}
 	if e := cortexdb.EmbedderFromEnv(); e != nil {
 		opts = append(opts, cortexdb.WithEmbedder(e))
 	}
@@ -88,13 +91,6 @@ func firstEnv(keys ...string) string {
 		}
 	}
 	return ""
-}
-
-func envOr(key, def string) string {
-	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
-		return v
-	}
-	return def
 }
 
 func envIntOr(key string, def int) int {

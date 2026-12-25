@@ -61,28 +61,41 @@ func runFileContext() {
 		return
 	}
 	defer closeFn()
-	block := fileIndex(ctx, call, name)
+	block := fileIndex(ctx, call, name, in.Cwd)
 	if block == "" {
 		return
 	}
 	emitHook("PreToolUse", block)
 }
 
+// fileChangedMark ends the line of a memory saved when the file held something
+// else, naming that memory's own commit.
+func fileChangedMark(commit string) string {
+	return fmt.Sprintf(" [CODE CHANGED since %s]", commit)
+}
+
 // fileIndex is the block for one file, or "" when the brain has no current
 // memory linked to it.
-func fileIndex(ctx context.Context, call toolCaller, name string) string {
+func fileIndex(ctx context.Context, call toolCaller, name, cwd string) string {
 	rows, err := cypherQuery(ctx, call, "MATCH (f:file) WHERE f.name = $name RETURN id(f)", map[string]any{"name": name}, 10)
 	if err != nil {
 		return ""
 	}
+	cache := newRepoVersionCache(cwd)
 	var memories []string
 	seen := map[string]bool{}
+	anyChanged := false
 	for _, row := range rows {
 		if len(row) == 0 {
 			continue
 		}
 		id, _ := row[0].(string)
-		for _, line := range indexLines(currentMemoriesAbout(ctx, call, id), fileContextMax) {
+		about := currentMemoriesAbout(ctx, call, id)
+		for i, line := range indexLines(about, fileContextMax) {
+			if commit, changed := cache.fileChanged(about[i].Metadata, name); changed {
+				line += fileChangedMark(commit)
+				anyChanged = true
+			}
 			if !seen[line] {
 				seen[line] = true
 				memories = append(memories, line)
@@ -93,6 +106,9 @@ func fileIndex(ctx context.Context, call toolCaller, name string) string {
 		return ""
 	}
 	header := fmt.Sprintf("CortexDB memories about %s, newest first. Fetch any in full with memory_get memory_ids.", name)
+	if anyChanged {
+		header += fmt.Sprintf(" One marked [CODE CHANGED since <commit>] describes the file as it was then: check it against the code (git diff <commit> -- %s) and correct it with memory_update if it is no longer true.", shellWords([]string{name}))
+	}
 	return fitContext(header, memories, "", fileContextBudget)
 }
 

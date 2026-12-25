@@ -9,6 +9,8 @@ Never add a co-author. No `Co-authored-by` trailer on commits, merge requests, p
 
 CortexDB is a pure-Go, single-file AI memory and knowledge graph library built on SQLite.
 
+Agents are shown 17 everyday tools by default. A tool named in this skill that is not in your list is still there: find it with `find_tools`, then run it by name with `call_read_tool`, or `call_write_tool` if it changes anything. `CORTEXDB_TOOLS=all` (or `serve --tools all`) lists them all.
+
 ## Current Architecture
 
 Use the right layer:
@@ -118,6 +120,10 @@ The live view (`serve_graph_3d`) can be asked, not only looked at: find any node
 A capture also retires what it made untrue. Each fact a session yields is looked up in the brain, and one more model call is asked which existing memories it contradicts — the same thing with a different current value, not merely the same topic. Those are saved as superseded by the new memory (`supersedes`): kept, exported, stamped `superseded_by` / `superseded_at`, and no longer recalled as current, so a wrong call is undone by clearing one key. The later date wins: a fact from a session imported months late does not retire newer memories, and is dropped if one already contradicts it. At most five memories are retired per pass, and a failed check saves everything and retires nothing. The SessionEnd capture, the cortexdb-live mod and `import_agent_memory`'s session import all do this.
 
 Chinese (and other CJK) questions work in lexical mode as written: a sentence is cut at function words, broken into character bigrams and ranked with BM25 beside the word-index results. A row is returned only when it matches more than one word of the question, so a question the store knows nothing about still returns nothing.
+
+A recalled memory marked `CODE CHANGED since this was saved` is about files that are different now: run the `git diff` it names before relying on it, and correct it with `memory_update` if it is no longer true.
+
+On a shared brain, a save answered with `queued: true` is kept on this machine until the brain can be reached: do not save it again. An answer with `offline_copy` is from this machine's copy and may be out of date.
 
 ## Knowledge Graph APIs
 

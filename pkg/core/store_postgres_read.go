@@ -313,7 +313,8 @@ func buildPgUpsertChunkSQL(chunk []pgUpsertRow) (string, []any) {
 		content       = EXCLUDED.content,
 		doc_id        = EXCLUDED.doc_id,
 		metadata      = EXCLUDED.metadata,
-		acl           = EXCLUDED.acl`)
+		acl           = EXCLUDED.acl,
+		created_at    = CURRENT_TIMESTAMP`)
 	return b.String(), args
 }
 

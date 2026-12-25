@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -35,18 +36,35 @@ import (
 //	CORTEXDB_LLM_EFFORT    optional reasoning effort for cli:// backends (default
 //	                       "low" for agy)
 //	CORTEXDB_LLM_CLI_BIN   optional override binary path for cli:// backends
-func newOrganizeLLM() graphflow.JSONGenerator {
+func newOrganizeLLM() graphflow.JSONGenerator { return LLM("") }
+
+// LLMName is the model LLM(model) talks to, for a record of what was used.
+func LLMName(model string) string {
+	base := firstEnv("CORTEXDB_LLM_BASE_URL", "CORTEXDB_LLM_URL")
+	model = cmp.Or(model, firstEnv("CORTEXDB_LLM_MODEL"))
+	if newCLILLM(base, model) != nil {
+		return strings.TrimSpace(base + " " + model)
+	}
+	return cmp.Or(model, defaultLLMModel)
+}
+
+const defaultLLMModel = "qwen3.5"
+
+// LLM is the language model the CORTEXDB_LLM_* variables configure, or nil
+// without one. A model named here takes the place of CORTEXDB_LLM_MODEL.
+func LLM(model string) graphflow.JSONGenerator {
+	model = cmp.Or(model, firstEnv("CORTEXDB_LLM_MODEL"))
 	baseURL := firstEnv("CORTEXDB_LLM_BASE_URL", "CORTEXDB_LLM_URL")
 	if baseURL == "" {
 		return nil
 	}
-	if llm := newCLILLM(baseURL); llm != nil {
+	if llm := newCLILLM(baseURL, model); llm != nil {
 		return llm
 	}
 	return &chatLLM{
 		baseURL: strings.TrimRight(baseURL, "/"),
 		apiKey:  firstEnv("CORTEXDB_LLM_API_KEY"),
-		model:   envOr("CORTEXDB_LLM_MODEL", "qwen3.5"),
+		model:   cmp.Or(model, defaultLLMModel),
 		// A base without "/v1" is treated as an Ollama native host.
 		native: !strings.Contains(baseURL, "/v1"),
 		client: &http.Client{Timeout: 5 * time.Minute},

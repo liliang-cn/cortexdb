@@ -423,8 +423,8 @@ func (s *PostgresStore) runVectorSearch(
 		q        string
 		sqlLimit int
 	)
-	if post == nil && s.halfvec && topK <= pgscan.MaxEfSearch {
-		dim := s.vectorDim()
+	dim, _, _, isHalfvec, _ := s.indexState()
+	if post == nil && isHalfvec && topK <= pgscan.MaxEfSearch {
 		shortlist := s.halfvecShortlist(topK)
 		sqlLimit = shortlist
 		q = fmt.Sprintf(`

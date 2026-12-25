@@ -156,7 +156,7 @@ func sessionToolCaller() (toolCaller, func(), bool) {
 		if err != nil {
 			return nil, nil, false
 		}
-		return remoteToolCaller(rpcv1.NewToolsServiceClient(conn)), func() { _ = conn.Close() }, true
+		return remoteToolCaller(linkBrain(rpcv1.NewToolsServiceClient(conn), addr, token)), func() { _ = conn.Close() }, true
 	}
 	dbPath := os.Getenv("CORTEXDB_PATH")
 	if dbPath == "" {

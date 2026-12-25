@@ -143,7 +143,7 @@ func (db *DB) SaveExperience(ctx context.Context, req AgentExperience) (*AgentEx
 		req.LastAccessedAt = now
 	}
 
-	embedText := req.TaskType + "\n" + req.ActionTaken + "\n" + req.ContextSummary + "\n" + req.Lesson
+	embedText := experienceEmbedText(req.TaskType, req.ActionTaken, req.ContextSummary, req.Lesson)
 	var vec []float32
 	if db.embedder != nil {
 		if v, err := db.embedder.Embed(ctx, embedText); err == nil && len(v) > 0 {
@@ -214,7 +214,7 @@ func (db *DB) RecallExperiences(ctx context.Context, req ExperienceRecallRequest
 	query := strings.TrimSpace(req.Query)
 	var queryVec []float32
 	if query != "" && db.embedder != nil {
-		if v, err := db.embedder.Embed(ctx, query); err == nil && len(v) > 0 {
+		if v, err := embedQuery(ctx, db.embedder, query); err == nil && len(v) > 0 {
 			queryVec = v
 		}
 	}
@@ -438,6 +438,11 @@ func experienceAgeDays(now time.Time, lastAccessed, created string) float64 {
 		return 0
 	}
 	return days
+}
+
+// experienceEmbedText is what an experience's vector is made from.
+func experienceEmbedText(taskType, action, situation, lesson string) string {
+	return taskType + "\n" + action + "\n" + situation + "\n" + lesson
 }
 
 func computeExperienceRelevance(query string, queryTokens []string, queryVec []float32, n *graph.GraphNode, exp AgentExperience) float64 {

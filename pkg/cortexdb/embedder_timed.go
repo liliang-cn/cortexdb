@@ -16,6 +16,11 @@ func (e timedEmbedder) Embed(ctx context.Context, text string) ([]float32, error
 	return e.Embedder.Embed(ctx, text)
 }
 
+func (e timedEmbedder) EmbedQuery(ctx context.Context, text string) ([]float32, error) {
+	defer observability.Time(ctx, "embed")()
+	return embedQuery(ctx, e.Embedder, text)
+}
+
 func (e timedEmbedder) EmbedBatch(ctx context.Context, texts []string) ([][]float32, error) {
 	defer observability.Time(ctx, "embed")()
 	return e.Embedder.EmbedBatch(ctx, texts)

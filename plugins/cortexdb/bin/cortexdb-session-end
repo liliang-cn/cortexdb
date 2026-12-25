@@ -8,12 +8,16 @@
 #
 # It NEVER delays the session's exit: the capture runs detached in the
 # background, and every problem path exits 0 silently. The capture itself is
-# opt-in by configuration — without CORTEXDB_LLM_* the binary declines quietly,
-# so installing this hook costs nothing until an LLM is configured.
+# opt-in: it needs a model, either CORTEXDB_LLM_* or the user's own claude
+# command, which --enable cli://claude records. Without one the hook declines
+# quietly, so installing it costs nothing.
 #
 #   cortexdb-session-end            run as the hook (reads hook JSON on stdin)
-#   cortexdb-session-end --disable  turn capture off (writes the sentinel)
-#   cortexdb-session-end --enable   turn capture back on
+#   cortexdb-session-end --enable cli://claude [MODEL]
+#                                   capture Claude Code sessions with the
+#                                   claude command (default model: haiku)
+#   cortexdb-session-end --enable   turn capture on for the configured model
+#   cortexdb-session-end --disable  turn capture off
 set -eu
 
 [ "${CORTEXDB_LLM_SUBPROCESS:-}" = "1" ] && exit 0
@@ -22,12 +26,30 @@ cache_root="${XDG_CACHE_HOME:-$HOME/.cache}/cortexdb"
 sentinel="${cache_root}/autocapture"
 
 case "${1:-}" in
-  --enable)  mkdir -p "$cache_root"; printf 'on\n'  > "$sentinel"; echo "CortexDB session capture enabled.";  exit 0 ;;
+  --enable)
+    mkdir -p "$cache_root"
+    case "${2:-}" in
+      "")
+        printf 'on\n' > "$sentinel"
+        if [ -n "${CORTEXDB_LLM_BASE_URL:-}${CORTEXDB_LLM_URL:-}" ]; then
+          echo "CortexDB session capture enabled."
+        else
+          echo "CortexDB session capture enabled. It needs a model: set CORTEXDB_LLM_BASE_URL, or run this again with cli://claude to use the claude command."
+        fi ;;
+      cli://claude)
+        printf 'on %s %s\n' "$2" "${3:-haiku}" > "$sentinel"
+        echo "CortexDB will capture finished Claude Code sessions with the claude command (model ${3:-haiku})." ;;
+      *)
+        echo "cortexdb-session-end: --enable takes cli://claude or nothing; for another model set CORTEXDB_LLM_BASE_URL." >&2
+        exit 2 ;;
+    esac
+    exit 0 ;;
   --disable) mkdir -p "$cache_root"; printf 'off\n' > "$sentinel"; echo "CortexDB session capture disabled."; exit 0 ;;
 esac
 
-# Default on: the binary already declines without LLM configuration, so the
-# sentinel only exists to switch capture off where an LLM IS configured.
+# Default on: the hook declines without a model, so the sentinel exists to
+# switch capture off where one IS configured, or to name the claude command
+# where none is.
 if [ -f "$sentinel" ]; then
   case "$(cat "$sentinel" 2>/dev/null || true)" in
     off*) exit 0 ;;
@@ -42,7 +64,26 @@ fi
 # below has already been written, and a hook killed with its session's process
 # group never reached the rm. On a machine with many short automated sessions
 # that left one capture-payload.* file per session.
-[ -n "${CORTEXDB_LLM_BASE_URL:-}${CORTEXDB_LLM_URL:-}" ] || exit 0
+if [ -z "${CORTEXDB_LLM_BASE_URL:-}${CORTEXDB_LLM_URL:-}" ]; then
+  # The user agreed to their own claude command for Claude Code sessions, and
+  # only those: the other hosts that run this script decline here.
+  [ -f "$sentinel" ] || exit 0
+  state="" backend="" model=""
+  read -r state backend model < "$sentinel" || true
+  [ "$state" = on ] && [ "$backend" = cli://claude ] || exit 0
+  "$(dirname "$0")/cortexdb-capture-offer" --session || exit 0
+  command -v claude >/dev/null 2>&1 || exit 0
+  export CORTEXDB_LLM_BASE_URL="$backend"
+  export CORTEXDB_LLM_MODEL="${model:-haiku}"
+fi
+
+# Strip Claude Code nested-session markers when invoking `claude` as the capture
+# LLM backend so the child CLI does not refuse to start inside a hook.
+case "${CORTEXDB_LLM_BASE_URL:-${CORTEXDB_LLM_URL:-}}" in
+  cli://claude* | cli://*/claude)
+    unset CLAUDECODE CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_SESSION_ID
+    ;;
+esac
 
 self="$(cd "$(dirname "$0")" 2>/dev/null && pwd)/$(basename "$0")"
 

@@ -718,6 +718,65 @@ server := db.NewMCPServer(cortexdb.MCPServerOptions{})  // MCP server
 
 Tool groups (100+ tools, same names in-process and over MCP): GraphRAG (`ingest_document`, `search_text`, `build_context`, `expand_graph`, `search_paths`, `find_nodes`, `delete_document_graph`), unified retrieval (`cortex_query`), knowledge/memory (`knowledge_save`, `memory_search`, …), KnowledgeMemory (`knowledge_memory_recall`, `_reflect`, `_consolidate`, `extract_conversation`), KG (`knowledge_graph_query`, `_shacl_validate`, `apply_inference`), ontology (`ontology_save`, `ontology_history`, `ontology_action_apply`, `object_set_resolve`), history (`graph_history`, `knowledge_graph_history`), media (`ingest_media`, `search_media`), imported tables (`imported_tables_list`, `_describe`, `_query`), and maintenance (`vector_dimension_repair`, `sweep_expired`). The `cortexdb-mcp-stdio` binary adds `render_graph_html` (an interactive knowledge-graph view), `serve_graph_3d`, `side_graph_*`, `import_agent_memory`, the import tools (`importflow_plan`, `importflow_run`, `importflow_ddl_plan`, `importflow_ddl_plan_ai`; in shared-brain mode `cortexdb-grpc` serves them), and `global_search` / `build_community_hierarchy` (in shared-brain mode `cortexdb-grpc` serves them with no model; there `global_search` never builds, and a confined key is refused both); `db.NewMCPServer` serves the facade's tools only. `memoryflow`/`graphflow`/`importflow`/`connector` expose their own toolboxes too.
 
+### Search by meaning, without a service
+
+Without an embedding model a brain is searched by its words and its graph. Two models are built in, and run inside the CortexDB process: no API key, no Python, no other server, and nothing leaves the machine.
+
+```bash
+cortexdb model list
+cortexdb model use multilingual   # or: english
+```
+
+| Name | Model | Download | For |
+| --- | --- | --- | --- |
+| `multilingual` | `granite-embedding-107m-multilingual` (Apache-2.0) | 219 MB | Chinese, or a brain in more than one language. It covers 12: Arabic, Chinese, Czech, Dutch, English, French, German, Italian, Japanese, Korean, Portuguese and Spanish |
+| `english` | `bge-small-en-v1.5` (MIT) | 133 MB | a brain that is all in English |
+
+How often a right passage is among the first ten:
+
+| | words only | `multilingual` | `english` |
+| --- | --- | --- | --- |
+| English conversations (LoCoMo, 1,536 questions) | 62.5% | 70.2% | 71.9% |
+| Chinese passages (MIRACL, 200 questions) | 70.0% | 96.5% | 62.0% |
+
+The `english` model makes other languages harder to find than words alone do. If in doubt, take `multilingual`.
+
+`model use` downloads the model if needed, checks it, embeds what the brain holds, and records the model in the brain. Until it is done the brain works as before, and an interrupted run changes nothing. From then on every program that opens the brain uses that model, whatever `CORTEXDB_EMBED_*` says, because vectors of two models cannot be compared. Restart the agent sessions and servers that are running: until then they search by words, and refuse to save knowledge.
+
+- `cortexdb model use none` goes back to words only. `cortexdb model use env` embeds the brain with the embedder the environment configures.
+- `--dry-run` shows how much there is to embed. `cortexdb model install NAME --from DIR` takes the files from a folder, for a machine without internet access.
+- Models are kept in `~/.cortexdb/models` (`CORTEXDB_MODELS_DIR`). On a machine that has the brain but not its model, search is by words, and `cortexdb doctor` says which model to install.
+- For a shared brain, run it on the server's machine, then restart `cortexdb-grpc`. In the container: `docker exec CONTAINER cortexdb model use multilingual`, then restart the container.
+- An embedding uses half the processors; `CORTEXDB_EMBED_THREADS` sets another number.
+
+In Go, `localembed.Find("multilingual")` gives the model, `Install` and `Open` prepare it, and `db.SwitchEmbedder` moves a brain to it. Open the brain `WithEmbedderResolver` to have it use the model it names.
+
+### Memories whose code has changed
+
+A memory saved about files of a git repository remembers what those files held:
+a short hash of each, and the commit. This covers `memory_save` and
+`memory_update` calls that name files as entities, and captured sessions. When
+such a memory is recalled in the same repository and a file is different now,
+the automatic recall says so and gives the command that shows the difference:
+
+```
+(CODE CHANGED since this was saved: pkg/store.go. Check it: git diff 1a2b3c4d5e6f -- pkg/store.go)
+```
+
+The memory is still shown, because a changed file does not make it wrong. The
+list of a file's memories that an agent gets when it reads the file marks them
+the same way. Memories saved by an earlier version are not checked.
+
+### Which tools an agent is shown
+
+`cortexdb serve` lists 17 everyday tools (recall, saving and reading memories and knowledge, the graph queries, standing rules, feedback) and three that reach all the others, so a session does not start with some 45,000 tokens of tool definitions:
+
+- `find_tools` searches the whole catalogue. `query` is a few words for what you want to do; `names` describes exactly those tools; with neither it names every tool.
+- `call_read_tool` runs a tool by name and refuses one that changes anything.
+- `call_write_tool` runs the rest.
+
+Nothing is removed. A tool that is not listed still answers to its own name where the host allows calling it, and `cortexdb tool` reaches all of them. A key's permissions apply to the tool that runs, however it was reached. Choose the list with `CORTEXDB_TOOLS` or `cortexdb serve --tools`: `core` (the default), `all` for every tool, or names and patterns, as in `core,workflow_*,ontology_get`. `db.NewMCPServer` in your own program lists everything.
+
 ### Command line
 
 `cortexdb` is the command line: `go install github.com/liliang-cn/cortexdb/v2/cmd/cortexdb@latest`, or the `cortexdb-<os>-<arch>` asset of a release. Every MCP tool is callable from a shell, through the same server `cortexdb serve` runs, so the list, the schemas and, on a shared brain, the key's refusals are the ones an agent gets:
@@ -736,7 +795,7 @@ cortexdb workflow log <instance> [--node N]                 # the instance's app
 
 `--arg key=value` is typed by the tool's schema (a string stays a string; numbers, booleans and JSON objects are parsed; an array grows by one element per `--arg` or takes a JSON array) and wins over `--json` (`--json -` reads stdin). A destructive tool runs with `--yes` or after a yes at a terminal; without a terminal it is refused, so a script never deletes by accident.
 
-The modes of `cortexdb-mcp-stdio` are subcommands: `cortexdb doctor`, `graph html|3d|export-neo4j|update|cleanup|resolve-entities`, `memory html|export|sync|usage|reembed`, `import agent-memory|code-graph|learning-graph`, `learn path|next|mastered`, `multi-hop`, `global-search`, `facts-as-of`, `recall-eval`, `sweep-expired`, and the agent hooks under `hook`. `cortexdb-mcp-stdio --<mode>` keeps working, and `cortexdb-mcp-stdio` with no arguments is still the MCP server (`cortexdb serve`).
+The modes of `cortexdb-mcp-stdio` are subcommands: `cortexdb doctor`, `graph html|3d|export-neo4j|update|cleanup|resolve-entities`, `memory html|export|sync|usage|reembed`, `model list|use|install|remove`, `import agent-memory|code-graph|learning-graph`, `learn path|next|mastered`, `multi-hop`, `global-search`, `facts-as-of`, `recall-eval`, `sweep-expired`, and the agent hooks under `hook`. `cortexdb-mcp-stdio --<mode>` keeps working, and `cortexdb-mcp-stdio` with no arguments is still the MCP server (`cortexdb serve`).
 
 Every command takes `--db PATH`, `--remote HOST:PORT`, `--remote-token-file PATH` (the token is never an argument), `--format text|json` and `--quiet`; a flag wins over the environment variable it names. `--format json` prints one JSON value: a tool's structured result, or the JSON text it returned, or `{"text": …}`. `-h`/`--help` works on every command, and a mistyped command or flag exits 2 with a suggestion instead of starting the server. Exit codes: 0 done, 1 failed, 2 wrong command line.
 
@@ -1171,6 +1230,30 @@ Embedder and LLM settings live on the server, not the clients. `--graph-html` an
 `--export-memory` read the shared brain too; `--learn-path` still acts on a
 local database.
 
+**When the brain cannot be reached**, the MCP server starts all the same, with
+the tools the brain listed last.
+
+- `memory_save` and `knowledge_save` are kept on this machine and sent, in
+  order, when the brain answers again: within half a minute while an agent is
+  running, or with the next write. The answer to such a save says that it is
+  not in the shared brain yet. Captured sessions wait in the same way.
+- A save does not overwrite a record that was changed or deleted on the brain
+  in the meantime. It is set aside: `cortexdb outbox list` shows it with the
+  reason, and `cortexdb outbox send --refused` sends it anyway.
+- Every other write, an update or a deletion for example, fails and says that
+  it was not done.
+- Reads fail too, unless `CORTEXDB_REMOTE_COPY=1` is set. The MCP server then
+  keeps a copy of the brain's memories and knowledge on this machine, renews it
+  every 30 seconds, and answers `knowledge_memory_recall`, `memory_search`,
+  `knowledge_search` and reads by id from it while the brain is away. Such an
+  answer is by words and by the names in the texts, and says how old the copy
+  is. The copy holds what the key can read, in a file only you can open. A key
+  confined to a part of the brain cannot have one, and a key that is revoked or
+  confined later loses it at the next contact.
+
+Both are under `~/.cortexdb/remote`. `cortexdb doctor` counts the waiting and
+the refused saves.
+
 Running it by hand is fine for a trial; to keep it up, [`deploy/`](../deploy/)
 has a hardened systemd unit, a container image whose healthcheck is the server
 binary itself (`cortexdb-grpc -health`), and a compose file — plus the backup,
@@ -1275,6 +1358,12 @@ beside the vector and keyword rankings. The tools `recall_log_list`, `recall_log
 noise, and export the marks as recall-eval golden cases (the JSONL format of
 `--recall-eval`). A key with a scope sees and marks only its own recalls.
 
+Marks also change what is recalled. A record marked useful moves up to three
+places forward in a recall, and one marked noise up to three back: most for a
+question in the same words, a little for any other. A mark never adds a record
+to the results or takes one out. A key confined to a scope is affected only by
+its own marks.
+
 The live view reads it at `/recalls`: a timeline of recalls with their explain
 records and a useful/noise mark per hit (standing rules first, in their own
 group), a per-record view (most recalled, never recalled, the queries that
@@ -1325,12 +1414,15 @@ Haiku runs on Claude Code's own model access, so no API key is needed. Language:
 | `CORTEXDB_PATH` | Database file (default `~/.cortexdb/cortexdb.db`) |
 | `CORTEXDB_REMOTE` | Use a shared `cortexdb-grpc` at `host:port` (plaintext) or `https://host` (TLS, behind a proxy) instead of a local file |
 | `CORTEXDB_GRPC_TOKEN` | Bearer token for that server |
+| `CORTEXDB_TOOLS` | Tools `cortexdb serve` lists: `core` (default), `all`, or names and patterns such as `core,workflow_*`; the rest stay reachable through `find_tools` (see [Which tools an agent is shown](#which-tools-an-agent-is-shown)) |
 | `CORTEXDB_GRPC_ADDR` | Server listen address (default `127.0.0.1:47821`) |
 | `CORTEXDB_TLS_CERT` / `CORTEXDB_TLS_KEY` | Server: PEM certificate and key; both ports then serve TLS |
 | `CORTEXDB_ALLOW_NO_AUTH` | Server: `1` lets it listen past loopback with no token and no keys (default off) |
 | `CORTEXDB_EMBED_BASE_URL` / `CORTEXDB_EMBED_API_KEY` | `cortexdb-mcp-stdio`: OpenAI-compatible embeddings endpoint and its key (fall back to `OPENAI_BASE_URL` / `OPENAI_API_KEY`); unset = lexical mode |
 | `OPENAI_BASE_URL` / `OPENAI_API_KEY` | Server: the embeddings endpoint and key (`cortexdb-grpc` reads only these, not `CORTEXDB_EMBED_BASE_URL`); unset = lexical mode |
 | `CORTEXDB_EMBED_MODEL` / `CORTEXDB_EMBED_DIM` | Embedding model and dimension, for both (default `text-embedding-3-small` / `1536`) |
+| `CORTEXDB_REMOTE_COPY` | `1` keeps a copy of the shared brain's memories and knowledge on this machine, to read while the brain cannot be reached (default off) |
+| `CORTEXDB_MODELS_DIR` / `CORTEXDB_EMBED_THREADS` | Built-in models: the folder they are kept in (default `~/.cortexdb/models`), and the threads one uses (default half the processors). See [Search by meaning, without a service](#search-by-meaning-without-a-service) |
 | `CORTEXDB_VECTOR_INDEX` / `CORTEXDB_BINARY_OVERSAMPLE` | Server: `hnsw` (default) or, on a SQLite store, `binary` (1-bit codes in memory, 1/32 of the vectors, each search rescored from the stored vectors, no snapshot); the oversample is the binary shortlist multiplier, from 1 to 1000 (default `8`) |
 | `CORTEXDB_WAL_AUTOCHECKPOINT` | Server, SQLite store: when a commit folds the write-ahead log into the database and syncs the file. Unset = SQLite's default (past 1000 pages, 4 MB); a whole number of pages from `1` to `2147483647`; `off` = no commit does, the store's periodic checkpoint (every 30 s) and the close do, so the log holds up to a period of writes and a power cut can lose that period's commits. For writes of many megabytes each on a disk where a sync is slow |
 | `CORTEXDB_REVIEW_GATE` | Server and `cortexdb-mcp-stdio`: `1` leaves proposed and rejected documents and memories out of search and recall (default off; a curation filter, not access control) |

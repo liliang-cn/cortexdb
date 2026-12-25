@@ -213,6 +213,13 @@ func (b *KnowledgeMemory) Recall(ctx context.Context, req KnowledgeMemoryRecallR
 		resp.Memories = memoryResp.Results
 	}
 
+	// Last, over the finished lists: what was said of these records before.
+	resp.Memories = b.db.applyMemoryMarks(ctx, query, resp.Memories)
+	if knowledgeResp != nil {
+		b.db.applyKnowledgeMarks(ctx, query, knowledgeResp, req.TopKKnowledge, req.ChunkWindow, req.MaxContextChars)
+		resp.Knowledge, resp.Chunks = knowledgeResp.Results, knowledgeResp.Chunks
+	}
+
 	resp.Entities = KnowledgeMemoryCollectEntities(req.EntityNames, resp.Memories, resp.Knowledge, resp.Chunks)
 	// Fold edge-accurate graph traversal into recall so relational questions are
 	// answered from graph edges, not just lexical chunk text.
