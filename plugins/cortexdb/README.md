@@ -109,6 +109,7 @@ ${CLAUDE_PLUGIN_ROOT}/bin/cortexdb-mcp.cmd
 | `CORTEXDB_MCP_BIN` | _(unset)_ | Path to a local MCP server binary to run instead of downloading (e.g. a dev build). |
 | `CORTEXDB_REMOTE` | _(unset)_ | `host:port` of a central `cortexdb-grpc` (plaintext, for loopback, a LAN or a tailnet), or `https://host[:port]` for one published behind a TLS-terminating proxy (port 443 by default). **Setting it switches the MCP server into shared-brain client mode**: it opens no local database and forwards every tool call to that one server, so Claude Code, Codex, VMs and other machines all use the same brain. See [Shared brain](#shared-brain-one-cortexdb-many-agents-and-machines). |
 | `CORTEXDB_GRPC_TOKEN` | _(unset)_ | Bearer token for `CORTEXDB_REMOTE`; must match the token the server was started with. |
+| `CORTEXDB_TOOLS` | `core` | Tools the MCP server lists: `core` (17 everyday tools, and `find_tools`, `call_read_tool`, `call_write_tool` to reach the others), `all`, or names and patterns such as `core,workflow_*`. |
 | `CORTEXDB_RECALL_TOPK` | `3` | How many matched memories the auto-recall hook injects per prompt (see below). |
 | `CORTEXDB_SESSION_CONTEXT_MAX` | `30` | How many of the project's memories the SessionStart index lists (see [Proactive memory](#proactive-memory-sessionstart)). |
 | `CORTEXDB_SESSION_RULES_CHARS` | `2400` | How many characters the standing rules take at SessionStart. |

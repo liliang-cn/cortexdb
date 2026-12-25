@@ -1264,6 +1264,8 @@ with the same arguments changes nothing more (an upsert on a stated id, a delete
 `destructiveHint` when it may delete or overwrite. Remote mode passes them through from
 `ListTools`.
 
+Agents are shown 17 everyday tools by default. A tool named in this skill that is not in your list is still there: find it with `find_tools`, then run it by name with `call_read_tool`, or `call_write_tool` if it changes anything. `CORTEXDB_TOOLS=all` (or `serve --tools all`) lists them all.
+
 From a shell, `cortexdb` (`cmd/cortexdb`) reaches every tool through the same MCP server
 `cortexdb serve` runs, connected in memory: `cortexdb tool list|describe|call`, with
 `--arg key=value` typed by the tool's schema, `--json`, and `--yes` for a destructive tool;

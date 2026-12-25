@@ -40,7 +40,7 @@ import (
 const remoteDialTimeout = 15 * time.Second
 
 // runRemoteMCPStdio serves MCP on stdio, backed by a remote CortexDB.
-func runRemoteMCPStdio(ctx context.Context, addr, token string) error {
+func runRemoteMCPStdio(ctx context.Context, addr, token string, tools toolSelection) error {
 	conn, err := dialCortexDB(addr, token)
 	if err != nil {
 		return err
@@ -51,6 +51,7 @@ func runRemoteMCPStdio(ctx context.Context, addr, token string) error {
 	if err != nil {
 		return err
 	}
+	limitTools(server, tools)
 	return server.Run(ctx, &mcp.StdioTransport{})
 }
 

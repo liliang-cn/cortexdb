@@ -91,7 +91,13 @@ var commands []*command
 func init() {
 	commands = []*command{
 		{path: []string{"serve"}, group: groupBrain, summary: "serve MCP on stdio (what cortexdb-mcp-stdio does with no arguments)",
-			run: func(*invocation, []string) int { return serve() }},
+			flags: []flagSpec{{name: "--tools", value: "core|all|NAMES", help: "tools to list: core (the default), all, or names and patterns like core,workflow_* (overrides CORTEXDB_TOOLS)"}},
+			run: func(_ *invocation, args []string) int {
+				if spec, ok := flagArg(args, "--tools"); ok {
+					_ = os.Setenv(toolsEnv, spec)
+				}
+				return serve()
+			}},
 		{path: []string{"version"}, legacy: "--version", group: groupBrain, summary: "print the version", jsonArgs: jsonAsIs,
 			run: runVersion},
 		{path: []string{"doctor"}, legacy: "--doctor", group: groupBrain, summary: "check the brain this machine is configured for and print a JSON report",

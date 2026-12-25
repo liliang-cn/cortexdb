@@ -567,6 +567,16 @@ server := db.NewMCPServer(cortexdb.MCPServerOptions{})  // MCP server
 
 工具分组（100+ 个工具，进程内与 MCP 同名）：GraphRAG（`ingest_document`、`search_text`、`build_context`、`expand_graph`、`search_paths`、`find_nodes`、`delete_document_graph`）、统一检索（`cortex_query`）、knowledge/memory（`knowledge_save`、`memory_search` …）、KnowledgeMemory（`knowledge_memory_recall`、`_reflect`、`_consolidate`、`extract_conversation`）、KG（`knowledge_graph_query`、`_shacl_validate`、`apply_inference`）、ontology（`ontology_save`、`ontology_history`、`ontology_action_apply`、`object_set_resolve`）、历史（`graph_history`、`knowledge_graph_history`）、媒体（`ingest_media`、`search_media`）、导入的表（`imported_tables_list`、`_describe`、`_query`）、维护（`vector_dimension_repair`、`sweep_expired`）。`cortexdb-mcp-stdio` 这个二进制额外提供 `render_graph_html`（交互式知识图谱视图）、`serve_graph_3d`、`side_graph_*`、`import_agent_memory`、导入工具（`importflow_plan`、`importflow_run`、`importflow_ddl_plan`、`importflow_ddl_plan_ai`；共享大脑模式下由 `cortexdb-grpc` 提供），本地模式下还有 `global_search` / `build_community_hierarchy`；`db.NewMCPServer` 只提供 facade 自己的工具。`memoryflow`/`graphflow`/`importflow`/`connector` 各自也暴露自己的 toolbox。
 
+### agent 看到哪些工具
+
+`cortexdb serve` 默认只列出 17 个日常工具（召回、记忆和知识的读写、图查询、常驻规则、反馈），外加三个能找到其余工具的入口，这样会话开头就不用先装进约 45,000 token 的工具定义：
+
+- `find_tools` 搜索全部工具：`query` 用几个词说想做什么，`names` 按名字取说明；都不给就列出所有工具的名字。
+- `call_read_tool` 按名字运行一个工具，会改动数据的一律拒绝。
+- `call_write_tool` 运行其余的。
+
+工具一个都没有删。没列出来的工具，只要宿主允许，仍可直接用原名调用；`cortexdb tool` 也能用到全部。不管从哪条路进来，key 的权限都按实际运行的工具检查。用 `CORTEXDB_TOOLS` 或 `cortexdb serve --tools` 选择列表：`core`（默认）、`all`（全部列出），或名字与通配，例如 `core,workflow_*,ontology_get`。自己程序里的 `db.NewMCPServer` 仍列出全部。
+
 ### 命令行
 
 `cortexdb` 是命令行工具：`go install github.com/liliang-cn/cortexdb/v2/cmd/cortexdb@latest`，或者下载 release 里的 `cortexdb-<os>-<arch>`。每个 MCP 工具都能在 shell 里调用，走的就是 `cortexdb serve` 跑的那个 server，所以工具列表、schema，以及共享大脑上 key 的拒绝规则，都和 agent 拿到的一样：
@@ -1011,6 +1021,7 @@ haiku 用的是 Claude Code 自己的模型额度，不需要 API key。语言�
 | `CORTEXDB_PATH` | 数据库文件（默认 `~/.cortexdb/cortexdb.db`） |
 | `CORTEXDB_REMOTE` | 连到共享的 `cortexdb-grpc`，不用本地文件：`host:port` 是明文，`https://host` 走 TLS（放在反向代理后面时用） |
 | `CORTEXDB_GRPC_TOKEN` | 该服务的 Bearer token |
+| `CORTEXDB_TOOLS` | `cortexdb serve` 列出哪些工具：`core`（默认）、`all`，或名字与通配，如 `core,workflow_*`；其余的用 `find_tools` 找（见 [agent 看到哪些工具](#agent-看到哪些工具)） |
 | `CORTEXDB_GRPC_ADDR` | 服务端监听地址（默认 `127.0.0.1:47821`） |
 | `CORTEXDB_TLS_CERT` / `CORTEXDB_TLS_KEY` | 服务端：PEM 证书和私钥；设置后两个端口都走 TLS |
 | `CORTEXDB_ALLOW_NO_AUTH` | 服务端：`1` 允许在没有 token 和 key 时监听环回以外的地址（默认关闭） |

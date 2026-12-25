@@ -9,6 +9,8 @@ Never add a co-author. No `Co-authored-by` trailer on commits, merge requests, p
 
 CortexDB is a pure-Go, single-file AI memory and knowledge graph library built on SQLite.
 
+Agents are shown 17 everyday tools by default. A tool named in this skill that is not in your list is still there: find it with `find_tools`, then run it by name with `call_read_tool`, or `call_write_tool` if it changes anything. `CORTEXDB_TOOLS=all` (or `serve --tools all`) lists them all.
+
 ## Current Architecture
 
 Use the right layer:

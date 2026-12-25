@@ -718,6 +718,16 @@ server := db.NewMCPServer(cortexdb.MCPServerOptions{})  // MCP server
 
 Tool groups (100+ tools, same names in-process and over MCP): GraphRAG (`ingest_document`, `search_text`, `build_context`, `expand_graph`, `search_paths`, `find_nodes`, `delete_document_graph`), unified retrieval (`cortex_query`), knowledge/memory (`knowledge_save`, `memory_search`, …), KnowledgeMemory (`knowledge_memory_recall`, `_reflect`, `_consolidate`, `extract_conversation`), KG (`knowledge_graph_query`, `_shacl_validate`, `apply_inference`), ontology (`ontology_save`, `ontology_history`, `ontology_action_apply`, `object_set_resolve`), history (`graph_history`, `knowledge_graph_history`), media (`ingest_media`, `search_media`), imported tables (`imported_tables_list`, `_describe`, `_query`), and maintenance (`vector_dimension_repair`, `sweep_expired`). The `cortexdb-mcp-stdio` binary adds `render_graph_html` (an interactive knowledge-graph view), `serve_graph_3d`, `side_graph_*`, `import_agent_memory`, the import tools (`importflow_plan`, `importflow_run`, `importflow_ddl_plan`, `importflow_ddl_plan_ai`; in shared-brain mode `cortexdb-grpc` serves them), and `global_search` / `build_community_hierarchy` (in shared-brain mode `cortexdb-grpc` serves them with no model; there `global_search` never builds, and a confined key is refused both); `db.NewMCPServer` serves the facade's tools only. `memoryflow`/`graphflow`/`importflow`/`connector` expose their own toolboxes too.
 
+### Which tools an agent is shown
+
+`cortexdb serve` lists 17 everyday tools (recall, saving and reading memories and knowledge, the graph queries, standing rules, feedback) and three that reach all the others, so a session does not start with some 45,000 tokens of tool definitions:
+
+- `find_tools` searches the whole catalogue. `query` is a few words for what you want to do; `names` describes exactly those tools; with neither it names every tool.
+- `call_read_tool` runs a tool by name and refuses one that changes anything.
+- `call_write_tool` runs the rest.
+
+Nothing is removed. A tool that is not listed still answers to its own name where the host allows calling it, and `cortexdb tool` reaches all of them. A key's permissions apply to the tool that runs, however it was reached. Choose the list with `CORTEXDB_TOOLS` or `cortexdb serve --tools`: `core` (the default), `all` for every tool, or names and patterns, as in `core,workflow_*,ontology_get`. `db.NewMCPServer` in your own program lists everything.
+
 ### Command line
 
 `cortexdb` is the command line: `go install github.com/liliang-cn/cortexdb/v2/cmd/cortexdb@latest`, or the `cortexdb-<os>-<arch>` asset of a release. Every MCP tool is callable from a shell, through the same server `cortexdb serve` runs, so the list, the schemas and, on a shared brain, the key's refusals are the ones an agent gets:
@@ -1325,6 +1335,7 @@ Haiku runs on Claude Code's own model access, so no API key is needed. Language:
 | `CORTEXDB_PATH` | Database file (default `~/.cortexdb/cortexdb.db`) |
 | `CORTEXDB_REMOTE` | Use a shared `cortexdb-grpc` at `host:port` (plaintext) or `https://host` (TLS, behind a proxy) instead of a local file |
 | `CORTEXDB_GRPC_TOKEN` | Bearer token for that server |
+| `CORTEXDB_TOOLS` | Tools `cortexdb serve` lists: `core` (default), `all`, or names and patterns such as `core,workflow_*`; the rest stay reachable through `find_tools` (see [Which tools an agent is shown](#which-tools-an-agent-is-shown)) |
 | `CORTEXDB_GRPC_ADDR` | Server listen address (default `127.0.0.1:47821`) |
 | `CORTEXDB_TLS_CERT` / `CORTEXDB_TLS_KEY` | Server: PEM certificate and key; both ports then serve TLS |
 | `CORTEXDB_ALLOW_NO_AUTH` | Server: `1` lets it listen past loopback with no token and no keys (default off) |
