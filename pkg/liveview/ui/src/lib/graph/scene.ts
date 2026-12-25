@@ -174,7 +174,7 @@ const sizeOf = (degree: number) => 2.4 + Math.min(7, Math.sqrt(degree) * 1.15);
 /** Dependency-free handle on the library's chained instance. */
 type Chain = ReturnType<typeof makeGraph>;
 function makeGraph(el: HTMLElement) {
-  return ForceGraph3D()(el);
+  return new ForceGraph3D(el);
 }
 
 export class GraphScene {
