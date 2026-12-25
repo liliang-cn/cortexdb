@@ -113,24 +113,20 @@ func (c *brainCopy) answer(ctx context.Context, name, args, why string) (*rpcv1.
 		return nil, false
 	}
 	c.swapMu.RLock()
+	defer c.swapMu.RUnlock()
 	state := c.state()
 	if !state.Full {
-		c.swapMu.RUnlock()
 		return nil, false
 	}
 	db, err := c.openExisting(state)
-	c.swapMu.RUnlock()
 	if errors.Is(err, os.ErrNotExist) {
 		// Another process may have atomically swapped copy.json and removed
 		// the previous file right after we read state; reload once.
-		c.swapMu.RLock()
 		state = c.state()
 		if !state.Full {
-			c.swapMu.RUnlock()
 			return nil, false
 		}
 		db, err = c.openExisting(state)
-		c.swapMu.RUnlock()
 	}
 	if err != nil {
 		log.Printf("cortexdb: the copy of the brain cannot be opened: %v", err)
@@ -169,6 +165,8 @@ func (c *brainCopy) answer(ctx context.Context, name, args, why string) (*rpcv1.
 // apply puts a save that waits for the brain into the copy, so that it can be
 // found meanwhile.
 func (c *brainCopy) apply(ctx context.Context, name, args string) {
+	c.swapMu.RLock()
+	defer c.swapMu.RUnlock()
 	state := c.state()
 	if !state.Full {
 		return
@@ -190,6 +188,8 @@ func (c *brainCopy) refreshOne(ctx context.Context, brain rpcv1.ToolsServiceClie
 	if brain == nil || strings.TrimSpace(id) == "" {
 		return nil
 	}
+	c.swapMu.RLock()
+	defer c.swapMu.RUnlock()
 	state := c.state()
 	if !state.Full {
 		return nil
@@ -215,9 +215,11 @@ func (c *brainCopy) refreshOne(ctx context.Context, brain rpcv1.ToolsServiceClie
 // refused stops copying. What an earlier key, or the same one before it was
 // revoked or confined, had read is not left on the disk.
 func (c *brainCopy) refused(err error) {
+	c.swapMu.Lock()
 	c.off = true
 	_ = os.Remove(c.statePath())
 	c.removeOldCopies("")
+	c.swapMu.Unlock()
 	log.Printf("cortexdb: no copy of the brain is kept on this machine, its key may not read all of it: %v", err)
 }
 
