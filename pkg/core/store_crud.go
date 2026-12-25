@@ -271,18 +271,7 @@ func (s *SQLiteStore) UpsertBatch(ctx context.Context, embs []*Embedding) error 
 		return wrapError("upsert_batch", fmt.Errorf("failed to resolve collections: %w", err))
 	}
 
-	// Prepare statement
-	stmt, err := tx.PrepareContext(ctx, upsertEmbeddingSQL)
-	if err != nil {
-		return wrapError("upsert_batch", fmt.Errorf("failed to prepare statement: %w", err))
-	}
-	defer func() {
-		if closeErr := stmt.Close(); closeErr != nil {
-			s.logger.Warn("failed to close statement during batch upsert", "error", closeErr)
-		}
-	}()
-
-	// Execute for each embedding
+	rows := make([]embeddingRow, 0, len(embs))
 	for i, emb := range embs {
 		if err := encoding.ValidateEmbedding(emb.Vector, s.config.VectorDim); err != nil {
 			return wrapError("upsert_batch", fmt.Errorf("invalid embedding at index %d: %w", i, err))
@@ -329,10 +318,13 @@ func (s *SQLiteStore) UpsertBatch(ctx context.Context, embs []*Embedding) error 
 			docID.Valid = true
 		}
 
-		_, err = stmt.ExecContext(ctx, emb.ID, collectionID, vectorBytes, emb.Content, docID, metadataJSON, aclJSON)
-		if err != nil {
-			return wrapError("upsert_batch", fmt.Errorf("failed to insert embedding at index %d: %w", i, err))
-		}
+		rows = append(rows, embeddingRow{
+			args:  [7]any{emb.ID, collectionID, vectorBytes, emb.Content, docID, metadataJSON, aclJSON},
+			bytes: len(vectorBytes) + len(emb.Content) + len(metadataJSON) + len(aclJSON),
+		})
+	}
+	if err := upsertEmbeddingRows(ctx, tx, rows); err != nil {
+		return wrapError("upsert_batch", err)
 	}
 
 	hasMem := s.hasMemoryIndex()

@@ -83,23 +83,27 @@ func TestTheKeywordFloorCountsTermsThroughTheTrigramIndex(t *testing.T) {
 	}
 }
 
-// A question the trigram index cannot count exactly or cheaply is counted by
-// the scan, as before: a term under three characters, more terms than
-// trigramCountMax, and a store without the index.
-func TestTheKeywordFloorScansWhatTheTrigramIndexCannotCount(t *testing.T) {
+// Each term is counted where it can be: the ones the indexes know there, and
+// only a word under three characters by the scan. A question of many terms is
+// counted by the index too, and a store without one is scanned.
+func TestTheKeywordFloorScansOnlyWhatTheIndexesCannotCount(t *testing.T) {
 	many := "checkpoint"
-	for i := 0; i < trigramCountMax; i++ {
+	for i := 0; i < 12; i++ {
 		many += fmt.Sprintf(" growing%d", i)
 	}
-	for name, query := range map[string]string{
-		"short term": "is WAL checkpoint ok",
-		"many terms": many,
+	for name, tc := range map[string]struct {
+		query         string
+		trigram, scan int
+	}{
+		"short term": {"is WAL checkpoint ok", 1, 1},
+		"only short": {"ok", 0, 1},
+		"many terms": {many, 1, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			db := openSQLiteLexical(t)
 			saveTrigramFloorDocs(t, db)
-			if r := searchCountingStages(t, db, query); r.trigram != 0 || r.scan != 1 {
-				t.Fatalf("%q: df-trigram ran %d times, df-scan %d, want 0 and 1", query, r.trigram, r.scan)
+			if r := searchCountingStages(t, db, tc.query); r.trigram != tc.trigram || r.scan != tc.scan {
+				t.Fatalf("%q: df-trigram ran %d times, df-scan %d, want %d and %d", tc.query, r.trigram, r.scan, tc.trigram, tc.scan)
 			}
 		})
 	}
@@ -122,7 +126,18 @@ func TestTrigramCountsEqualTheScan(t *testing.T) {
 	db := openSQLiteLexical(t)
 	saveTrigramFloorDocs(t, db)
 	ctx := context.Background()
-	patterns := []string{"checkpoint", "größe", "GRÖSSE", "wal", "nowhere"}
+	for id, body := range map[string]string{
+		"zh":    "检查点让日志变小，数据库的检查点每天运行一次。",
+		"ja":    "データベースのチェックポイント",
+		"ko":    "데이터베이스 체크포인트",
+		"quote": `the "wal" file; GRÖSSE and ÜBER in capitals`,
+	} {
+		if _, err := db.SaveKnowledge(ctx, KnowledgeSaveRequest{KnowledgeID: id, Content: body, Collection: "kb"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	patterns := []string{"checkpoint", "größe", "GRÖSSE", "über", "wal", "nowhere", "the", `e "w`,
+		"检查", "数据", "查点", "日志变", "数据库", "没有", "ック", "ベース", "데이", "체크포"}
 	for _, collection := range []string{"kb", ""} {
 		from, where, args := "embeddings e", "", []any(nil)
 		if collection != "" {
@@ -132,7 +147,7 @@ func TestTrigramCountsEqualTheScan(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, ok, err := db.chunkStatsByTrigrams(ctx, collection, patterns)
+		got, ok, err := db.chunkStatsByIndex(ctx, collection, patterns)
 		if err != nil || !ok {
 			t.Fatalf("collection %q: ok %v, err %v", collection, ok, err)
 		}
@@ -149,11 +164,11 @@ func TestAWildcardPatternIsLeftToTheScan(t *testing.T) {
 	db := openSQLiteLexical(t)
 	saveTrigramFloorDocs(t, db)
 	for _, p := range []string{"100%", "wal_checkpoint", `back\slash`} {
-		if _, ok, err := db.chunkStatsByTrigrams(context.Background(), "kb", []string{"checkpoint", p}); ok || err != nil {
+		if _, ok, err := db.chunkStatsByIndex(context.Background(), "kb", []string{"checkpoint", p}); ok || err != nil {
 			t.Errorf("%q: counted by the index (ok %v, err %v)", p, ok, err)
 		}
 	}
-	if trigramCountable(nil) {
+	if trigramPattern("") {
 		t.Error("no pattern: nothing to count by the index")
 	}
 }
@@ -165,31 +180,35 @@ func TestTrigramCountsThatCannotBeReadFail(t *testing.T) {
 	if _, err := db.SQL().Exec(`ALTER TABLE collections RENAME TO collections_hidden`); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := db.chunkStatsByTrigrams(context.Background(), "kb", []string{"checkpoint"}); err == nil || !strings.Contains(err.Error(), "count term frequencies") {
+	if _, _, err := db.chunkStatsByIndex(context.Background(), "kb", []string{"checkpoint"}); err == nil || !strings.Contains(err.Error(), "count term frequencies") {
 		t.Fatalf("err %v, want the count's error", err)
 	}
 }
 
-// A term common enough that counting it through the index would cost more
-// than the scan sends the whole question to the scan.
-func TestACommonTermIsLeftToTheScan(t *testing.T) {
+// An accented term is asked with LIKE, which reads each row it finds, so one
+// in many chunks is left to the scan. A term MATCH can count stays on the
+// index however common it is.
+func TestACommonAccentedTermIsLeftToTheScan(t *testing.T) {
 	db := openSQLiteLexical(t)
 	saveTrigramFloorDocs(t, db)
 	ctx := context.Background()
-	if common, err := db.anyTrigramPatternCommon(ctx, []string{"checkpoint", "wal"}, 3); err != nil || !common {
+	if common, err := db.anyTrigramPatternCommon(ctx, "chunks_fts_cjk", []string{"checkpoint", "wal"}, 3); err != nil || !common {
 		t.Fatalf("checkpoint in 3 chunks, limit 3: common %v, err %v", common, err)
 	}
-	if common, err := db.anyTrigramPatternCommon(ctx, []string{"checkpoint", "wal"}, 4); err != nil || common {
+	if common, err := db.anyTrigramPatternCommon(ctx, "chunks_fts_cjk", []string{"checkpoint", "wal"}, 4); err != nil || common {
 		t.Fatalf("limit 4: common %v, err %v", common, err)
 	}
 	// Past trigramCommonFloor rows, a term in every chunk is common.
 	for i := 0; i < trigramCommonFloor; i++ {
-		if _, err := db.SaveKnowledge(ctx, KnowledgeSaveRequest{KnowledgeID: fmt.Sprintf("bulk-%d", i), Content: fmt.Sprintf("checkpoint note %d", i), Collection: "kb"}); err != nil {
+		if _, err := db.SaveKnowledge(ctx, KnowledgeSaveRequest{KnowledgeID: fmt.Sprintf("bulk-%d", i), Content: fmt.Sprintf("checkpoint größe note %d", i), Collection: "kb"}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if r := searchCountingStages(t, db, "why does the WAL checkpoint file keep growing"); r.trigram != 0 || r.scan != 1 {
-		t.Fatalf("df-trigram ran %d times, df-scan %d, want 0 and 1", r.trigram, r.scan)
+	if r := searchCountingStages(t, db, "why does the WAL checkpoint file keep growing"); r.trigram != 1 || r.scan != 0 {
+		t.Fatalf("checkpoint: df-trigram ran %d times, df-scan %d, want 1 and 0", r.trigram, r.scan)
+	}
+	if r := searchCountingStages(t, db, "checkpoint größe"); r.trigram != 0 || r.scan != 1 {
+		t.Fatalf("größe: df-trigram ran %d times, df-scan %d, want 0 and 1", r.trigram, r.scan)
 	}
 }
 
@@ -201,17 +220,18 @@ func TestTrigramProbesThatCannotBeReadFail(t *testing.T) {
 	if _, err := db.SQL().Exec(`ALTER TABLE embeddings RENAME COLUMN content TO content_hidden`); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := db.chunkStatsByTrigrams(context.Background(), "kb", []string{"checkpoint"}); err == nil || !strings.Contains(err.Error(), "probe term frequencies") {
+	if _, _, err := db.chunkStatsByIndex(context.Background(), "kb", []string{"größe"}); err == nil || !strings.Contains(err.Error(), "probe term frequencies") {
 		t.Fatalf("err %v, want the probe's error", err)
 	}
 }
 
-// A count in a collection reads the chunks the trigram index names, by rowid,
-// not every chunk of the collection.
+// A count in a collection checks the rows the text index names in the
+// collection index, one by one, and reads no chunk.
 func TestTrigramCountInCollectionReadsTheIndexedRows(t *testing.T) {
 	db := openSQLiteLexical(t)
 	saveTrigramFloorDocs(t, db)
-	rows, err := db.SQL().Query(`EXPLAIN QUERY PLAN `+trigramCountInCollection, "kb", "%checkpoint%")
+	query, arg, _ := chunkTextIndexes.rowsHolding("checkpoint")
+	rows, err := db.SQL().Query(`EXPLAIN QUERY PLAN `+chunkCountInCollection(query), arg, "kb")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +245,7 @@ func TestTrigramCountInCollectionReadsTheIndexedRows(t *testing.T) {
 		}
 		plan.WriteString(detail + "\n")
 	}
-	if p := plan.String(); strings.Contains(p, "idx_embeddings_collection_id") || !strings.Contains(p, "INTEGER PRIMARY KEY") {
-		t.Fatalf("plan:\n%s\nwant embeddings read by rowid, not by the collection index", p)
+	if p := plan.String(); !strings.Contains(p, "COVERING INDEX idx_embeddings_collection_id (collection_id=? AND rowid=?)") {
+		t.Fatalf("plan:\n%s\nwant each row checked in the collection index", p)
 	}
 }

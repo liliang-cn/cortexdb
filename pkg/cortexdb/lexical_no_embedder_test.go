@@ -165,12 +165,12 @@ func TestMemoryBucketStatsCacheAndTrigramCountMatchScan(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tri, indexed, err := db.memoryStatsByTrigrams(ctx, bucketID, patterns)
+	tri, indexed, err := db.memoryStatsByIndex(ctx, bucketID, patterns, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !indexed {
-		t.Fatal("expected memoryStatsByTrigrams to use messages_fts_cjk")
+		t.Fatal("expected memoryStatsByIndex to use messages_fts_cjk")
 	}
 	if tri.n != want.n || tri.df["failover"] != want.df["failover"] || tri.df["quorum"] != want.df["quorum"] {
 		t.Fatalf("trigram stats %+v != scan stats %+v", tri, want)

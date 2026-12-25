@@ -602,14 +602,14 @@ func (db *DB) scanCorpusStats(ctx context.Context, column, from, where string, w
 // counts those over its candidates (see searchMemoryCJK).
 func (db *DB) memoryBucketStatsFor(ctx context.Context, bucketID string, patterns []string) (memoryBucketStats, error) {
 	return db.cachedMemoryStatsFor(ctx, bucketID, patterns, func(missing []string, needMeta bool) (memoryBucketStats, error) {
-		if len(missing) > 0 {
-			stats, indexed, err := db.memoryStatsByTrigramsWithMeta(ctx, bucketID, missing, needMeta)
-			if err != nil || indexed {
-				return stats, err
-			}
-		}
-		defer observability.Time(ctx, "memory-df-scan")()
-		return db.scanCorpusStats(ctx, "content", "messages", "session_id = ?", []any{bucketID}, missing)
+		return db.countByIndexThenScan(ctx, memoryTextIndexes, missing,
+			func(indexed []string) (corpusStats, bool, error) {
+				return db.memoryStatsByIndex(ctx, bucketID, indexed, needMeta)
+			},
+			func(rest []string) (corpusStats, error) {
+				defer observability.Time(ctx, "memory-df-scan")()
+				return db.scanCorpusStats(ctx, "content", "messages", "session_id = ?", []any{bucketID}, rest)
+			})
 	})
 }
 
@@ -639,12 +639,14 @@ func (db *DB) chunkRarityScorer(ctx context.Context, collection string, q rarity
 		return newRarityScorer(q, stats.df, stats.n), nil
 	}
 	stats, err := db.cachedChunkStatsFor(ctx, collection, q.patterns(), func(patterns []string) (corpusStats, error) {
-		stats, indexed, err := db.chunkStatsByTrigrams(ctx, collection, patterns)
-		if err != nil || indexed {
-			return stats, err
-		}
-		defer observability.Time(ctx, "df-scan")()
-		return db.scanCorpusStats(ctx, "e.content", from, where, args, patterns)
+		return db.countByIndexThenScan(ctx, chunkTextIndexes, patterns,
+			func(indexed []string) (corpusStats, bool, error) {
+				return db.chunkStatsByIndex(ctx, collection, indexed)
+			},
+			func(rest []string) (corpusStats, error) {
+				defer observability.Time(ctx, "df-scan")()
+				return db.scanCorpusStats(ctx, "e.content", from, where, args, rest)
+			})
 	})
 	if err != nil {
 		return nil, err
