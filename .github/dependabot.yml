@@ -23,3 +23,11 @@ updates:
     schedule: { interval: weekly }
     groups:
       npm: { patterns: ["*"], update-types: [minor, patch] }
+    # The DeepSeek Harness packages accept only patch releases of these two
+    # (~4.0.4, ~3.18.4); a newer one makes npm ci fail in dsh-cortexdb-memory.
+    # Raise them by hand, together with the dsh-* packages.
+    ignore:
+      - dependency-name: "@deepseek-ai/cordis"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "@deepseek-ai/schemastery"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
