@@ -2,7 +2,9 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [2.188.3] - 2026-12-25
+
+v2.188.1 and v2.188.2 were tagged but not published. This release has everything listed under them.
 
 ### Performance
 
@@ -12,7 +14,7 @@ All notable changes to this project will be documented in this file.
 
 ## [2.188.2] - 2026-12-25
 
-v2.188.1 was tagged but never published: its release stopped at a failing plugin check. This release has everything listed under it.
+Tagged but not published; its changes are in v2.188.3, with those of v2.188.1, whose release stopped at a failing plugin check.
 
 ### Fixed
 
