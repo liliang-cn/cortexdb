@@ -134,6 +134,19 @@ func (s *SQLiteStore) HybridSearch(ctx context.Context, vectorQuery []float32, t
 				ORDER BY rank
 				LIMIT ?
 			`
+			if collectionClause == "" {
+				// Every match is wanted, so none has to be looked up in
+				// embeddings, which the triggers keep the index equal to. The
+				// "+" has SQLite sort the ranks itself: FTS5's own sorted
+				// query is slower.
+				ftsQuery = `
+					SELECT rowid, rank
+					FROM ` + index + `
+					WHERE ` + index + ` MATCH ?
+					ORDER BY +rank
+					LIMIT ?
+				`
+			}
 			ftsArgs = append(ftsArgs, match)
 			if match == "" {
 				// Nothing indexable to search for, so there is no keyword arm

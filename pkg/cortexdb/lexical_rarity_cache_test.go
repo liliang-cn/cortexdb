@@ -17,16 +17,16 @@ func forgetChunkStats(db *DB) {
 	db.chunkStats.sets = map[int64]*cachedChunkStats{}
 }
 
-// A question the trigram index cannot count is counted by the scan of the
-// collection once; asked again over the same chunks, its counts are served
+// A question is counted once, by the text indexes and, for the words they
+// cannot count, by the scan of the collection; asked again over the same chunks, its counts are served
 // as they were, with the same rows and scores.
 func TestARepeatedQuestionIsNotCountedAgain(t *testing.T) {
 	db := openSQLiteLexical(t)
 	saveTrigramFloorDocs(t, db)
 	for _, query := range []string{"is WAL checkpoint ok", "why does the WAL checkpoint file keep growing"} {
 		first := searchCountingStages(t, db, query)
-		if first.trigram+first.scan != 1 {
-			t.Fatalf("%q: first question counted %d times by the index and %d by the scan, want once", query, first.trigram, first.scan)
+		if first.trigram != 1 || first.scan > 1 {
+			t.Fatalf("%q: first question counted %d times by the index and %d by the scan, want once by the index and at most once by the scan", query, first.trigram, first.scan)
 		}
 		again := searchCountingStages(t, db, query)
 		if again.trigram != 0 || again.scan != 0 {

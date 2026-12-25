@@ -1213,8 +1213,18 @@ func (g *GraphStore) pruneCutoff(ctx context.Context, q rowQuerier, retention Ch
 		if !g.isPostgres() {
 			limit = time.Now().Add(-retention.MaxAge).UTC().Format("2006-01-02T15:04:05.000Z")
 		}
-		if err := q.QueryRowContext(ctx, g.dialect.Rebind(`SELECT MAX(seq) FROM change_log WHERE at < ?`), limit).Scan(&bound); err != nil {
+		// Nothing indexes "at", so MAX(seq) reads the whole log, the states of
+		// every event with it. The oldest event tells whether there is anything
+		// to find: seq follows the clock, and an event stamped out of order by
+		// a clock set back is pruned once the oldest is due.
+		var due sql.NullBool
+		if err := q.QueryRowContext(ctx, g.dialect.Rebind(`SELECT at < ? FROM change_log ORDER BY seq LIMIT 1`), limit).Scan(&due); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return 0, 0, err
+		}
+		if due.Bool {
+			if err := q.QueryRowContext(ctx, g.dialect.Rebind(`SELECT MAX(seq) FROM change_log WHERE at < ?`), limit).Scan(&bound); err != nil {
+				return 0, 0, err
+			}
 		}
 		if bound.Valid && bound.Int64 > cutoff {
 			cutoff = bound.Int64

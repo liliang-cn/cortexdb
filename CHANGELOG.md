@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Performance
+
+- **Search without an embedder is faster, with the same results.** On 901 real Markdown files (11,809 chunks), `knowledge_search` takes about half the time. A question's words are counted by the text indexes instead of a scan of every chunk; only words of one or two letters are still scanned for. Memory search counts the same way.
+- **Chunks are written many to a statement**, so SQLite no longer flushes and merges the full-text indexes once per chunk.
+- **Opening a SQLite store no longer reads the whole change log** when none of it is old enough to prune.
+
 ## [2.188.2] - 2026-12-25
 
 v2.188.1 was tagged but never published: its release stopped at a failing plugin check. This release has everything listed under it.
