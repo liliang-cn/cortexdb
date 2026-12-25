@@ -17,7 +17,7 @@ tonic-prost = "0.14"
 # managed-server feature deps
 tokio = { version = "1", features = ["process", "fs", "io-util", "time"], optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"], optional = true }
-sha2 = { version = "0.10", optional = true }
+sha2 = { version = "0.11", optional = true }
 hex = { version = "0.4", optional = true }
 dirs = { version = "6", optional = true }
 rand = { version = "0.10", optional = true }
