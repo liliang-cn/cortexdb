@@ -126,7 +126,7 @@ impl Sidecar {
         let port = pick_free_port()?;
         let addr = format!("127.0.0.1:{port}");
         let token: String = {
-            use rand::Rng;
+            use rand::RngExt;
             let mut rng = rand::rng();
             (0..32)
                 .map(|_| rng.sample(rand::distr::Alphanumeric) as char)
