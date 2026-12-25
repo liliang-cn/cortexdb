@@ -55,8 +55,8 @@ const perDocTarget = "Car car engine hums along nicely today."
 
 // For fusion: ranked by vectors, the synonym chunk, the target, two chunks of
 // another document, then the keyword chunk; ranked by keywords, the keyword
-// chunk, then the target. Fused, the target ranks first (1/62 + 1/62 against
-// the keyword chunk's 1/61 + 1/65).
+// chunk, then the target. Fused, the target ranks first: close behind the
+// synonym chunk by vectors, and in the keyword list, which that one is not.
 var fusionSentences = []string{
 	"Automobile motor hums along nicely today.",
 	perDocTarget,

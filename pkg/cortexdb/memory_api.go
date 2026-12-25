@@ -874,6 +874,7 @@ func (db *DB) SearchMemoryForCaller(ctx context.Context, tool string, req Memory
 	if err != nil || resp == nil {
 		return resp, err
 	}
+	resp.Results = db.applyMemoryMarks(ctx, resp.Query, resp.Results)
 	rreq := KnowledgeMemoryRecallRequest{Query: req.Query, Project: req.Project, DisableKnowledge: true}
 	rresp := &KnowledgeMemoryRecallResponse{
 		Query: resp.Query, MemoryPlan: resp.Plan, MemoryDecision: resp.Decision,

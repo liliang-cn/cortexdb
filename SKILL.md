@@ -902,7 +902,7 @@ lexical hash vector and the write still goes through. A search hit names the
 objects its chunks mention whatever their object type, in auto mode as well as
 graph mode; an explicit lexical mode or `disable_graph` still leaves the graph
 untouched. Hybrid results carry each retriever's score and rank beside the
-fused score, which is a reciprocal-rank value that is right to order by and
+fused score, which is relative to the other results: right to order by and
 wrong to read.
 
 Known limitation: `modify_object` does not rewrite a node's stored display

@@ -2,7 +2,9 @@ package cortexdb
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -34,7 +36,7 @@ func TestFusedChunksKeepEachRetrieversScoreAndRank(t *testing.T) {
 		byID[c.ID] = c
 	}
 
-	// b is in both lists and fuses highest. Its component scores are the ones
+	// b is in both lists. Its component scores are the ones
 	// each list gave it, and its ranks are its positions in each list.
 	b := byID["b"]
 	if b.VectorScore != 0.40 || b.LexicalScore != 7.5 {
@@ -53,13 +55,14 @@ func TestFusedChunksKeepEachRetrieversScoreAndRank(t *testing.T) {
 	if a.LexicalRank != 0 {
 		t.Fatalf("a was never in the lexical list but carries lexical rank %d", a.LexicalRank)
 	}
-	// The fused score is still the RRF value: nothing about ordering changed.
-	if fused[0].ID != "b" {
-		t.Fatalf("fusion order changed: %v", ids(fused))
+	// The vector search is sure of a and not of b, so a leads; c is only the
+	// keyword list's last.
+	if got := ids(fused); !slices.Equal(got, []string{"a", "b", "c"}) {
+		t.Fatalf("fused order %v, want a b c", got)
 	}
-	wantB := 1.0/(hybridRRFK+2) + 1.0/(hybridRRFK+1)
+	wantB := keywordShare // the vector list's last, the keyword list's first
 	if diff := b.Score - wantB; diff > 1e-12 || diff < -1e-12 {
-		t.Fatalf("b's fused score = %v, want the RRF sum %v", b.Score, wantB)
+		t.Fatalf("b's fused score = %v, want %v", b.Score, wantB)
 	}
 }
 
@@ -141,5 +144,28 @@ func TestABareKeywordPutsTheChunksThatContainItFirst(t *testing.T) {
 		if fused[i].Score >= fused[i-1].Score {
 			t.Fatalf("score %d (%v) is not below score %d (%v)", i, fused[i].Score, i-1, fused[i-1].Score)
 		}
+	}
+}
+
+// Fused by rank, a chunk near the end of both lists passed the one the vector
+// search was sure of: 1/68 + 1/68 against 1/61. By score it stays first, and
+// between two the vector search cannot tell apart, the words decide.
+func TestFusionKeepsAClearLeadAndLetsWordsSettleACloseOne(t *testing.T) {
+	list := func(prefix string, top float64) []GraphRAGChunkResult {
+		out := []GraphRAGChunkResult{{ID: prefix + "0", Score: top}}
+		for i := 1; i < 7; i++ {
+			out = append(out, GraphRAGChunkResult{ID: fmt.Sprint(prefix, i), Score: 0.5 - float64(i)/100})
+		}
+		return append(out, GraphRAGChunkResult{ID: "both", Score: 0.42})
+	}
+	if got := fuseHybridChunks(list("v", 0.9), list("l", 0.9), 0); got[0].ID != "v0" {
+		t.Errorf("first is %s, want the vector search's clear winner", got[0].ID)
+	}
+	vector := []GraphRAGChunkResult{{ID: "a", Score: 0.80}, {ID: "b", Score: 0.79}, {ID: "z", Score: 0.60}}
+	if got := fuseHybridChunks(vector, []GraphRAGChunkResult{{ID: "b", Score: 1}, {ID: "z", Score: 0.9}}, 0); got[0].ID != "b" {
+		t.Errorf("first is %s, want the one the words name too", got[0].ID)
+	}
+	if got := fuseHybridChunks(nil, vector, 2); len(got) != 2 || got[0].ID != "a" {
+		t.Errorf("one list alone changed its order: %v", ids(got))
 	}
 }

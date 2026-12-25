@@ -164,6 +164,7 @@ func (db *DB) ensureRecallLog(ctx context.Context) error {
 			ts_ms BIGINT NOT NULL,
 			PRIMARY KEY (recall_id, record_id)
 		)`,
+		`CREATE INDEX IF NOT EXISTS idx_recall_feedback_record ON recall_feedback(record_id)`,
 	}
 	for _, stmt := range stmts {
 		if _, err := db.exec(ctx, stmt); err != nil {

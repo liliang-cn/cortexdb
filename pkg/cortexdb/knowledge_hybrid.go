@@ -10,12 +10,13 @@ import (
 	"github.com/liliang-cn/cortexdb/v2/pkg/observability"
 )
 
-// hybridRRFK is the reciprocal-rank-fusion constant. 60 is the widely-used
+// hybridRRFK is the reciprocal-rank-fusion constant memory search fuses with,
+// and what settles a tie here. 60 is the widely-used
 // default from the original RRF paper; larger values flatten the rank weighting.
 const hybridRRFK = 60.0
 
 // searchKnowledgeHybrid runs vector and lexical retrieval and fuses their chunk
-// rankings with reciprocal rank fusion, so exact-keyword hits (BM25) and
+// rankings by their scores, so exact-keyword hits (BM25) and
 // semantic hits (vector) reinforce each other instead of one path silently
 // losing the matches the other would have found. If one path errors, the other
 // is used alone; only if both fail does it return an error.
@@ -95,7 +96,7 @@ func (db *DB) searchKnowledgeHybrid(ctx context.Context, query string, opts Grap
 		Context:  buildGraphRAGContext(fused),
 	}
 	out.Decision.EffectiveMode = RetrievalModeHybrid
-	out.Decision.Reason = "auto used hybrid retrieval (vector + lexical RRF fusion) because an embedder is available"
+	out.Decision.Reason = "auto used hybrid retrieval (vector + lexical, fused by score) because an embedder is available"
 	// Widened here too, because an option that works on one retrieval path and
 	// is quietly ignored on another is worse than not having it: the caller
 	// sets ChunkWindow, reads a fragment back, and has no way to tell whether
@@ -117,53 +118,94 @@ func (db *DB) packHybridPath(ctx context.Context, res *GraphRAGQueryResult, opts
 	return res, nil
 }
 
-// fuseHybridChunks merges the two ranked lists by reciprocal rank fusion: a
-// chunk accrues 1/(k+rank) from every list it appears in, so chunks ranked high
-// by either retriever — and especially by both — rise to the top. The fused
-// value replaces Chunk.Score; what each retriever thought is kept beside it as
-// VectorScore/VectorRank and LexicalScore/LexicalRank, because the fused value
-// is the right thing to order by and the wrong thing to read. Returns at most
-// topK chunks (0 = all).
+// keywordShare is the keyword search's say in the fused ranking, the vector
+// search having the rest, and keywordPresence the part of it that a chunk gets
+// for being in the keyword list at all, its place there deciding the rest.
+//
+// Measured with both built-in models on LoCoMo (1,536 questions about
+// conversations) and with the multilingual one on MIRACL's Chinese set (200).
+// Fusing by rank with equal shares, as this did, put a right passage first for
+// 33.2%, 30.9% and 30.5% of the questions, and this for 34.0%, 33.4% and
+// 43.0%, with recall@5 up 1.7, 1.8 and 13.1 points. A larger share helps the
+// first two a little further and costs the Chinese set, where words are the
+// weak half.
+const (
+	keywordShare    = 0.35
+	keywordPresence = 0.3
+)
+
+// fuseHybridChunks merges the two ranked lists by score. Each list's scores
+// are stretched over 0 to 1, since a cosine and a keyword score, and the
+// cosines of two models, are on scales of their own, and a chunk gets its
+// share of each list it is in. So a chunk far ahead in one list stays ahead,
+// which its rank alone cannot say: by rank, one that both searches found near
+// the end of their lists used to pass the one the vector search was sure of.
+//
+// The fused value replaces Chunk.Score; what each retriever thought is kept
+// beside it as VectorScore/VectorRank and LexicalScore/LexicalRank, because
+// the fused value is the right thing to order by and the wrong thing to read.
+// Returns at most topK chunks (0 = all).
 func fuseHybridChunks(vector, lexical []GraphRAGChunkResult, topK int) []GraphRAGChunkResult {
 	type agg struct {
 		chunk GraphRAGChunkResult
 		score float64
+		rrf   float64 // settles a tie: the last of a list has 0 from it
 	}
 	byID := make(map[string]*agg)
-	order := make([]string, 0)
-	take := func(c GraphRAGChunkResult) *agg {
+	order := make([]*agg, 0, len(vector)+len(lexical))
+	take := func(c GraphRAGChunkResult, share, rank float64) *agg {
 		a, ok := byID[c.ID]
 		if !ok {
 			a = &agg{chunk: c}
 			byID[c.ID] = a
-			order = append(order, c.ID)
+			order = append(order, a)
 		}
+		a.score += share
+		a.rrf += 1.0 / (hybridRRFK + rank)
 		return a
 	}
-	for rank, c := range vector {
-		a := take(c)
-		a.chunk.VectorScore, a.chunk.VectorRank = c.Score, rank+1
-		a.score += 1.0 / (hybridRRFK + float64(rank+1))
+	stretched := stretchScores(vector)
+	for i, c := range vector {
+		a := take(c, (1-keywordShare)*stretched[i], float64(i+1))
+		a.chunk.VectorScore, a.chunk.VectorRank = c.Score, i+1
 	}
-	for rank, c := range lexical {
-		a := take(c)
-		a.chunk.LexicalScore, a.chunk.LexicalRank = c.Score, rank+1
-		a.score += 1.0 / (hybridRRFK + float64(rank+1))
+	stretched = stretchScores(lexical)
+	for i, c := range lexical {
+		a := take(c, keywordShare*(keywordPresence+(1-keywordPresence)*stretched[i]), float64(i+1))
+		a.chunk.LexicalScore, a.chunk.LexicalRank = c.Score, i+1
 	}
-	aggs := make([]*agg, 0, len(order))
-	for _, id := range order {
-		aggs = append(aggs, byID[id])
-	}
-	sort.SliceStable(aggs, func(i, j int) bool { return aggs[i].score > aggs[j].score })
-
-	out := make([]GraphRAGChunkResult, 0, len(aggs))
-	for i, a := range aggs {
-		if topK > 0 && i >= topK {
-			break
+	sort.SliceStable(order, func(i, j int) bool {
+		if order[i].score != order[j].score {
+			return order[i].score > order[j].score
 		}
-		c := a.chunk
-		c.Score = a.score
-		out = append(out, c)
+		return order[i].rrf > order[j].rrf
+	})
+	if topK > 0 && len(order) > topK {
+		order = order[:topK]
+	}
+	out := make([]GraphRAGChunkResult, 0, len(order))
+	for _, a := range order {
+		a.chunk.Score = a.score
+		out = append(out, a.chunk)
+	}
+	return out
+}
+
+// stretchScores maps a list's scores onto 0 (its lowest) to 1 (its highest).
+func stretchScores(chunks []GraphRAGChunkResult) []float64 {
+	out := make([]float64, len(chunks))
+	if len(chunks) == 0 {
+		return out
+	}
+	lo, hi := chunks[0].Score, chunks[0].Score
+	for _, c := range chunks {
+		lo, hi = min(lo, c.Score), max(hi, c.Score)
+	}
+	for i, c := range chunks {
+		out[i] = 1
+		if hi > lo {
+			out[i] = (c.Score - lo) / (hi - lo)
+		}
 	}
 	return out
 }

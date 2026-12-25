@@ -1318,6 +1318,12 @@ beside the vector and keyword rankings. The tools `recall_log_list`, `recall_log
 noise, and export the marks as recall-eval golden cases (the JSONL format of
 `--recall-eval`). A key with a scope sees and marks only its own recalls.
 
+Marks also change what is recalled. A record marked useful moves up to three
+places forward in a recall, and one marked noise up to three back: most for a
+question in the same words, a little for any other. A mark never adds a record
+to the results or takes one out. A key confined to a scope is affected only by
+its own marks.
+
 The live view reads it at `/recalls`: a timeline of recalls with their explain
 records and a useful/noise mark per hit (standing rules first, in their own
 group), a per-record view (most recalled, never recalled, the queries that

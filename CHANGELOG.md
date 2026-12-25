@@ -7,6 +7,8 @@ All notable changes to this project will be documented in this file.
 ### Changed
 
 - **`cortexdb serve` lists 20 tools instead of about 180.** The definitions of all of them take some 45,000 tokens, which most hosts put in front of every conversation. The everyday tools are listed, and `find_tools`, `call_read_tool` and `call_write_tool` reach the rest. Nothing was removed, and a tool that is not listed still runs by name. `CORTEXDB_TOOLS=all` or `serve --tools all` lists them all again; names and patterns (`core,workflow_*`) work too.
+- **Search with an embedder ranks better.** The vector and keyword results are joined by how good each match is instead of by its place in the list, so a clear best match stays first. With the `multilingual` model, recall in the first ten went from 61.8% to 63.5% on LoCoMo and from 78.8% to 81.9% on 400 questions of 2WikiMultiHopQA, and on the Chinese questions the share with a right passage among them went from 93.5% to 96.5%. A model used on a language it does not know now does more harm: `english` on Chinese went from 67.5% to 62.0%. Search without an embedder is unchanged.
+- **`recall_feedback` marks change the order of later recalls.** A record marked useful moves up to three places forward, one marked noise up to three back, most for a question in the same words. Marks exist only where the recall log is on.
 
 ### Added
 
