@@ -27,6 +27,14 @@ esac
 # \n stays literal (single-quoted) and the JSON parser turns it into newlines.
 directive='<important>You have persistent CortexDB memory through the available CortexDB MCP tools. Use the configured brain (CORTEXDB_REMOTE or CORTEXDB_PATH; default ~/.cortexdb/cortexdb.db) proactively.\n- Before answering from assumptions about past decisions, preferences or project background, call knowledge_memory_recall. Use only relevant returned evidence; unrelated hits do not establish an answer.\n- For relationships such as ownership and dependencies, call graph_schema then graph_cypher_query, expand_graph or SPARQL. A co_occurs edge only means two names appeared together, not ownership, usage or dependency.\n- Save durable preferences, decisions and facts through memory_save or knowledge_save with stable ids and concise content. Preserve corrections and their source.\n- If no relevant evidence is found, say so. If tools are unavailable, skip them.</important>'
 
+# A machine that answered about recall before capture could be offered is asked
+# about it here, once: it is recorded as asked when it goes out.
+offer="$("$(dirname "$0")/cortexdb-capture-offer" 2>/dev/null || true)"
+if [ -n "$offer" ]; then
+  directive="${directive}\n${offer}"
+  "$(dirname "$0")/cortexdb-capture-offer" --asked 2>/dev/null || true
+fi
+
 # With the MCP binary at hand, the directive goes out together with the brain's
 # standing rules (global preferences that hold whatever the prompt) and an index
 # of its most recent memories about the project this session starts in

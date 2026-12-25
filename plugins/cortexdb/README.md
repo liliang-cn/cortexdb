@@ -117,7 +117,7 @@ ${CLAUDE_PLUGIN_ROOT}/bin/cortexdb-mcp.cmd
 | `CORTEXDB_EMBED_MODEL` | `text-embedding-3-small` | Embedding model name (e.g. `embeddinggemma` for a local Ollama). |
 | `CORTEXDB_EMBED_DIM` | `1536` | Embedding dimension — must match the model (e.g. `768` for `embeddinggemma`). |
 | `CORTEXDB_EMBED_API_KEY` | _(unset)_ | API key for the embeddings endpoint (Ollama accepts any value). `OPENAI_API_KEY` is accepted as a fallback. |
-| `CORTEXDB_LLM_BASE_URL` | _(unset)_ | Chat endpoint for **LLM graph distillation**. When set, `/cortexdb-graph` and `/cortexdb-import-memory` use an LLM to extract clean, typed entities and only explicitly-stated relations, instead of the deterministic heuristic (which can surface noisy candidates). A bare Ollama host (`http://localhost:11434`) uses the native `/api/chat` with `think:false` — fast and well-formed for reasoning models like `qwen3.5`; a `/v1` base uses OpenAI-compatible `/chat/completions`. |
+| `CORTEXDB_LLM_BASE_URL` | _(unset)_ | Chat endpoint for **LLM graph distillation** and session capture; `cli://claude` uses your own `claude` command, with no API key. When set, `/cortexdb-graph` and `/cortexdb-import-memory` use an LLM to extract clean, typed entities and only explicitly-stated relations, instead of the deterministic heuristic (which can surface noisy candidates). A bare Ollama host (`http://localhost:11434`) uses the native `/api/chat` with `think:false` — fast and well-formed for reasoning models like `qwen3.5`; a `/v1` base uses OpenAI-compatible `/chat/completions`. |
 | `CORTEXDB_LLM_MODEL` | `qwen3.5` | Chat model for graph distillation. |
 | `CORTEXDB_LLM_API_KEY` | _(unset)_ | Bearer token for the OpenAI-compatible chat path (Ollama needs none). |
 | `CORTEXDB_RERANK_BASE_URL` | _(unset)_ | Cross-encoder **reranker** endpoint. When set, retrieval (SearchKnowledge / GraphRAG / hybrid) reorders candidates with a real cross-encoder before the built-in MMR diversity pass — a semantic upgrade to the default lexical-overlap rerank. Calls the `/rerank` shape shared by Cohere, Jina, vLLM, and Hugging Face TEI, so a local `bge-reranker` via TEI (`http://localhost:8080`) or a hosted reranker both work. |
@@ -235,6 +235,21 @@ Toggle it any time:
 ${CLAUDE_PLUGIN_ROOT}/bin/cortexdb-recall --enable    # turn on
 ${CLAUDE_PLUGIN_ROOT}/bin/cortexdb-recall --disable   # turn off
 ```
+
+## Saving what a session decided (SessionEnd)
+
+When a session ends, `bin/cortexdb-session-end` can have a model read its transcript and save the decisions, facts and preferences in it, so later sessions know them. It needs a model, and is off until there is one:
+
+- **Your own `claude` command.** In Claude Code the plugin asks once whether to turn this on. No API key is needed: Haiku reads the scrubbed transcript through `claude`, one or two calls a session, counted against your plan. The yes covers Claude Code sessions only; Cursor, Codex and Grok sessions are not sent.
+- **Any other model**, for every host: set `CORTEXDB_LLM_BASE_URL` and `CORTEXDB_LLM_MODEL`. It is used in place of the `claude` command.
+
+```bash
+${CLAUDE_PLUGIN_ROOT}/bin/cortexdb-session-end --enable cli://claude          # Haiku
+${CLAUDE_PLUGIN_ROOT}/bin/cortexdb-session-end --enable cli://claude sonnet   # another model
+${CLAUDE_PLUGIN_ROOT}/bin/cortexdb-session-end --disable                      # off, whatever is configured
+```
+
+The answer is kept in `${XDG_CACHE_HOME:-~/.cache}/cortexdb/autocapture`, and `cortexdb doctor` shows it under `capture`. The capture runs in the background after the session has ended and never delays the exit.
 
 ## Memories about files (PreToolUse)
 

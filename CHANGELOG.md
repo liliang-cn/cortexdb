@@ -8,6 +8,10 @@ All notable changes to this project will be documented in this file.
 
 - **`cortexdb serve` lists 20 tools instead of about 180.** The definitions of all of them take some 45,000 tokens, which most hosts put in front of every conversation. The everyday tools are listed, and `find_tools`, `call_read_tool` and `call_write_tool` reach the rest. Nothing was removed, and a tool that is not listed still runs by name. `CORTEXDB_TOOLS=all` or `serve --tools all` lists them all again; names and patterns (`core,workflow_*`) work too.
 
+### Added
+
+- **Session capture with your own `claude` command.** The plugin asks once, in Claude Code only, whether finished sessions may be read by Haiku through the user's `claude` command; no API key is needed. `cortexdb-session-end --enable cli://claude [MODEL]` and `--disable` change the answer, and `cortexdb doctor` reports it under `capture`.
+
 ## [2.188.3] - 2026-12-25
 
 v2.188.1 and v2.188.2 were tagged but not published. This release has everything listed under them.

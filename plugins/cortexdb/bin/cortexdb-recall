@@ -46,6 +46,9 @@ if [ -f "$sentinel" ]; then
 else
   # First run on this machine: have Claude ask the user once, then record it.
   msg="CortexDB auto-recall is installed but not yet configured on this machine. Before answering, ask the user once whether they want CortexDB memories automatically retrieved and injected on every prompt. If they say yes, run: ${self} --enable . If they say no, run: ${self} --disable . Then continue with their request."
+  # The same moment to offer session capture, where there is a model for it.
+  offer="$("$(dirname "$self")/cortexdb-capture-offer" 2>/dev/null || true)"
+  [ -z "$offer" ] || msg="${msg} A second question for the same moment: ${offer}"
   printf '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"%s"}}\n' "$msg"
   exit 0
 fi

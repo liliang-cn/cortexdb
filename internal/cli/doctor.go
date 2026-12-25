@@ -24,6 +24,7 @@ type doctorReport struct {
 	Remote          string `json:"remote,omitempty"`
 	TokenConfigured bool   `json:"token_configured"`
 	AutoRecall      string `json:"auto_recall"`
+	Capture         string `json:"capture"`
 	Status          string `json:"status"`
 	Tools           int    `json:"tools,omitempty"`
 	SelfTest        string `json:"self_test,omitempty"`
@@ -71,14 +72,36 @@ func runDoctor(args []string) error {
 	return err
 }
 
-func inspectBrain(ctx context.Context) (doctorReport, error) {
-	report := doctorReport{Version: cortexdbroot.Version, Mode: "local", Status: "ready", AutoRecall: "not_configured"}
+// hookCacheDir is where the plugin's hook scripts keep this machine's answers.
+func hookCacheDir() string {
 	cache := os.Getenv("XDG_CACHE_HOME")
 	if cache == "" {
 		home, _ := os.UserHomeDir()
 		cache = filepath.Join(home, ".cache")
 	}
-	if data, err := os.ReadFile(filepath.Join(cache, "cortexdb", "autorecall")); err == nil {
+	return filepath.Join(cache, "cortexdb")
+}
+
+// captureState says whether a finished session is distilled into memories,
+// and by what: the decision bin/cortexdb-session-end makes, in its order.
+func captureState() string {
+	data, _ := os.ReadFile(filepath.Join(hookCacheDir(), "autocapture"))
+	answer := strings.Fields(string(data))
+	if len(answer) > 0 && strings.HasPrefix(answer[0], "off") {
+		return "disabled"
+	}
+	if base := firstEnv("CORTEXDB_LLM_BASE_URL", "CORTEXDB_LLM_URL"); base != "" {
+		return "enabled (CORTEXDB_LLM_BASE_URL)"
+	}
+	if len(answer) > 1 && answer[0] == "on" && answer[1] == "cli://claude" {
+		return "enabled (claude command, Claude Code sessions)"
+	}
+	return "not_configured"
+}
+
+func inspectBrain(ctx context.Context) (doctorReport, error) {
+	report := doctorReport{Version: cortexdbroot.Version, Mode: "local", Status: "ready", AutoRecall: "not_configured", Capture: captureState()}
+	if data, err := os.ReadFile(filepath.Join(hookCacheDir(), "autorecall")); err == nil {
 		report.AutoRecall = "disabled"
 		if strings.HasPrefix(string(data), "on") {
 			report.AutoRecall = "enabled"

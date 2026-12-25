@@ -5,4 +5,6 @@ set -eu
 
 here="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 eval "$("$here/cortexdb-cursor-env")"
+# A machine-wide yes to Claude reading sessions was said of Claude Code's.
+export CORTEXDB_HOOK_HOST=cursor
 exec "$here/cortexdb-session-end"
