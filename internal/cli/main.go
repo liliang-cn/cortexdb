@@ -51,6 +51,7 @@ func serve() int {
 	}()
 
 	server := newLocalMCPServer(db, dbPath)
+	stampFileVersions(server)
 	limitTools(server, tools)
 	if err := server.Run(context.Background(), &mcp.StdioTransport{}); err != nil {
 		log.Fatalf("run mcp stdio server: %v", err)

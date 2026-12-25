@@ -121,6 +121,8 @@ A capture also retires what it made untrue. Each fact a session yields is looked
 
 Chinese (and other CJK) questions work in lexical mode as written: a sentence is cut at function words, broken into character bigrams and ranked with BM25 beside the word-index results. A row is returned only when it matches more than one word of the question, so a question the store knows nothing about still returns nothing.
 
+A recalled memory marked `CODE CHANGED since this was saved` is about files that are different now: run the `git diff` it names before relying on it, and correct it with `memory_update` if it is no longer true.
+
 ## Knowledge Graph APIs
 
 High-level APIs live in `pkg/cortexdb`:

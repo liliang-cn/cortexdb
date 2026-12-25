@@ -751,6 +751,22 @@ The `english` model makes other languages harder to find than words alone do. If
 
 In Go, `localembed.Find("multilingual")` gives the model, `Install` and `Open` prepare it, and `db.SwitchEmbedder` moves a brain to it. Open the brain `WithEmbedderResolver` to have it use the model it names.
 
+### Memories whose code has changed
+
+A memory saved about files of a git repository remembers what those files held:
+a short hash of each, and the commit. This covers `memory_save` and
+`memory_update` calls that name files as entities, and captured sessions. When
+such a memory is recalled in the same repository and a file is different now,
+the automatic recall says so and gives the command that shows the difference:
+
+```
+(CODE CHANGED since this was saved: pkg/store.go. Check it: git diff 1a2b3c4d5e6f -- pkg/store.go)
+```
+
+The memory is still shown, because a changed file does not make it wrong. The
+list of a file's memories that an agent gets when it reads the file marks them
+the same way. Memories saved by an earlier version are not checked.
+
 ### Which tools an agent is shown
 
 `cortexdb serve` lists 17 everyday tools (recall, saving and reading memories and knowledge, the graph queries, standing rules, feedback) and three that reach all the others, so a session does not start with some 45,000 tokens of tool definitions:

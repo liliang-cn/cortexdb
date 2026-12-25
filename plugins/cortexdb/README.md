@@ -267,6 +267,8 @@ A capture lists the files the session read and modified, named from their reposi
 
 ## Privacy: `<private>` and credentials
 
+A memory also remembers what its files held when it was saved. When one of them is different now, the recall and the file's list of memories say `CODE CHANGED since`, with the `git diff` command that shows what changed.
+
 What a capture sends to the model that distils it, and what it saves, is scrubbed first:
 
 - **`<private>…</private>`** — anything you wrap in these tags is removed before the session is distilled, in your messages and the assistant's. An unclosed tag hides the rest of that message.

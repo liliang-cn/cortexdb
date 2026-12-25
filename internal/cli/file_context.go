@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"time"
 )
 
@@ -61,28 +62,38 @@ func runFileContext() {
 		return
 	}
 	defer closeFn()
-	block := fileIndex(ctx, call, name)
+	block := fileIndex(ctx, call, name, in.Cwd)
 	if block == "" {
 		return
 	}
 	emitHook("PreToolUse", block)
 }
 
+// fileChangedMark ends the line of a memory saved when the file held something
+// else.
+const fileChangedMark = " [CODE CHANGED since]"
+
 // fileIndex is the block for one file, or "" when the brain has no current
 // memory linked to it.
-func fileIndex(ctx context.Context, call toolCaller, name string) string {
+func fileIndex(ctx context.Context, call toolCaller, name, cwd string) string {
 	rows, err := cypherQuery(ctx, call, "MATCH (f:file) WHERE f.name = $name RETURN id(f)", map[string]any{"name": name}, 10)
 	if err != nil {
 		return ""
 	}
 	var memories []string
 	seen := map[string]bool{}
+	since := ""
 	for _, row := range rows {
 		if len(row) == 0 {
 			continue
 		}
 		id, _ := row[0].(string)
-		for _, line := range indexLines(currentMemoriesAbout(ctx, call, id), fileContextMax) {
+		about := currentMemoriesAbout(ctx, call, id)
+		for i, line := range indexLines(about, fileContextMax) {
+			if files, commit := changedFiles(about[i].Metadata, cwd); slices.Contains(files, name) {
+				line += fileChangedMark
+				since = commit
+			}
 			if !seen[line] {
 				seen[line] = true
 				memories = append(memories, line)
@@ -93,6 +104,9 @@ func fileIndex(ctx context.Context, call toolCaller, name string) string {
 		return ""
 	}
 	header := fmt.Sprintf("CortexDB memories about %s, newest first. Fetch any in full with memory_get memory_ids.", name)
+	if since != "" {
+		header += fmt.Sprintf(" One marked%s describes the file as it was then: check it against the code (git diff %s -- %s) and correct it with memory_update if it is no longer true.", fileChangedMark, since, shellWords([]string{name}))
+	}
 	return fitContext(header, memories, "", fileContextBudget)
 }
 

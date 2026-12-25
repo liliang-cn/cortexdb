@@ -600,6 +600,19 @@ cortexdb model use multilingual   # 或者 english
 
 在 Go 里，`localembed.Find("multilingual")` 取得模型，`Install` 和 `Open` 准备好它，`db.SwitchEmbedder` 把大脑换到这个模型。打开大脑时加上 `WithEmbedderResolver`，它就会使用自己记录的模型。
 
+### 代码已经改过的记忆
+
+关于 git 仓库里文件的记忆，会记下保存时这些文件的内容：每个文件一个短哈希，以及当时的 commit。
+`memory_save` 和 `memory_update` 把文件写成 entity 时会这样做，会话捕获的记忆也会。以后在同一个仓库里
+召回这条记忆时，如果文件已经不同，自动召回会说明，并给出查看差异的命令：
+
+```
+(CODE CHANGED since this was saved: pkg/store.go. Check it: git diff 1a2b3c4d5e6f -- pkg/store.go)
+```
+
+记忆仍会显示，因为文件变了不等于记忆错了。agent 读文件时得到的该文件记忆列表也有同样的标记。
+更早版本保存的记忆不会检查。
+
 ### agent 看到哪些工具
 
 `cortexdb serve` 默认只列出 17 个日常工具（召回、记忆和知识的读写、图查询、常驻规则、反馈），外加三个能找到其余工具的入口，这样会话开头就不用先装进约 45,000 token 的工具定义：

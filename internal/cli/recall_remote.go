@@ -27,6 +27,9 @@ type recallHit struct {
 	// Trail is where the hit came from and why it came back, written into
 	// the line so the agent can weigh it: see trailOf.
 	Trail string `json:"-"`
+	// Meta is a memory's metadata, which says what its files held when it was
+	// saved: see changedNote.
+	Meta map[string]any `json:"-"`
 }
 
 // recallToolName is the shared-brain tool the hook asks. It fuses episodic
@@ -199,6 +202,7 @@ func hitsFromRecall(resp *cortexdb.KnowledgeMemoryRecallResponse) []recallHit {
 			KnowledgeID: m.Memory.ID,
 			Snippet:     snippetOf(m.Memory.Content) + changeOf(m),
 			Kind:        "memory",
+			Meta:        meta,
 			Trail: trailOf(hitOrigin{
 				Date:    date,
 				Writer:  metaString(meta, "written_by"),

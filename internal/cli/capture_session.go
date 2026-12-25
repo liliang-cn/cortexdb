@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -152,6 +153,9 @@ func runCaptureSession(args []string) {
 			req.Metadata["agent"] = "claude-code"
 		}
 		stampCaptureOrigin(req.Metadata, cwd)
+		if ended, err := os.Stat(t.Path); err == nil {
+			maps.Copy(req.Metadata, versionsOf(fileEntities(req.Entities), cwd, ended.ModTime()))
+		}
 		if !plan.apply(f.Slug, &req) {
 			metrics.MemoriesSkippedOutdated++
 			fmt.Printf("outdated %s (contradicted by %s): %s\n", req.MemoryID, plan.Outdated[f.Slug], clip(req.Content, 120))

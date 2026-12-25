@@ -51,6 +51,7 @@ func runRemoteMCPStdio(ctx context.Context, addr, token string, tools toolSelect
 	if err != nil {
 		return err
 	}
+	stampFileVersions(server)
 	limitTools(server, tools)
 	return server.Run(ctx, &mcp.StdioTransport{})
 }
