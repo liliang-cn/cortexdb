@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.188.2] - 2026-12-25
+
+v2.188.1 was tagged but never published: its release stopped at a failing plugin check. This release has everything listed under it.
+
+### Fixed
+
+- **DeepSeek Harness plugin dependencies (`plugins/dsh-cortexdb-memory`)**: restores the `cordis` and `schemastery` development versions the harness packages accept, so `npm ci` works again, and has Dependabot offer only patch releases of the two (#336).
+
 ## [2.188.1] - 2026-12-25
 
 ### Fixed
