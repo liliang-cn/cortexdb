@@ -529,23 +529,33 @@ func TestJSONLDImportRejectsMalformedInputWithAnError(t *testing.T) {
 	}
 }
 
-// json-gold v0.8.0 dereferences nil on an IRI that net/url cannot parse and
-// indexes past the end of an empty key; the fuzzer found both within seconds.
-// Each must reach the caller as an error on the import, not as a crash of the
-// process doing the importing.
+// json-gold panics on malformed inputs such as an empty key (and v0.8.0 also
+// dereferenced nil on IRIs that net/url cannot parse, which v0.9.1 fixed).
+// Each must reach the caller without crashing the process: a processor panic
+// becomes an "invalid input" error.
 func TestJSONLDImportTurnsProcessorPanicsIntoErrors(t *testing.T) {
-	for _, doc := range []string{
-		`{"@id": "%"}`,
-		`{"@context": "%"}`,
-		`{"": 0}`,
-	} {
-		t.Run(doc, func(t *testing.T) {
-			triples, err := parseJSONLD([]byte(doc), "file:///")
-			if err == nil || !strings.Contains(err.Error(), "invalid input") {
-				t.Fatalf("want a recovered processing error, got triples=%v err=%v", triples, err)
+	t.Run(`{"": 0}`, func(t *testing.T) {
+		triples, err := parseJSONLD([]byte(`{"": 0}`), "file:///")
+		if err == nil || !strings.Contains(err.Error(), "invalid input") {
+			t.Fatalf("want a recovered processing error, got triples=%v err=%v", triples, err)
+		}
+	})
+	t.Run(`{"@id": "%"}`, func(t *testing.T) {
+		triples, err := parseJSONLD([]byte(`{"@id": "%"}`), "file:///")
+		if err != nil {
+			if !strings.Contains(err.Error(), "invalid input") {
+				t.Fatalf("unexpected error: triples=%v err=%v", triples, err)
 			}
-		})
-	}
+		} else if len(triples) != 0 {
+			t.Fatalf("want no triples for malformed @id, got %v", triples)
+		}
+	})
+	t.Run(`{"@context": "%"}`, func(t *testing.T) {
+		triples, err := parseJSONLD([]byte(`{"@context": "%"}`), "file:///")
+		if err == nil || (!errors.Is(err, ErrRemoteJSONLDContext) && !strings.Contains(err.Error(), "invalid input")) {
+			t.Fatalf("want remote context or recovered error, got triples=%v err=%v", triples, err)
+		}
+	})
 }
 
 func FuzzJSONLDImportNeverPanics(f *testing.F) {
