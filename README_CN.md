@@ -21,6 +21,16 @@ Codex：
 codex plugin marketplace add liliang-cn/cortexdb && codex plugin add cortexdb@cortexdb
 ```
 
+在 Codex CLI 里打开 `/statusline` 选 CortexDB，底栏会显示连接的地址、召回条数、耗时、保存和捕获状态（刷新只读本地事件，不发网络请求）。
+
+Antigravity（`agy`），从本仓库 clone 安装：
+
+```
+agy plugin install ./plugins/cortexdb
+```
+
+`SessionStart` 和 `PreInvocation` hook 会在对话里内联打一行地址、命中数与耗时（设 `CORTEXDB_AGY_HOOK_NOTICE=0` 可关闭）。
+
 Grok Build：
 
 ```
@@ -49,10 +59,11 @@ winget install liliang-cn.CortexDB
 
 ## 能做什么
 
-- **agent 记得住。** 偏好、决定、项目里的事实边做边记，下一次提问前自动召回。
-- **一个大脑，多个 agent。** 所有 agent 和机器连同一个 `cortexdb-grpc`，共用一份记忆。
+- **agent 记得住，代码改了还会提醒。** 偏好、决定、项目事实边做边记，下次提问前自动召回；关联了 git 文件的记忆在文件变动时会标出 `git diff` 命令；用 `recall_feedback` 标有用或噪音会影响后续排序。
+- **一个大脑，多个 agent，断网也能写。** 所有 agent 和机器连同一个 `cortexdb-grpc`。服务端连不上时 MCP 照常启动，`memory_save` / `knowledge_save` 先落本地队列，恢复后按顺序补发（`cortexdb outbox list` / `outbox send`；开 `CORTEXDB_REMOTE_COPY=1` 会留一份本地只读副本）。
+- **不占太多上下文。** `cortexdb serve` 默认只暴露 20 个常用 MCP 工具，而不是把 180 个定义（约 4.5 万 token）全塞进首轮；其余工具走 `find_tools`、`call_read_tool`、`call_write_tool`（设 `CORTEXDB_TOOLS=all` 可全部列出）。
 - **看得见它记了什么。** 网页实时视图：图谱、每一次召回、每一处改动，手机上也能看。
-- **不需要模型。** 没有 embedding 模型也能用。要按意思搜索，运行 `cortexdb model use multilingual`：模型在 CortexDB 进程内运行，不需要 API key 或其他服务。
+- **不需要外部模型。** 不配 embedding 就能按词搜。要按语义搜，运行 `cortexdb model use multilingual`（或 `english`）：纯 Go 进程内跑嵌入模型并做按分融合，不需要 API key 或额外服务。
 - **带记录的 agent 工作流。** 推理、执行、决策、校验节点组成 DAG，按命名策略推进，工具和记忆读写都有类型约束，每次调用都写进只追加的记录。
 - **真正的知识图谱。** SPARQL、Cypher、本体、推理、历史版本，想深入就有。
 

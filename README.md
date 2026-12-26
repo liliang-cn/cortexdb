@@ -21,11 +21,15 @@ Codex:
 codex plugin marketplace add liliang-cn/cortexdb && codex plugin add cortexdb@cortexdb
 ```
 
+In Codex CLI, `/statusline` → CortexDB shows the connected endpoint, recall counts, latency, saves and capture state in the footer (reads local hook events only).
+
 Antigravity (`agy`), from a clone of this repo:
 
 ```
 agy plugin install ./plugins/cortexdb
 ```
+
+Its `SessionStart` and `PreInvocation` hooks print a one-line inline notice with the CortexDB address, counts and latency (`CORTEXDB_AGY_HOOK_NOTICE=0` disables it).
 
 Grok Build:
 
@@ -55,10 +59,11 @@ Also for [DeepSeek Harness](plugins/dsh-cortexdb-memory/README.md), [Obsidian](p
 
 ## What you get
 
-- **Agents remember.** Preferences, decisions and project facts are captured as you work and recalled before the next prompt.
-- **One brain, many agents.** Point every agent and machine at one `cortexdb-grpc` server and they share it.
+- **Agents remember, and notice stale code.** Preferences, decisions and project facts are captured as you work and recalled before the next prompt. Memories tied to git files flag when those files change (with the `git diff` command), and `recall_feedback` pushes useful records up and noise down.
+- **One brain, many agents — even offline.** Point every agent and machine at one `cortexdb-grpc` server. If the server is unreachable, the MCP server still starts, queues `memory_save` and `knowledge_save` locally, and flushes them in order when it returns (`cortexdb outbox list` / `outbox send`; `CORTEXDB_REMOTE_COPY=1` keeps a local read copy).
+- **Small tool footprint.** `cortexdb serve` lists 20 everyday MCP tools instead of ~180 (~45k tokens); `find_tools`, `call_read_tool` and `call_write_tool` reach the rest (`CORTEXDB_TOOLS=all` lists all of them).
 - **See what it knows.** A live web view of the graph, every recall and every change, on desktop or phone.
-- **No model required.** Search works by words from the start. `cortexdb model use multilingual` adds search by meaning with a model that runs inside CortexDB, with no API key.
+- **No model required.** Search works by words from the start. `cortexdb model use multilingual` (or `english`) adds vector+keyword score fusion with an embedding model running in-process in pure Go, no API key or sidecar service.
 - **Agent workflows with a record.** Reasoning, execution, decision and validation nodes in a DAG, advanced under a named policy, with typed tools, typed memory reads and writes, and an append-only record of every call.
 - **A real knowledge graph.** SPARQL, Cypher, ontology, inference and history, if you want to go deeper.
 
