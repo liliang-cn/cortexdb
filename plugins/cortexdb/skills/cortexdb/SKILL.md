@@ -11,6 +11,12 @@ CortexDB is a pure-Go, single-file AI memory and knowledge graph library built o
 
 Agents are shown 17 everyday tools by default. A tool named in this skill that is not in your list is still there: find it with `find_tools`, then run it by name with `call_read_tool`, or `call_write_tool` if it changes anything. `CORTEXDB_TOOLS=all` (or `serve --tools all`) lists them all.
 
+## Codex activity and memory controls
+
+- For “最近召回了什么” or “最近保存了什么”, use `call_read_tool` with `{"name":"codex_activity","arguments":{"kind":"recall","limit":5}}`. Use kind `save` for explicit writes and `capture` for session summaries. Resolve IDs with `memory_get` (memory_ids) and `knowledge_get` (knowledge_ids). Show time and a brief excerpt. These are current contents and this machine’s history. For the shared timeline use `recall_log_list` and `memory_list_all`.
+- For “共享大脑状态”, combine the configured endpoint from `codex_activity`, live `brain_stats` (cluster, node, records) and `recall_log_stats` (since, recalls, empty_recalls). Report absent labels or unavailable logs explicitly. Never infer the backend node from a proxy address.
+- Search with `memory_search`, identify the target by ID, then use `memory_update` or `memory_delete` only for the requested change. Clarify ambiguous matches. For “打开知识图谱”, use `serve_graph_3d` and return its URL.
+
 ## Current Architecture
 
 Use the right layer:

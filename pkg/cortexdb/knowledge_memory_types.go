@@ -325,6 +325,8 @@ func (s *MemoryGraphSyncStats) isZero() bool {
 
 // MemorySaveResponse returns the stored memory.
 type MemorySaveResponse struct {
+	// Queued is set by the offline client until the shared brain accepts the save.
+	Queued bool         `json:"queued,omitempty"`
 	Memory MemoryRecord `json:"memory"`
 	// RedactedSecrets counts the credentials replaced by [REDACTED] in what
 	// was stored; see RedactCredentials.

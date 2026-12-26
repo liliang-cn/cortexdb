@@ -79,6 +79,7 @@ func newLocalMCPServer(db *cortexdb.DB, dbPath string) *mcp.Server {
 	server := db.NewMCPServer(cortexdb.MCPServerOptions{})
 	addRenderGraphHTMLTool(server)
 	addServeGraph3DTool(server)
+	addCodexActivityTool(server)
 	addSideGraphTools(server, sideGraphs_)
 	addImportAgentMemoryTool(server, localBrain{db}, dbPath)
 	llm := newOrganizeLLM()

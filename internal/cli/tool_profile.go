@@ -187,7 +187,7 @@ func (g *toolGate) listed(page *mcp.ListToolsResult) *mcp.ListToolsResult {
 	out := *page
 	out.Tools = make([]*mcp.Tool, 0, len(coreTools)+3)
 	for _, t := range page.Tools {
-		if isGateTool(t.Name) || g.sel.lists(t.Name) {
+		if isGateTool(t.Name) || g.sel.lists(t.Name) || (t.Name == "codex_activity" && codexHost()) {
 			out.Tools = append(out.Tools, t)
 		}
 	}

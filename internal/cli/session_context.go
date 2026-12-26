@@ -101,10 +101,7 @@ func runSessionContext() {
 	}
 
 	text := strings.TrimSpace(strings.Join(nonEmpty(directive, rules, index), "\n\n"))
-	if text == "" {
-		return
-	}
-	emitHook("SessionStart", text)
+	emitHookMessage("SessionStart", text, pendingCapture())
 }
 
 // sessionRulesChars bounds the standing rules block at session start.

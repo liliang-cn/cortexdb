@@ -31,6 +31,7 @@ import (
 // CORTEXDB_LLM_* (exits quietly otherwise — capture is opt-in by
 // configuration, not by flag).
 func runCaptureSession(args []string) {
+	codex := false
 	transcriptPath := ""
 	sessionID := ""
 	cwd := ""
@@ -54,6 +55,7 @@ func runCaptureSession(args []string) {
 		if err := json.NewDecoder(os.Stdin).Decode(&payload); err != nil {
 			return // no payload, nothing to do — a hook must never fail the session
 		}
+		codex = codexHost()
 		transcriptPath = payload.TranscriptPath
 		sessionID = hookSessionID(payload.SessionID, payload.ConversationID)
 		cwd = hookWorkDir(payload.Cwd, payload.WorkspaceRoots)
@@ -81,7 +83,10 @@ func runCaptureSession(args []string) {
 		if t.ID == "" {
 			t.ID = strings.TrimSuffix(filepath.Base(transcriptPath), filepath.Ext(transcriptPath))
 		}
-		digest, userTurns, err = digestTranscript(transcriptPath)
+		if codex {
+			t.Kind = "codex"
+		}
+		digest, userTurns, err = t.digest()
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "cortexdb: capture: %v\n", err)
@@ -109,7 +114,20 @@ func runCaptureSession(args []string) {
 		fmt.Fprintf(os.Stderr, "cortexdb: capture: %v\n", err)
 		os.Exit(1)
 	}
+	activity := codexEvent{Kind: "capture", Thread: t.ID}
+	factCount, preferences, queued := 0, 0, 0
+	for _, f := range facts {
+		switch f.Type {
+		case "fact", "":
+			factCount++
+		case "preference":
+			preferences++
+		}
+	}
 	if len(facts) == 0 {
+		if codex && !dryRun {
+			reportCapture(activity, 0, 0, 0, 0, 0)
+		}
 		fmt.Println("capture: nothing durable in this session")
 		return
 	}
@@ -181,11 +199,17 @@ func runCaptureSession(args []string) {
 			fmt.Fprintf(os.Stderr, "cortexdb: capture: save %s: %v\n", req.MemoryID, err)
 			os.Exit(1)
 		}
+		if saveResp != nil && saveResp.Queued {
+			queued++
+			fmt.Printf("queued %s for sync\n", req.MemoryID)
+			continue
+		}
 		fmt.Printf("saved %s (entities %d, relations %d): %s\n", req.MemoryID, len(req.Entities), len(req.Relations), clip(req.Content, 120))
 		for _, id := range req.Supersedes {
 			fmt.Printf("  retired %s\n", id)
 		}
 		metrics.MemoriesSaved++
+		activity.Memories = append(activity.Memories, req.MemoryID)
 		if (req.Metadata["type"] == "rule" || req.Metadata["type"] == "preference") && req.Importance >= 0.8 {
 			metrics.StandingRulesSaved++
 		}
@@ -216,6 +240,9 @@ func runCaptureSession(args []string) {
 	fmt.Println(metrics.summaryLine())
 	if !dryRun {
 		recordCaptureMetrics(metrics)
+		if codex {
+			reportCapture(activity, factCount, preferences, len(facts)-preferences-factCount, metrics.MemoriesRetired, queued)
+		}
 	}
 }
 

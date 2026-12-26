@@ -1,6 +1,7 @@
 {
   "cortexdb": {
     "command": "./bin/cortexdb-mcp",
-    "cwd": "."
+    "cwd": ".",
+    "env": { "CORTEXDB_HOOK_HOST": "codex" }
   }
 }

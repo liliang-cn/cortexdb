@@ -106,6 +106,7 @@ func addLocalTools(server *mcp.Server, client rpcv1.ToolsServiceClient, addr str
 	// graph_html_tool.go.
 	addRenderGraphHTMLTool(server)
 	addServeGraph3DTool(server)
+	addCodexActivityTool(server)
 	addSideGraphTools(server, sideGraphs_)
 	// Also handled here: the files it imports are on this machine, not the
 	// brain's. See import_agent.go.

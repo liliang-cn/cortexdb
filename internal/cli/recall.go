@@ -3,9 +3,11 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	cortexdb "github.com/liliang-cn/cortexdb/v2/pkg/cortexdb"
@@ -27,6 +29,7 @@ type hookSpecificOutput struct {
 }
 
 type hookOutput struct {
+	SystemMessage string `json:"systemMessage,omitempty"`
 	// AdditionalContext is the field Cursor reads (sessionStart, postToolUse).
 	// Claude Code and Codex read HookSpecificOutput and ignore this one.
 	AdditionalContext  string             `json:"additional_context,omitempty"`
@@ -38,9 +41,10 @@ type hookOutput struct {
 // Claude Code to inject.
 //
 // It is deliberately silent on every failure path: a missing DB, an empty
-// prompt, an open error, or zero results all exit 0 with no output, so the
+// prompt, an open error, or failed searches all exit 0 with no output, so the
 // user's prompt is never blocked or delayed by an error message.
 func runRecall() {
+	started := time.Now()
 	var in hookInput
 	if err := json.NewDecoder(os.Stdin).Decode(&in); err != nil {
 		return
@@ -71,7 +75,9 @@ func runRecall() {
 	// brain keeps injecting memories from a file nothing writes to any more.
 	if remote := strings.TrimSpace(os.Getenv("CORTEXDB_REMOTE")); remote != "" {
 		hits := runRecallRemote(remote, os.Getenv("CORTEXDB_GRPC_TOKEN"), prompt, situation, fetchK)
-		emitRecall(formatRecallHits(noteChangedFiles(unseenHitsPerKind(in.SessionID, hits, topK), in.Cwd)))
+		if hits != nil {
+			finishRecall(in, hits, topK, started)
+		}
 		return
 	}
 
@@ -108,7 +114,7 @@ func runRecall() {
 		return
 	}
 
-	emitRecall(formatRecallHits(noteChangedFiles(unseenHitsPerKind(in.SessionID, hitsFromRecall(resp), topK), in.Cwd)))
+	finishRecall(in, hitsFromRecall(resp), topK, started)
 }
 
 // recallFetchTopK widens the candidate pool fetched before session dedup so
@@ -125,6 +131,26 @@ func recallFetchTopK(topK int) int {
 	return fetch
 }
 
+func finishRecall(in hookInput, hits []recallHit, topK int, started time.Time) {
+	hits = noteChangedFiles(unseenHitsPerKind(in.SessionID, hits, topK), in.Cwd)
+	body, shown := formattedRecall(hits)
+	if !codexFeedback() {
+		emitRecall(body)
+		return
+	}
+	a := codexEvent{Kind: "recall", Thread: in.SessionID}
+	for _, h := range shown {
+		if h.Kind == "memory" {
+			a.Memories = append(a.Memories, h.KnowledgeID)
+		} else {
+			a.Knowledge = append(a.Knowledge, h.KnowledgeID)
+		}
+	}
+	a.Message = fmt.Sprintf("🧠 CortexDB · 召回 %d 条记忆 · %d 条知识 · %dms", len(a.Memories), len(a.Knowledge), time.Since(started).Milliseconds())
+	recordCodexEvent(a)
+	emitHookMessage("UserPromptSubmit", body, a.Message)
+}
+
 // emitRecall prints the additionalContext block, or nothing at all when there
 // is nothing worth injecting.
 func emitRecall(context string) {
@@ -135,11 +161,16 @@ func emitRecall(context string) {
 // and Codex read hookSpecificOutput.additionalContext. Cursor reads the
 // top-level additional_context on sessionStart and postToolUse.
 func emitHook(event, context string) {
+	emitHookMessage(event, context, "")
+}
+
+func emitHookMessage(event, context, message string) {
 	context = strings.TrimRight(context, "\n")
-	if context == "" {
+	if context == "" && message == "" {
 		return
 	}
 	_ = json.NewEncoder(os.Stdout).Encode(hookOutput{
+		SystemMessage:     message,
 		AdditionalContext: context,
 		HookSpecificOutput: hookSpecificOutput{
 			HookEventName:     event,

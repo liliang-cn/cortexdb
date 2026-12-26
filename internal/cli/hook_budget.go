@@ -24,6 +24,11 @@ func fitHookContext(header string, lines []string, footer string) string {
 }
 
 func fitContext(header string, lines []string, footer string, budget int) string {
+	text, _ := fitContextCount(header, lines, footer, budget)
+	return text
+}
+
+func fitContextCount(header string, lines []string, footer string, budget int) (string, int) {
 	size := func(parts []string) int {
 		n := 0
 		for _, p := range parts {
@@ -38,7 +43,7 @@ func fitContext(header string, lines []string, footer string, budget int) string
 		note = fmt.Sprintf("(%d more not shown here; ask CortexDB for them with knowledge_memory_recall.)", len(lines)-len(kept))
 	}
 	if len(kept) == 0 && len(lines) > 0 {
-		return ""
+		return "", 0
 	}
 	parts := append([]string{header}, kept...)
 	if note != "" {
@@ -47,5 +52,5 @@ func fitContext(header string, lines []string, footer string, budget int) string
 	if footer != "" {
 		parts = append(parts, footer)
 	}
-	return strings.Join(parts, "\n")
+	return strings.Join(parts, "\n"), len(kept)
 }

@@ -287,6 +287,9 @@ func init() {
 		{path: []string{"learn", "mastered"}, legacy: "--learn-mastered", group: groupLearn, args: "<concept>...", minArgs: 1, maxArgs: -1,
 			summary: "record concepts as mastered", run: void(runLearnMastered)},
 
+		{path: []string{"hook", "saved"}, group: groupHooks,
+			summary: "PostToolUse: show a confirmed CortexDB save in Codex",
+			run:     func(inv *invocation, _ []string) int { savedHook(inv.stdin, inv.stdout); return 0 }},
 		{path: []string{"hook", "recall"}, legacy: "--recall", group: groupHooks,
 			summary: "UserPromptSubmit: read the hook payload on stdin, print recalled context",
 			run:     func(*invocation, []string) int { runRecall(); return 0 }},

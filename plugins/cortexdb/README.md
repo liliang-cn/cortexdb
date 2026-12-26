@@ -38,6 +38,16 @@ session directives and automatic recall. Installing the plugin enables its MCP
 tools, but does not automatically trust its hooks. Hooks that change after an
 update need review again. See the [Codex hook documentation](https://learn.chatgpt.com/docs/hooks).
 
+### Codex feedback
+
+In the Codex CLI, open `/statusline`, choose **Choose a status line provider**, then **CortexDB**. Alternatively, set `status_line_provider = { server = "cortexdb", tool = "codex_activity" }` under `[tui]`. The footer shows model, reasoning, context usage, remaining five-hour and weekly limits when available, and the remote host and port or a local label. For a loopback tunnel, set `CORTEXDB_STATUS_ENDPOINT` to the upstream IP and port for display only. It adds the displayed thread’s latest recall counts, latency, save and capture status as hooks report them. Refreshes read local events only. Choose **Default status line** to switch back.
+
+With trusted hooks and auto-recall enabled, Codex shows counts after deduplication and context limits, plus elapsed time. Successful direct MCP memory saves, updates and knowledge saves show a short scrubbed preview. Offline writes show pending sync. Session capture requires a configured model and at least three user turns. It runs in the background and reports once at the next enabled session start after completion.
+
+Ask CortexDB “最近召回了什么”, “最近保存了什么”, “共享大脑状态” or “打开知识图谱”. You can also search for memories and request edits or deletion by ID. The read-only `codex_activity` tool keeps the latest 30 events per kind in the OS user cache under `cortexdb/codex-activity`, grouped by brain and remote credential. It stores IDs, timestamps and summaries without prompt or record text. Set `CORTEXDB_CODEX_FEEDBACK=0` to stop notices and new activity recording. Configure hooks and MCP with the same brain settings. Optional server variables `CORTEXDB_CLUSTER_NAME` and `CORTEXDB_NODE_NAME` supply labels for `brain_stats`.
+
+For a source checkout, build with `go build -o /tmp/cortexdb-mcp ./cmd/cortexdb-mcp-stdio` and set `CORTEXDB_MCP_BIN` to that binary for both hooks and MCP. Released plugins use the matching versioned binary.
+
 ## Install — Antigravity
 
 From a clone of this repository:

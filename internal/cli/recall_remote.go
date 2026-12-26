@@ -413,6 +413,12 @@ func changeOf(m cortexdb.MemorySearchHit) string {
 // formatRecallHits renders hits as the additionalContext block. Shared by both
 // paths so the text an agent sees never depends on where the brain lives.
 func formatRecallHits(hits []recallHit) string {
+	body, _ := formattedRecall(hits)
+	return body
+}
+
+func formattedRecall(hits []recallHit) (string, []recallHit) {
+	var shown []recallHit
 	var lines []string
 	for _, hit := range hits {
 		snippet := strings.TrimSpace(hit.Snippet)
@@ -426,16 +432,18 @@ func formatRecallHits(hits []recallHit) string {
 		if hit.Trail != "" {
 			title += " [" + hit.Trail + "]"
 		}
+		shown = append(shown, hit)
 		lines = append(lines, "- "+title+": "+snippet)
 	}
 	if len(lines) == 0 {
-		return ""
+		return "", nil
 	}
 	// Nudge the save side too: recall keeps the brain useful only if new durable
 	// facts also get written back.
-	return fitHookContext(
+	body, n := fitContextCount(
 		"Relevant CortexDB memories for this prompt (retrieved automatically — verify before relying on them):",
 		lines,
-		"(If this exchange states a durable preference, decision, or fact, save it with memory_save / knowledge_save.)",
+		"(If this exchange states a durable preference, decision, or fact, save it with memory_save / knowledge_save.)", hookContextBudget,
 	)
+	return body, shown[:n]
 }

@@ -21,6 +21,9 @@ type BrainStatsRequest struct{}
 // process that holds the store. Over gRPC that is the server, so a view of a
 // shared brain reports the server's memory and not its own.
 type BrainStats struct {
+	// Optional deployment labels supplied by the serving process.
+	Cluster       string            `json:"cluster,omitempty"`
+	Node          string            `json:"node,omitempty"`
 	Version       string            `json:"version"`
 	Backend       string            `json:"backend"`
 	StartedAt     time.Time         `json:"started_at"`
@@ -96,6 +99,7 @@ var brainRecordTables = []struct{ kind, table string }{
 func (db *DB) BrainStats(ctx context.Context) (*BrainStats, error) {
 	now := time.Now()
 	out := &BrainStats{
+		Cluster: os.Getenv("CORTEXDB_CLUSTER_NAME"), Node: os.Getenv("CORTEXDB_NODE_NAME"),
 		Version:       cortexdbroot.Version,
 		Backend:       "sqlite",
 		StartedAt:     processStarted.UTC(),
