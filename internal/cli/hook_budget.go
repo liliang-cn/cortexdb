@@ -16,13 +16,9 @@ import (
 // it left out.
 const hookContextBudget = 9000
 
-// fitHookContext joins header, lines and footer, dropping lines from the end
+// fitContext joins header, lines and footer, dropping lines from the end
 // until the block fits the budget. When not one line fits, it returns "": a
 // heading over nothing is not worth the context it takes.
-func fitHookContext(header string, lines []string, footer string) string {
-	return fitContext(header, lines, footer, hookContextBudget)
-}
-
 func fitContext(header string, lines []string, footer string, budget int) string {
 	text, _ := fitContextCount(header, lines, footer, budget)
 	return text
