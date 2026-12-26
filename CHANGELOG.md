@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.190.0] - 2026-12-26
+
+### Added
+
+- **Codex CLI statusline provider & activity tracking.** Added the read-only `codex_activity` MCP tool, `ui://cortexdb/footer` statusline resource, and `cortexdb hook saved` (`PostToolUse`) hook script (`plugins/cortexdb/bin/cortexdb-saved`) so Codex displays endpoint, recall counts, latency, saves, and capture state locally without making network requests on refresh.
+- **Antigravity inline hook notices.** `plugins/cortexdb/bin/cortexdb-agy-hook` emits compact single-line `metadata.user_markdown` notices on `SessionStart` and `PreInvocation` showing the resolved CortexDB address, recall/rule counts, and elapsed time (disable with `CORTEXDB_AGY_HOOK_NOTICE=0`).
+- **Optional cluster/node labels in `brain_stats`.** `CORTEXDB_CLUSTER_NAME` and `CORTEXDB_NODE_NAME` populate `cluster` and `node` fields in `BrainStats`.
+
+### Fixed
+
+- **Antigravity session-start project memory counter.** `cortexdb-agy-hook` now counts both `CortexDB memories about …` and legacy `Recent CortexDB memories for …` headings when updating `agy-status.json`.
+
 ## [2.189.0] - 2026-12-25
 
 ### Changed
