@@ -32,6 +32,7 @@ here="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 exec python3 -c '
 import json
 import os
+import plistlib
 import re
 import subprocess
 import sys
@@ -56,6 +57,7 @@ WANTED_ENV = (
     "CORTEXDB_RECALL_TOPK",
     "CORTEXDB_SESSION_CONTEXT_MAX",
     "CORTEXDB_SESSION_RULES_CHARS",
+    "CORTEXDB_AGY_HOOK_NOTICE",
 )
 
 USER_REQUEST_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL)
@@ -184,12 +186,96 @@ def extract_additional_context(stdout: str) -> str:
     return ""
 
 
-def emit_system_message(text: str):
+def resolve_display_target(env: dict) -> str:
+    remote = str(env.get("CORTEXDB_REMOTE") or "").strip()
+    if remote:
+        m_local = re.match(r"^(?:127\.0\.0\.1|localhost):(\d+)$", remote)
+        if m_local:
+            local_port = m_local.group(1)
+            plist_path = os.path.join(
+                os.path.expanduser("~"),
+                "Library",
+                "LaunchAgents",
+                "com.liliang.cortexdb-forward.plist",
+            )
+            try:
+                with open(plist_path, "rb") as fh:
+                    pl = plistlib.load(fh)
+                args = pl.get("ProgramArguments") or []
+                if isinstance(args, list) and any(f"TCP-LISTEN:{local_port}" in str(a) for a in args):
+                    for a in args:
+                        m_tcp = re.match(r"^TCP:([^,]+)$", str(a))
+                        if m_tcp:
+                            return m_tcp.group(1)
+            except Exception:
+                pass
+        return remote
+    db_path = str(env.get("CORTEXDB_PATH") or "").strip()
+    if db_path:
+        return os.path.basename(db_path) or "local"
+    return "local"
+
+
+def fmt_elapsed(ms: int) -> str:
+    if ms < 1000:
+        return f"{ms}ms"
+    return f"{ms / 1000:.1f}s"
+
+
+def hook_notice_enabled(env: dict) -> bool:
+    val = str(env.get("CORTEXDB_AGY_HOOK_NOTICE") or "1").strip().lower()
+    return val not in ("0", "false", "off", "no")
+
+
+def autorecall_enabled() -> bool:
+    sentinel = os.path.join(cache_root(), "autorecall")
+    try:
+        with open(sentinel, "r", encoding="utf-8") as fh:
+            return fh.read().strip().lower().startswith("on")
+    except OSError:
+        return False
+
+
+def format_session_notice(env: dict, rules_shown: int, rules_total: int, proj_count: int, elapsed_ms: int) -> str:
+    target = resolve_display_target(env)
+    parts = []
+    if rules_shown > 0:
+        parts.append(f"{rules_shown}/{rules_total} rules" if rules_total > 0 else f"{rules_shown} rules")
+    if proj_count > 0:
+        parts.append(f"{proj_count} project memories")
+    summary = ", ".join(parts) if parts else "ready"
+    return f"**CortexDB** `{target}` · SessionStart: {summary} ({fmt_elapsed(elapsed_ms)})"
+
+
+def format_recall_notice(env: dict, titles: list, elapsed_ms: int) -> str:
+    target = resolve_display_target(env)
+    count = len(titles)
+    dur = fmt_elapsed(elapsed_ms)
+    if count == 0:
+        return f"**CortexDB** `{target}` · Recall 0 ({dur})"
+    shown = []
+    for t in titles[:3]:
+        clean = t.replace("`", "").strip()
+        if len(clean) > 42:
+            clean = clean[:41] + "…"
+        if clean:
+            shown.append(clean)
+    tail = ", ".join(shown)
+    if count > 3:
+        tail = f"{tail} (+{count - 3})"
+    return f"**CortexDB** `{target}` · Recall +{count} ({dur}): {tail}"
+
+
+def emit_system_message(text: str, user_markdown: str = ""):
     text = (text or "").strip()
-    if not text:
+    md = (user_markdown or "").strip()
+    if not text and not md:
         emit({})
         return
-    emit({"injectSteps": [{"systemMessage": {"systemMessage": text}}]})
+    msg = {"systemMessage": text}
+    if md:
+        msg["metadata"] = {"user_markdown": md}
+    emit({"injectSteps": [{"systemMessage": msg}]})
 
 
 def run_child(script: str, stdin_obj: dict, env: dict, timeout: float = 8.5, cwd: str = "") -> str:
@@ -361,6 +447,7 @@ def update_status(conv_id: str, env: dict, patch: dict, inc: dict = None):
 
     entry = dict(all_status.get(conv_id) or {})
     entry["mode"] = "remote" if env.get("CORTEXDB_REMOTE") else "local"
+    entry["remote"] = resolve_display_target(env)
     entry.update(patch)
     if inc:
         for k, delta in inc.items():
@@ -386,7 +473,7 @@ def parse_session_counts(context: str):
         rules_shown = int(m_rules.group(1))
         rules_total = int(m_rules.group(2))
     proj_count = 0
-    m_proj = re.search(r"Recent CortexDB memories for [^\n]+", context)
+    m_proj = re.search(r"(?:Recent CortexDB memories for|CortexDB memories about) [^\n]+", context)
     if m_proj:
         proj_count = sum(1 for line in context[m_proj.start():].splitlines()[1:] if line.startswith("- "))
     return rules_shown, rules_total, proj_count
@@ -446,8 +533,10 @@ def handle_session_start(payload: dict, bin_dir: str, env: dict):
         "rules_total": rules_total,
         "project_memories": proj_count,
         "last_ms": elapsed_ms,
+        "last_event": "session-start",
     })
-    emit_system_message(context)
+    md = format_session_notice(env, rules_shown, rules_total, proj_count, elapsed_ms) if (context and hook_notice_enabled(env)) else ""
+    emit_system_message(context, user_markdown=md)
 
 
 def handle_pre_invocation(payload: dict, bin_dir: str, env: dict):
@@ -509,10 +598,13 @@ def handle_pre_invocation(payload: dict, bin_dir: str, env: dict):
                 "last_recall": len(titles),
                 "last_titles": titles[:5],
                 "last_ms": elapsed_ms,
+                "last_event": "recall",
             },
             inc={"total_recalled": len(titles)},
         )
-        emit_system_message(context)
+        show_notice = hook_notice_enabled(env) and (bool(context) or autorecall_enabled())
+        md = format_recall_notice(env, titles, elapsed_ms) if show_notice else ""
+        emit_system_message(context, user_markdown=md)
     finally:
         if tmp_tail:
             try:
@@ -607,7 +699,7 @@ def handle_stop(payload: dict, bin_dir: str, env: dict):
         "workspace_roots": workspaces,
     }
     run_child(os.path.join(bin_dir, "cortexdb-session-end"), child_in, env, timeout=5.0, cwd=cwd)
-    update_status(conv_id, env, {"last_capture_at": now}, inc={"captures": 1})
+    update_status(conv_id, env, {"last_capture_at": now, "last_event": "capture"}, inc={"captures": 1})
     emit({})
 
 
