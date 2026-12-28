@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"math"
 	"sort"
+	"strings"
+	"unicode"
 
 	"github.com/liliang-cn/cortexdb/v2/pkg/observability"
 )
@@ -83,6 +85,8 @@ func (db *DB) searchKnowledgeHybrid(ctx context.Context, query string, opts Grap
 	var fused []GraphRAGChunkResult
 	if isBareKeyword(query) && len(lres.Chunks) > 0 {
 		fused = keywordFirstChunks(vres.Chunks, lres.Chunks, opts.TopK)
+	} else if phrase := shortPhraseQuery(query); phrase != "" {
+		fused = phraseFirstChunks(vres.Chunks, lres.Chunks, phrase, opts.TopK)
 	} else {
 		fused = fuseHybridChunks(vres.Chunks, lres.Chunks, opts.TopK)
 	}
@@ -250,6 +254,91 @@ func stretchScores(chunks []GraphRAGChunkResult, minSpread float64) []float64 {
 		}
 	}
 	return out
+}
+
+// maxShortPhraseWords is the longest run of terms read as a name rather than
+// a question: "Vinh Nguyen", "EU AI Act".
+const maxShortPhraseWords = 3
+
+// shortPhraseQuery reports a query of two or three bare terms (a person's
+// name, a product and its version), or of one to three bare terms in double
+// quotes, and gives it as foldWords writes it. It is "" for any other query.
+//
+// A name embeds little better than one bare keyword does. "vinh" answered
+// with five passages naming Vinh Nguyen; "vinh nguyen" was fused by score and
+// answered with passages holding neither word.
+func shortPhraseQuery(query string) string {
+	query = strings.TrimSpace(query)
+	least := 2
+	if len(query) >= 2 && query[0] == '"' && query[len(query)-1] == '"' {
+		query, least = query[1:len(query)-1], 1
+	}
+	fields := strings.Fields(query)
+	if len(fields) < least || len(fields) > maxShortPhraseWords {
+		return ""
+	}
+	terms := make([]string, 0, len(fields))
+	for _, field := range fields {
+		term := foldWords(field)
+		if !isBareKeyword(field) || term == "" {
+			return ""
+		}
+		terms = append(terms, term)
+	}
+	return strings.Join(terms, " ")
+}
+
+// foldWords writes text as its words, lowercased and without accents, one
+// space apart: "Müller, H.-P." is "muller h p". A word is a run of letters
+// and digits, as it is for the word index.
+func foldWords(text string) string {
+	words := strings.FieldsFunc(foldAccents(strings.ToLower(text)), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	return strings.Join(words, " ")
+}
+
+// holdsPhrase reports whether content holds phrase, as foldWords writes it:
+// its words next to each other, in that order, as whole words. "ai act" is
+// not in "said actors" nor in "OpenAI Act", and "vinh nguyen" is not in
+// "Nguyen Van Vinh". Punctuation and line breaks between two words do not
+// part them, so a name wrapped over a line is held.
+func holdsPhrase(content, phrase string) bool {
+	return strings.Contains(" "+foldWords(content)+" ", " "+phrase+" ")
+}
+
+// phraseFirstChunks answers a short phrase (see shortPhraseQuery) with the
+// chunks that hold it, whichever search found them, then with the rest. Both
+// groups keep the order of the fusion by score, so among the chunks that hold
+// the phrase the vector search still has its say: of two chunks that name a
+// topic, the one about it stays ahead of the one that mentions it. A chunk
+// that holds the words apart is not moved: "late filing fines" is a topic,
+// and the words of a topic are in many chunks that are not about it. When no
+// chunk holds the phrase the fusion stands as it is, scores included.
+func phraseFirstChunks(vector, lexical []GraphRAGChunkResult, phrase string, topK int) []GraphRAGChunkResult {
+	fused := fuseHybridChunks(vector, lexical, 0)
+	first := make([]GraphRAGChunkResult, 0, len(fused))
+	rest := make([]GraphRAGChunkResult, 0, len(fused))
+	for _, c := range fused {
+		if holdsPhrase(c.Content, phrase) {
+			first = append(first, c)
+		} else {
+			rest = append(rest, c)
+		}
+	}
+	held := len(first) > 0
+	fused = append(first, rest...)
+	if topK > 0 && len(fused) > topK {
+		fused = fused[:topK]
+	}
+	if !held {
+		return fused
+	}
+	// As in keywordFirstChunks: the score follows the place given here.
+	for i := range fused {
+		fused[i].Score = 1.0 / (hybridRRFK + float64(i+1))
+	}
+	return fused
 }
 
 // keywordFirstChunks answers a bare keyword (see isBareKeyword) with the
