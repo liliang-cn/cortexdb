@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>CortexDB — AI memory and a knowledge graph in one SQLite file (pure Go)</title>
-<meta name="description" content="CortexDB is an open-source, pure-Go library that keeps vectors, full-text search, RAG knowledge, agent memory and an RDF/SPARQL knowledge graph in one SQLite file. Works without an embedding model. MIT licensed.">
+<meta name="description" content="CortexDB is an open-source, pure-Go library and shared brain for coding agents: vectors, full-text search, built-in pure-Go embeddings, RAG knowledge, agent memory, workflows and an RDF/SPARQL knowledge graph in one SQLite file. MIT licensed.">
 <link rel="canonical" href="https://liliang-cn.github.io/cortexdb/">
 <link rel="alternate" hreflang="en" href="https://liliang-cn.github.io/cortexdb/">
 <link rel="alternate" hreflang="zh-CN" href="https://liliang-cn.github.io/cortexdb/zh/">
@@ -21,21 +21,21 @@
 <meta property="og:locale:alternate" content="zh_CN">
 <meta property="og:url" content="https://liliang-cn.github.io/cortexdb/">
 <meta property="og:title" content="CortexDB — AI memory and a knowledge graph in one SQLite file">
-<meta property="og:description" content="Vectors, full-text search, RAG, agent memory and an RDF/SPARQL knowledge graph in one file. Pure Go, no CGO, works without an embedding model.">
+<meta property="og:description" content="Memory your coding agents share, and a pure-Go library with vectors, FTS5, built-in pure-Go embeddings, RAG, workflows and an RDF/SPARQL knowledge graph in one file.">
 <meta property="og:image" content="https://liliang-cn.github.io/cortexdb/assets/img/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="CortexDB: AI memory and a knowledge graph in one SQLite file">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="CortexDB — AI memory and a knowledge graph in one SQLite file">
-<meta name="twitter:description" content="Vectors, full-text search, RAG, agent memory and an RDF/SPARQL knowledge graph in one file. Pure Go, works without an embedding model.">
+<meta name="twitter:description" content="Memory your coding agents share, and a pure-Go library with vectors, FTS5, built-in pure-Go embeddings, RAG, workflows and an RDF/SPARQL knowledge graph in one file.">
 <meta name="twitter:image" content="https://liliang-cn.github.io/cortexdb/assets/img/og.png">
 
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="assets/img/apple-touch-icon.png">
 <link rel="manifest" href="site.webmanifest">
 <link rel="preload" href="assets/fonts/instrument-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="assets/site.css?v=2026100201">
+<link rel="stylesheet" href="assets/site.css?v=2026122801">
 
 <script type="application/ld+json">
 {
@@ -45,7 +45,7 @@
       "@type": "SoftwareSourceCode",
       "@id": "https://liliang-cn.github.io/cortexdb/#code",
       "name": "CortexDB",
-      "description": "A pure-Go, single-file AI memory and knowledge graph library. One SQLite file holds vectors, FTS5 full-text search, RAG knowledge, scoped agent memory, an RDF 1.2 knowledge graph with SPARQL, RDFS and OWL 2 RL inference, SHACL validation and read-only Cypher, and 80+ MCP tools. Works without an embedding model; PostgreSQL with pgvector is an optional backend.",
+      "description": "A pure-Go, single-file AI memory and knowledge graph library and shared brain for coding agents. One SQLite file holds vectors, FTS5 full-text search, RAG knowledge, scoped agent memory with stale-code detection and recall feedback, DAG workflows, and an RDF 1.2 knowledge graph with SPARQL, RDFS and OWL 2 RL inference, SHACL validation and read-only Cypher. Exposes 20 core MCP tools by default (~180 total via find_tools), works without an embedding model or with built-in pure-Go models (multilingual and english), and supports PostgreSQL with pgvector.",
       "url": "https://liliang-cn.github.io/cortexdb/",
       "codeRepository": "https://github.com/liliang-cn/cortexdb",
       "programmingLanguage": "Go",
@@ -54,7 +54,7 @@
       "version": "2.190.0",
       "dateModified": "2026-12-26",
       "author": { "@id": "https://liliang-cn.github.io/cortexdb/#author" },
-      "keywords": "AI memory, agent memory, knowledge graph, vector database, RAG, GraphRAG, SQLite, Go, SPARQL, RDF, MCP, HippoRAG, Personalized PageRank",
+      "keywords": "AI memory, agent memory, knowledge graph, vector database, RAG, GraphRAG, SQLite, Go, SPARQL, RDF, MCP, HippoRAG, Personalized PageRank, Claude Code, Codex, Antigravity",
       "sameAs": [
         "https://github.com/liliang-cn/cortexdb",
         "https://pkg.go.dev/github.com/liliang-cn/cortexdb/v2",
@@ -97,20 +97,20 @@
       "about": { "@id": "https://liliang-cn.github.io/cortexdb/#code" },
       "inLanguage": "en",
       "dateModified": "2026-12-26",
-      "primaryImageOfPage": "https://liliang-cn.github.io/cortexdb/assets/img/live-view-dark-1600.webp"
+      "primaryImageOfPage": "https://liliang-cn.github.io/cortexdb/assets/img/live-view-light-1600.webp"
     },
     {
       "@type": "FAQPage",
       "@id": "https://liliang-cn.github.io/cortexdb/#faq",
       "mainEntity": [
-        { "@type": "Question", "name": "What is CortexDB?", "acceptedAnswer": { "@type": "Answer", "text": "CortexDB is an open-source Go library that stores an AI agent's memory and knowledge in one SQLite file: vectors, full-text search, RAG documents, scoped memories, and an RDF knowledge graph you can query with SPARQL or read-only Cypher. It runs inside your program; there is no server to operate. It is MIT licensed." } },
-        { "@type": "Question", "name": "Does CortexDB need an embedding model or an LLM?", "acceptedAnswer": { "@type": "Answer", "text": "No. CortexDB never imports an LLM SDK. Without an embedder it uses lexical retrieval (FTS5, including Chinese and Japanese text) and still builds an entity graph that graph-walking retrieval uses. Plugging in any OpenAI-compatible embeddings endpoint, such as Ollama, adds vector and hybrid search." } },
-        { "@type": "Question", "name": "How is CortexDB different from a vector database?", "acceptedAnswer": { "@type": "Answer", "text": "A vector database stores embeddings and answers nearest-neighbour queries. CortexDB is an embedded library that also keeps agent memory with scopes, documents for RAG, and a knowledge graph with inference and validation, all in one file next to your code. It is not a distributed vector database and not an enterprise RDF server." } },
-        { "@type": "Question", "name": "Can I use CortexDB from languages other than Go?", "acceptedAnswer": { "@type": "Answer", "text": "Yes. The cortexdb-grpc server exposes the same brain over gRPC, with typed clients for Rust (cargo add cortexdb-client), Python (pip install cortexdb-client) and Node.js (npm install cortexdb-client). Agents can also use it through its MCP server." } },
-        { "@type": "Question", "name": "Does CortexDB work with Claude Code and Codex?", "acceptedAnswer": { "@type": "Answer", "text": "Yes. It ships as a plugin for Claude Code, Codex, and Grok Build. In Claude Code run /plugin marketplace add liliang-cn/cortexdb, then /plugin install cortexdb@cortexdb. In Grok Build run grok plugin marketplace add liliang-cn/cortexdb, then grok plugin install cortexdb --trust. The plugin runs in lexical mode with no API key and keeps one global brain at ~/.cortexdb/cortexdb.db; point several machines at one cortexdb-grpc server to share it." } },
-        { "@type": "Question", "name": "Which databases can CortexDB run on?", "acceptedAnswer": { "@type": "Answer", "text": "SQLite by default, through the pure-Go modernc.org/sqlite driver, so there is no CGO. A postgres:// connection string moves the same brain to PostgreSQL with pgvector; vectors, hybrid search, memory and the RDF graph behave the same on both." } },
-        { "@type": "Question", "name": "What graph queries does CortexDB support?", "acceptedAnswer": { "@type": "Answer", "text": "SPARQL 1.1 (a documented practical subset) with SPARQL 1.2 triple terms, read-only Cypher over the property graph, RDFS and an OWL 2 RL subset kept current automatically as facts change, SHACL validation and SHACL-AF triple rules. The in-scope W3C RDF 1.2 and SPARQL 1.2 test suites pass on SQLite and PostgreSQL." } },
-        { "@type": "Question", "name": "How good is CortexDB's retrieval without an embedder?", "acceptedAnswer": { "@type": "Answer", "text": "Measured through the public API with cortexdb-bench, no embedder, recall@5 in the default auto mode against plain lexical search: 2WikiMultiHopQA 0.807 vs 0.657, MuSiQue 0.542 vs 0.457, LoCoMo 0.495 vs 0.493, LongMemEval 0.862 vs 0.861, with p95 latency under 30 ms. The multi-hop gains come from a Personalized PageRank walk over the entity graph." } }
+        { "@type": "Question", "name": "What is CortexDB?", "acceptedAnswer": { "@type": "Answer", "text": "CortexDB is an open-source Go library and shared memory brain that stores an AI agent's memory and knowledge in one SQLite file: vectors, full-text search, RAG documents, scoped memories, workflows, and an RDF knowledge graph you can query with SPARQL or read-only Cypher. It runs inside your program or over MCP/gRPC, and is MIT licensed." } },
+        { "@type": "Question", "name": "Does CortexDB need an embedding model or an LLM?", "acceptedAnswer": { "@type": "Answer", "text": "No. CortexDB works by words and graph walks from the start (FTS5 with CJK bigrams, so whole-sentence Chinese and Japanese questions work). When you want search by meaning, run cortexdb model use multilingual (12 languages) or english to run a built-in embedding model in-process in pure Go — no API key, Python, or sidecar service. You can also plug in any OpenAI-compatible embeddings endpoint such as Ollama." } },
+        { "@type": "Question", "name": "How is CortexDB different from a vector database?", "acceptedAnswer": { "@type": "Answer", "text": "A vector database stores embeddings and answers nearest-neighbour queries. CortexDB is an embedded library that also keeps agent memory with scopes, stale-code detection and feedback, documents for RAG, DAG workflows, and a knowledge graph with inference and validation, all in one file next to your code. It is not a distributed vector database and not an enterprise RDF server." } },
+        { "@type": "Question", "name": "Can I use CortexDB from languages other than Go?", "acceptedAnswer": { "@type": "Answer", "text": "Yes. The cortexdb-grpc server exposes the same brain over gRPC and REST (with TLS and token auth), with typed clients for Rust (cargo add cortexdb-client), Python (pip install cortexdb-client) and Node.js (npm install cortexdb-client). Every tool is also callable from a shell via the cortexdb CLI (Homebrew and WinGet) or over MCP." } },
+        { "@type": "Question", "name": "Which coding agents does CortexDB work with?", "acceptedAnswer": { "@type": "Answer", "text": "It ships plugins and hooks for Claude Code, Codex (including the /statusline footer), Antigravity (agy, with inline hook notices), Cursor, Grok Build, Pi, OpenClaw, Hermes, DeepSeek Harness, and Obsidian. By default cortexdb serve lists 20 everyday MCP tools instead of ~180 (~45k tokens) and reaches the rest via find_tools, call_read_tool and call_write_tool. Point several machines at one cortexdb-grpc server to share a brain; when unreachable, writes queue locally and flush in order on reconnect." } },
+        { "@type": "Question", "name": "Which databases can CortexDB run on?", "acceptedAnswer": { "@type": "Answer", "text": "SQLite by default, through the pure-Go modernc.org/sqlite driver, so there is no CGO. A postgres:// connection string moves the same brain to PostgreSQL with pgvector (including halfvec HNSW up to 4,000 dimensions and pgvector 0.8+ iterative filtered scans); vectors, hybrid search, memory and the RDF graph behave the same on both." } },
+        { "@type": "Question", "name": "What graph queries does CortexDB support?", "acceptedAnswer": { "@type": "Answer", "text": "SPARQL 1.1 (a documented practical subset) with SPARQL 1.2 triple terms, read-only Cypher over the property graph, bitemporal history (as_of), RDFS and an OWL 2 RL subset kept current automatically as facts change, SHACL validation and SHACL-AF triple rules. The in-scope W3C RDF 1.2 and SPARQL 1.2 test suites pass on SQLite and PostgreSQL." } },
+        { "@type": "Question", "name": "How good is CortexDB's retrieval?", "acceptedAnswer": { "@type": "Answer", "text": "Measured through the public API with cortexdb-bench: without an embedder, recall@5 in default auto mode vs plain lexical search is 0.807 vs 0.657 on 2WikiMultiHopQA, 0.542 vs 0.457 on MuSiQue, 0.495 vs 0.493 on LoCoMo, and 0.862 vs 0.861 on LongMemEval, with p95 under 30 ms. With the built-in pure-Go embedding models and score fusion, recall@10 reaches 70.2% (multilingual) and 71.9% (english) vs 62.5% words-only on LoCoMo (1,536 questions), and 96.5% vs 70.0% on MIRACL Chinese (200 questions)." } }
       ]
     }
   ]
@@ -162,7 +162,7 @@
     <div>
       <a class="eyebrow" href="https://github.com/liliang-cn/cortexdb/releases/tag/v2.190.0" style="text-decoration:none"><span class="dot"></span>v2.190.0 · Codex statusline footer &amp; activity tracking, Antigravity inline hook notices</a>
       <h1>AI memory and a knowledge graph in <em>one SQLite file</em>.</h1>
-      <p class="lede"><strong>CortexDB</strong> is an open-source Go library for agent memory. One file holds vectors, full-text search, RAG documents, scoped memories and an RDF knowledge graph with SPARQL, inference and validation. It runs inside your program, works without an embedding model, and is MIT licensed.</p>
+      <p class="lede"><strong>CortexDB</strong> is memory your coding agents share, and an open-source pure-Go library. One file holds vectors, full-text search, RAG documents, scoped memories, workflows and an RDF knowledge graph with SPARQL, inference and validation. Works by words from the start, or with built-in pure-Go embeddings — no API key, no sidecar, MIT licensed.</p>
       <div class="install">
         <code id="install-go"><span class="prompt">$ </span>go get github.com/liliang-cn/cortexdb/v2</code>
         <button class="copy" type="button" data-copy="install-go" aria-label="Copy install command"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg><span>Copy</span></button>
@@ -173,15 +173,13 @@
       </div>
     </div>
     <figure style="margin:0">
-      <div class="screen">
-        <div class="screen-bar" aria-hidden="true"><i></i><i></i><i></i><span>serve_graph_3d — live brain</span></div>
-        <img src="assets/img/live-view-dark-1600.webp"
-             srcset="assets/img/live-view-dark-800.webp 800w, assets/img/live-view-dark-1600.webp 1600w"
-             sizes="(min-width: 980px) 540px, 100vw"
-             width="1600" height="1000" fetchpriority="high"
-             alt="The CortexDB live view, dark theme: the code graph of CortexDB itself, packages, files and types colored by node type, with package names drawn on the scene">
+      <div class="screen screen-light">
+        <div class="screen-bar" aria-hidden="true"><i></i><i></i><i></i><span>cortexdb live view — Graph · Recalls · Ontology · Library</span></div>
+        <img src="assets/img/live-view-en.gif"
+             width="960" height="570" fetchpriority="high"
+             alt="The CortexDB live view in light theme: two recalls light up the graph, then the Recalls and Ontology pages and the Library view">
       </div>
-      <figcaption class="caption"><code>serve_graph_3d</code> on the code graph of CortexDB itself: 600 of its 3,835 symbols drawn, the rest one search or expansion away.</figcaption>
+      <figcaption class="caption">Live view: recalls light up the graph in real time, alongside the Recalls, Changes, Ontology, Library, Analysis and Stats pages.</figcaption>
     </figure>
   </div>
 </section>
@@ -191,12 +189,12 @@
     <h2 id="facts-title" class="kicker" style="font-size:13px;letter-spacing:.08em">At a glance</h2>
     <dl class="facts">
       <div><dt>What</dt><dd>Embedded AI memory + knowledge graph</dd></div>
-      <div><dt>Language</dt><dd>Go, no CGO · clients for Rust, Python, Node</dd></div>
+      <div><dt>Language</dt><dd>Go, no CGO · Rust, Python, Node clients</dd></div>
       <div><dt>Storage</dt><dd>One SQLite file, or PostgreSQL + pgvector</dd></div>
-      <div><dt>Models</dt><dd>Optional — lexical mode needs no API key</dd></div>
+      <div><dt>Embeddings</dt><dd>Lexical, built-in pure-Go models, or API</dd></div>
       <div><dt>Graph</dt><dd>RDF 1.2, SPARQL, OWL 2 RL, SHACL, Cypher</dd></div>
-      <div><dt>Agents</dt><dd>80+ MCP tools · Claude Code &amp; Codex plugin</dd></div>
-      <div><dt>License</dt><dd>MIT</dd></div>
+      <div><dt>Agents</dt><dd>20 core MCP tools (~180 total) · 10 agent plugins</dd></div>
+      <div><dt>Install</dt><dd>Go, Homebrew, WinGet, plugin marketplaces</dd></div>
       <div><dt>Latest</dt><dd>v2.190.0 · <time datetime="2026-12-26">26 Dec 2026</time></dd></div>
     </dl>
   </div>
@@ -207,53 +205,53 @@
     <div class="section-head">
       <p class="kicker">Features</p>
       <h2 id="features-title">Everything an agent needs to remember, in the file next to your code.</h2>
-      <p>No service to deploy and no second database to keep in sync: SQLite by default, PostgreSQL with pgvector when you outgrow one file.</p>
+      <p>Tell Claude Code something once, and Codex, Antigravity, your other machines and next week's session already know it — backed by SQLite by default, or PostgreSQL with pgvector when you outgrow one file.</p>
     </div>
     <div class="grid">
       <article class="card">
         <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0-6 6c0 2.2 1.2 3.6 2 4.5V17h8v-3.5c.8-.9 2-2.3 2-4.5a6 6 0 0 0-6-6z"/><path d="M9 21h6"/></svg></div>
-        <h3>Agent memory</h3>
-        <p><code>Remember</code>, <code>Recall</code>, <code>Reflect</code> and <code>Consolidate</code> over user, session and global scopes. Recall returns a paste-ready context pack with sources, and relational answers come back as graph facts — <em>Alice —uses→ Apollo</em> — read from edges.</p>
+        <h3>Memory that notices stale code</h3>
+        <p><code>Remember</code>, <code>Recall</code>, <code>Reflect</code> and <code>Consolidate</code> over user, session and global scopes, with bitemporal history (<code>as_of</code>). Memories tied to git files flag when those files change (with the <code>git diff</code> command), and <code>recall_feedback</code> pushes useful hits up and noise down.</p>
       </article>
       <article class="card">
         <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></div>
-        <h3>Retrieval that walks the graph</h3>
-        <p>Vector, lexical, hybrid and graph lanes fused by rank, plus Personalized PageRank (HippoRAG 2) for questions whose answer is two hops away. <code>auto</code> picks the walk only when the question names a specific entity.</p>
+        <h3>Built-in pure-Go embeddings &amp; graph walks</h3>
+        <p>Searches by words and entity graph out of the box (FTS5 + CJK bigrams). Run <code>cortexdb model use multilingual</code> or <code>english</code> for in-process pure-Go embeddings with vector+keyword score fusion — no API key or sidecar — plus Personalized PageRank (HippoRAG 2) for multi-hop questions.</p>
+      </article>
+      <article class="card">
+        <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v18M3 12h18"/><circle cx="12" cy="12" r="9"/></svg></div>
+        <h3>One brain, many agents — even offline</h3>
+        <p>Point every agent and machine at one <code>cortexdb-grpc</code> server (with TLS and token auth). When the server is unreachable, the MCP server still starts, queues <code>memory_save</code> and <code>knowledge_save</code> locally, and flushes them in order on reconnect (<code>cortexdb outbox</code>; optional <code>CORTEXDB_REMOTE_COPY=1</code>).</p>
+      </article>
+      <article class="card">
+        <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/></svg></div>
+        <h3>Small tool footprint &amp; native CLI</h3>
+        <p><code>cortexdb serve</code> lists 20 everyday MCP tools instead of ~180 (~45k tokens), with <code>find_tools</code>, <code>call_read_tool</code> and <code>call_write_tool</code> reaching the rest (<code>CORTEXDB_TOOLS=all</code> lists all). Every MCP tool is also callable from a shell via the <code>cortexdb</code> CLI.</p>
+      </article>
+      <article class="card">
+        <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 18l6-6-6-6M8 6l-6 6 6 6"/></svg></div>
+        <h3>Plugins for your coding agents</h3>
+        <p>First-class plugins and hooks for Claude Code, Codex (with <code>/statusline</code> footer), Antigravity (<code>agy</code>, inline hook notices), Cursor, Grok Build, Pi, OpenClaw, Hermes, DeepSeek Harness and Obsidian — plus zero-API-key session capture using your own <code>cli://claude</code>, <code>cli://agy</code> or <code>cli://codex</code>.</p>
       </article>
       <article class="card">
         <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="8" r="2.5"/><circle cx="9" cy="18" r="2.5"/><path d="M8.3 7.1 15.6 7.6M7 8.4 8.4 15.6M16.6 10.1 10.9 16.4"/></svg></div>
         <h3>A real knowledge graph</h3>
-        <p>RDF 1.2 triple terms, SPARQL 1.1 and 1.2, read-only Cypher, RDFS and an OWL 2 RL subset, SHACL validation and SHACL-AF rules. Every inferred triple can explain itself; contradictions are reported, never guessed away.</p>
+        <p>RDF 1.2 triple terms, SPARQL 1.1 and 1.2, read-only Cypher, RDFS and an OWL 2 RL subset kept current automatically as facts change, SHACL validation and SHACL-AF rules. Every inferred triple explains itself; contradictions are reported, never guessed away.</p>
       </article>
       <article class="card">
         <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h7"/><path d="m16 15 3 3-3 3"/></svg></div>
-        <h3>A change feed</h3>
-        <p>Every committed write lands in <code>change_log</code> in the same transaction — commit order, exactly once, nothing from a rollback. It keeps inferences current automatically and is what a sync or trigger builds on.</p>
-      </article>
-      <article class="card">
-        <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/></svg></div>
-        <h3>Built for agents</h3>
-        <p>80+ tools with the same names in-process and over MCP. A plugin gives Claude Code and Codex one shared brain with <code>/remember</code>, <code>/recall</code> and an auto-recall hook; a gRPC server shares it across machines.</p>
-      </article>
-      <article class="card">
-        <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v18M3 12h18"/><circle cx="12" cy="12" r="9"/></svg></div>
-        <h3>No model required</h3>
-        <p>CortexDB never imports an LLM SDK. Without an embedder it searches lexically — Chinese questions asked as whole sentences included — and still builds the entity graph. Add any OpenAI-compatible embeddings endpoint for vectors.</p>
-      </article>
-      <article class="card">
-        <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16v10H4z"/><path d="M8 7V5h8v2M9 12h6"/></svg></div>
-        <h3>Ontology and governed actions</h3>
-        <p>Typed objects, links and interfaces with primary keys and cardinality, an object-set algebra, action types with an audit trail, and a breaking-change schema diff — Palantir-style, in the same file.</p>
-      </article>
-      <article class="card">
-        <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/></svg></div>
-        <h3>Vectors, compact</h3>
-        <p>HNSW, IVF and flat indexes, scalar and product quantization, and 1-bit binary codes rescored exactly: recall@10 0.979–0.996 on real 768-d embeddings at 1/32 of the memory.</p>
+        <h3>Agent workflows with a record</h3>
+        <p>Reasoning, execution, decision and validation nodes in a DAG, advanced under a named policy with typed tools, typed memory reads/writes, checkpoint replay (<code>workflow_fork</code>), self-evolving skills, and an append-only observation record readable from Go, MCP or <code>cortexdb workflow</code>.</p>
       </article>
       <article class="card">
         <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 12l2 2 4-4"/><path d="M12 3l8 4v5c0 5-3.4 8.3-8 9-4.6-.7-8-4-8-9V7z"/></svg></div>
-        <h3>Answers that say how they know</h3>
-        <p>Records carry their source, chunk, producer and a grade — verified, asserted, refused. An <code>Authorize</code> callback gates every retrieval candidate, so access control holds at the retrieval layer.</p>
+        <h3>Ontology, change feed &amp; provenance</h3>
+        <p>Palantir-style typed objects, links, interfaces, governed action types with audit trail and schema diff. Every committed write lands in <code>change_log</code> exactly once. Records carry source, chunk, producer and grade (<code>verified</code>, <code>asserted</code>, <code>refused</code>), gated by <code>Authorize</code> at retrieval.</p>
+      </article>
+      <article class="card">
+        <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/></svg></div>
+        <h3>Compact vectors &amp; PostgreSQL scale</h3>
+        <p>HNSW, IVF and flat indexes, SQ8/PQ, and 1-bit binary codes rescored exactly (recall@10 0.979–0.996 at 1/32 memory). Pass a <code>postgres://</code> DSN to run on PostgreSQL + pgvector with <code>halfvec</code> HNSW up to 4,000d and iterative filtered scans.</p>
       </article>
     </div>
   </div>
@@ -264,7 +262,7 @@
     <div class="section-head">
       <p class="kicker">Get started</p>
       <h2 id="start-title">Three ways in.</h2>
-      <p>Embed the library, give your coding agent a memory, or run one server many clients share.</p>
+      <p>Embed the library, give your coding agents a shared memory, or install the CLI and server for any language.</p>
     </div>
     <div class="steps">
       <div class="step">
@@ -277,50 +275,50 @@
 brain := db.<span class="tok-f">KnowledgeMemory</span>()
 
 brain.<span class="tok-f">Remember</span>(ctx, cortexdb.KnowledgeMemoryRememberRequest{
-    Content: <span class="tok-s">"Alice prefers tabs."</span>, Scope: <span class="tok-s">"user"</span>,
+    MemoryID: <span class="tok-s">"tabs"</span>,
+    UserID:   <span class="tok-s">"alice"</span>,
+    Content:  <span class="tok-s">"Alice prefers tabs."</span>,
 })
 rec, _ := brain.<span class="tok-f">Recall</span>(ctx, cortexdb.KnowledgeMemoryRecallRequest{
-    Query: <span class="tok-s">"what does Alice prefer?"</span>,
+    Query:  <span class="tok-s">"what does Alice prefer?"</span>,
+    UserID: <span class="tok-s">"alice"</span>,
 })
 fmt.<span class="tok-f">Println</span>(rec.ContextPack.Text) <span class="tok-c">// with sources</span></code></pre>
         </div>
       </div>
       <div class="step">
-        <h3><span>02</span>In Claude Code or Codex</h3>
-        <p>One global brain, slash commands and auto-recall. No API key.</p>
+        <h3><span>02</span>In your coding agent</h3>
+        <p>One shared brain across Claude Code, Codex, Antigravity, Cursor, Grok Build and more.</p>
         <div class="code">
           <div class="code-head">plugin<button class="copy" type="button" data-copy="code-plugin" aria-label="Copy plugin commands"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg><span>Copy</span></button></div>
 <pre id="code-plugin"><code><span class="tok-c"># Claude Code</span>
 /plugin marketplace add liliang-cn/cortexdb
 /plugin install cortexdb@cortexdb
 
-<span class="tok-c"># Codex</span>
-codex plugin marketplace add liliang-cn/cortexdb
-codex plugin add cortexdb@cortexdb
+<span class="tok-c"># Codex (enable /statusline → CortexDB for the footer)</span>
+codex plugin marketplace add liliang-cn/cortexdb &amp;&amp; codex plugin add cortexdb@cortexdb
+
+<span class="tok-c"># Antigravity (from a clone of this repo)</span>
+agy plugin install ./plugins/cortexdb
 
 <span class="tok-c"># Grok Build</span>
-grok plugin marketplace add liliang-cn/cortexdb
-grok plugin install cortexdb --trust
-
-<span class="tok-c"># then, in any session</span>
-/remember Our staging DB is on port 45432
-/recall staging database</code></pre>
+grok plugin marketplace add liliang-cn/cortexdb &amp;&amp; grok plugin install cortexdb --trust</code></pre>
         </div>
       </div>
       <div class="step">
-        <h3><span>03</span>From any language</h3>
-        <p>Run the gRPC server once; point clients and agents at it.</p>
+        <h3><span>03</span>CLI, built-in model &amp; shared server</h3>
+        <p>Install via Homebrew or WinGet, add in-process semantic search, or share one brain over gRPC.</p>
         <div class="code">
-          <div class="code-head">shell<button class="copy" type="button" data-copy="code-grpc" aria-label="Copy server and client commands"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg><span>Copy</span></button></div>
-<pre id="code-grpc"><code>go install github.com/liliang-cn/cortexdb/v2/cmd/cortexdb-grpc@latest
+          <div class="code-head">shell<button class="copy" type="button" data-copy="code-grpc" aria-label="Copy CLI and server commands"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg><span>Copy</span></button></div>
+<pre id="code-grpc"><code><span class="tok-c"># macOS / Linux (Homebrew) · Windows: winget install liliang-cn.CortexDB</span>
+brew install liliang-cn/tap/cortexdb
 
-<span class="tok-c"># typed clients</span>
-cargo add cortexdb-client
-pip install cortexdb-client
-npm install cortexdb-client
+<span class="tok-c"># optional: built-in pure-Go semantic search (no API key)</span>
+cortexdb model use multilingual
+cortexdb search what did we decide about the deploy key
 
-<span class="tok-c"># share one brain between machines</span>
-export CORTEXDB_REMOTE=host:port</code></pre>
+<span class="tok-c"># typed clients for Rust, Python, Node against cortexdb-grpc</span>
+cargo add cortexdb-client  <span class="tok-c"># pip / npm install cortexdb-client</span></code></pre>
         </div>
       </div>
     </div>
@@ -331,12 +329,12 @@ export CORTEXDB_REMOTE=host:port</code></pre>
   <div class="wrap">
     <div class="section-head">
       <p class="kicker">Benchmarks</p>
-      <h2 id="bench-title">Multi-hop recall up 15 points, with no embedding model.</h2>
-      <p>Standard retrieval benchmarks run through the same public API an application calls — <code>SaveKnowledge</code> then <code>SearchKnowledge</code> — with <code>cortexdb-bench</code>. No embedder; <code>auto</code> is the default mode.</p>
+      <h2 id="bench-title">Strong by words and graph — stronger still with built-in embeddings.</h2>
+      <p>Standard retrieval benchmarks run through the same public API an application calls — <code>SaveKnowledge</code> then <code>SearchKnowledge</code> — with <code>cortexdb-bench</code> and nightly CI floors.</p>
     </div>
     <div class="table-wrap">
       <table>
-        <caption>Recall@5 on the full question sets (LongMemEval: a seeded 100-question sample). CortexDB v2.115.0 on SQLite, Apple M2 Pro.</caption>
+        <caption><strong>No embedding model</strong> — Recall@5 on full question sets (LongMemEval: seeded 100-question sample), SQLite, Apple M2 Pro. <code>auto</code> is the default mode.</caption>
         <thead>
           <tr><th scope="col">Benchmark</th><th scope="col">Kind</th><th scope="col" class="num">Lexical</th><th scope="col" class="num">Auto</th><th scope="col" class="bar-cell">Auto vs lexical</th><th scope="col" class="num">p95</th></tr>
         </thead>
@@ -348,12 +346,24 @@ export CORTEXDB_REMOTE=host:port</code></pre>
         </tbody>
       </table>
     </div>
-    <p class="note">The multi-hop gain comes from a Personalized PageRank walk over the entity graph <code>SaveKnowledge</code> builds; on single-hop conversation memory <code>auto</code> holds lexical's recall, because an entity most passages mention (a conversation's speaker) is not used to start the walk. Datasets are pinned by sha256; reproduce with <a href="https://github.com/liliang-cn/cortexdb/tree/main/cmd/cortexdb-bench"><code>go run ./cmd/cortexdb-bench</code></a>.</p>
+    <div class="table-wrap">
+      <table>
+        <caption><strong>Built-in pure-Go embedding models</strong> — Recall@10 with score fusion (<code>cortexdb model use multilingual</code> / <code>english</code>), in-process with no API key or sidecar.</caption>
+        <thead>
+          <tr><th scope="col">Benchmark</th><th scope="col">Questions</th><th scope="col" class="num">Words only</th><th scope="col" class="num">multilingual</th><th scope="col" class="num">english</th><th scope="col" class="bar-cell">Best built-in vs words</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">LoCoMo (English)</th><td>1,536</td><td class="num">62.5%</td><td class="num gain">70.2%</td><td class="num gain">71.9%</td><td class="bar-cell"><div class="meter" role="img" aria-label="62.5% to 71.9%"><b style="width:71.9%"></b><s style="width:62.5%"></s></div></td></tr>
+          <tr><th scope="row">MIRACL (Chinese)</th><td>200</td><td class="num">70.0%</td><td class="num gain">96.5%</td><td class="num">62.0%</td><td class="bar-cell"><div class="meter" role="img" aria-label="70.0% to 96.5%"><b style="width:96.5%"></b><s style="width:70.0%"></s></div></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">Without an embedder, multi-hop gains come from a Personalized PageRank walk over the entity graph <code>SaveKnowledge</code> builds. With a built-in model, vector and keyword results are joined by score fusion; <code>multilingual</code> covers 12 languages, while <code>english</code> is tuned for English-only brains. Reproduce with <a href="https://github.com/liliang-cn/cortexdb/tree/main/cmd/cortexdb-bench"><code>go run ./cmd/cortexdb-bench</code></a>.</p>
     <div class="stats">
+      <div class="stat"><b>96.5%</b><span>recall@10 on MIRACL Chinese with built-in pure-Go <code>multilingual</code> (vs 70.0% words only)</span></div>
+      <div class="stat"><b>20 / ~180</b><span>core MCP tools listed by default — saves ~45k tokens per session; all ~180 reachable on demand</span></div>
+      <div class="stat"><b>0 wrong</b><span>answers across 3,897 openCypher TCK scenarios; W3C RDF 1.2 &amp; SPARQL 1.2 suites pass on SQLite &amp; PG</span></div>
       <div class="stat"><b>0.979–0.996</b><span>recall@10 of 1-bit binary codes with exact rescoring, at 1/32 of the memory</span></div>
-      <div class="stat"><b>0 wrong</b><span>answers across 3,897 openCypher TCK scenarios — what Cypher cannot do, it refuses</span></div>
-      <div class="stat"><b>W3C suites</b><span>in-scope RDF 1.2 and SPARQL 1.2 tests pass on SQLite and PostgreSQL</span></div>
-      <div class="stat"><b>Exactly once</b><span>every committed write in the change feed, in commit order; nothing from a rollback</span></div>
     </div>
   </div>
 </section>
@@ -363,23 +373,23 @@ export CORTEXDB_REMOTE=host:port</code></pre>
     <div>
       <p class="kicker">See it</p>
       <h2 id="see-title">A brain you can look inside.</h2>
-      <p class="lede" style="font-size:1.06rem">CortexDB is inspectable by design. <code>serve_graph_3d</code> serves a live view from inside the MCP server handling the calls, so the graph lights up as agents touch it. Find any node across the whole store, ask a question, run read-only Cypher, and expand node by node. <code>graph_schema</code> reports the schema the data actually has, and every inferred fact can be traced back to the facts it came from.</p>
+      <p class="lede" style="font-size:1.06rem">CortexDB is inspectable by design. <code>serve_graph_3d</code> (or <code>cortexdb graph 3d</code>) serves a live web app right over the brain, fed by one SSE stream with replay, so the graph lights up as agents recall and write. Browse the 3D graph, Changes, Activity, Recalls, Library, Ontology &amp; Versions, Analysis and live Stats — in English or Chinese.</p>
       <ul class="checks">
-        <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg><span>Three themes, each light and dark, following the system by default</span></li>
+        <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg><span>Light by default with a dark toggle, bilingual English &amp; Chinese (<code>?lang=</code>)</span></li>
         <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg><span>Works on a phone: the inspector becomes a bottom sheet</span></li>
-        <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg><span>Every view is a link: <code>?focus=</code>, <code>?ask=</code>, <code>?cypher=</code>, <code>?theme=</code></span></li>
+        <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg><span>Every view is a link: <code>?focus=</code>, <code>?ask=</code>, <code>?cypher=</code>, <code>?as_of=</code>, <code>?view=library</code></span></li>
+        <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg><span>Loopback by default; token-guarded cookie/bearer auth (<code>CORTEXDB_VIEW_TOKEN</code>) behind a reverse proxy</span></li>
         <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg><span>One file to back up, copy, diff or open with <code>sqlite3</code></span></li>
-        <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg><span>Explanations for every inference, reports for every contradiction</span></li>
       </ul>
     </div>
     <figure class="duo">
-      <div class="screen">
+      <div class="screen screen-light">
         <div class="screen-bar" aria-hidden="true"><i></i><i></i><i></i><span>?theme=ember&amp;mode=light&amp;focus=pkg/liveview</span></div>
         <img src="assets/img/live-view-light-1600.webp"
              srcset="assets/img/live-view-light-800.webp 800w, assets/img/live-view-light-1600.webp 1600w"
              sizes="(min-width: 980px) 560px, 100vw"
              width="1600" height="1000" loading="lazy" decoding="async"
-             alt="The live view in the Ember light theme, focused on one package, with its files labelled and the inspector open">
+             alt="The live view in light theme, focused on one package, with its files labelled and the inspector open">
       </div>
       <div class="phone">
         <img src="assets/img/live-view-phone-390.webp"
@@ -388,7 +398,7 @@ export CORTEXDB_REMOTE=host:port</code></pre>
              width="390" height="844" loading="lazy" decoding="async"
              alt="The live view on a phone: the focused package at the top, the inspector as a bottom sheet">
       </div>
-      <figcaption class="caption">Ember light on a desktop, Space dark on a phone.</figcaption>
+      <figcaption class="caption">Light mode on desktop with inspector panel, and mobile layout with bottom sheet.</figcaption>
     </figure>
   </div>
 </section>
@@ -403,10 +413,10 @@ export CORTEXDB_REMOTE=host:port</code></pre>
       <div class="card">
         <h3>A good fit when</h3>
         <ul class="checks">
-          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg><span>an agent needs memory and a knowledge graph without another service to run</span></li>
-          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg><span>you want retrieval that works offline, with no API key</span></li>
-          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg><span>answers must cite where they came from and how sure they are</span></li>
-          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg><span>several agents or machines should share one brain</span></li>
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg><span>an agent needs memory, workflows and a knowledge graph without another service to run</span></li>
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg><span>you want lexical or semantic retrieval that works offline, with no API key</span></li>
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg><span>answers must cite where they came from, flag stale code, and say how sure they are</span></li>
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg><span>several coding agents or machines should share one brain and survive temporary disconnects</span></li>
         </ul>
       </div>
       <div class="card">
@@ -428,14 +438,14 @@ export CORTEXDB_REMOTE=host:port</code></pre>
       <h2 id="faq-title">Questions, answered directly.</h2>
     </div>
     <div class="faq">
-      <details open><summary>What is CortexDB?</summary><div><p>CortexDB is an open-source Go library that stores an AI agent's memory and knowledge in one SQLite file: vectors, full-text search, RAG documents, scoped memories, and an RDF knowledge graph you can query with SPARQL or read-only Cypher. It runs inside your program; there is no server to operate. It is MIT licensed.</p></div></details>
-      <details><summary>Does CortexDB need an embedding model or an LLM?</summary><div><p>No. CortexDB never imports an LLM SDK. Without an embedder it uses lexical retrieval (FTS5, including Chinese and Japanese text) and still builds an entity graph that graph-walking retrieval uses. Plugging in any OpenAI-compatible embeddings endpoint, such as Ollama, adds vector and hybrid search.</p></div></details>
-      <details><summary>How is CortexDB different from a vector database?</summary><div><p>A vector database stores embeddings and answers nearest-neighbour queries. CortexDB is an embedded library that also keeps agent memory with scopes, documents for RAG, and a knowledge graph with inference and validation, all in one file next to your code. It is not a distributed vector database and not an enterprise RDF server.</p></div></details>
-      <details><summary>Can I use CortexDB from languages other than Go?</summary><div><p>Yes. The <code>cortexdb-grpc</code> server exposes the same brain over gRPC, with typed clients for Rust (<code>cargo add cortexdb-client</code>), Python (<code>pip install cortexdb-client</code>) and Node.js (<code>npm install cortexdb-client</code>). Agents can also use it through its MCP server.</p></div></details>
-      <details><summary>Does CortexDB work with Claude Code and Codex?</summary><div><p>Yes. It ships as a plugin for Claude Code, Codex, and Grok Build. In Claude Code run <code>/plugin marketplace add liliang-cn/cortexdb</code>, then <code>/plugin install cortexdb@cortexdb</code>. In Grok Build run <code>grok plugin marketplace add liliang-cn/cortexdb</code>, then <code>grok plugin install cortexdb --trust</code>. The plugin runs in lexical mode with no API key and keeps one global brain at <code>~/.cortexdb/cortexdb.db</code>; point several machines at one <code>cortexdb-grpc</code> server to share it.</p></div></details>
-      <details><summary>Which databases can CortexDB run on?</summary><div><p>SQLite by default, through the pure-Go modernc.org/sqlite driver, so there is no CGO. A <code>postgres://</code> connection string moves the same brain to PostgreSQL with pgvector; vectors, hybrid search, memory and the RDF graph behave the same on both.</p></div></details>
-      <details><summary>What graph queries does CortexDB support?</summary><div><p>SPARQL 1.1 (a documented practical subset) with SPARQL 1.2 triple terms, read-only Cypher over the property graph, RDFS and an OWL 2 RL subset kept current automatically as facts change, SHACL validation and SHACL-AF triple rules. The in-scope W3C RDF 1.2 and SPARQL 1.2 test suites pass on SQLite and PostgreSQL.</p></div></details>
-      <details><summary>How good is CortexDB's retrieval without an embedder?</summary><div><p>Measured through the public API with <code>cortexdb-bench</code>, no embedder, recall@5 in the default <code>auto</code> mode against plain lexical search: 2WikiMultiHopQA 0.807 vs 0.657, MuSiQue 0.542 vs 0.457, LoCoMo 0.495 vs 0.493, LongMemEval 0.862 vs 0.861, with p95 latency under 30 ms. The multi-hop gains come from a Personalized PageRank walk over the entity graph.</p></div></details>
+      <details open><summary>What is CortexDB?</summary><div><p>CortexDB is an open-source Go library and shared memory brain that stores an AI agent's memory and knowledge in one SQLite file: vectors, full-text search, RAG documents, scoped memories, workflows, and an RDF knowledge graph you can query with SPARQL or read-only Cypher. It runs inside your program or over MCP/gRPC, and is MIT licensed.</p></div></details>
+      <details><summary>Does CortexDB need an embedding model or an LLM?</summary><div><p>No. CortexDB works by words and graph walks from the start (FTS5 with CJK bigrams, so whole-sentence Chinese and Japanese questions work). When you want search by meaning, run <code>cortexdb model use multilingual</code> (12 languages) or <code>english</code> to run a built-in embedding model in-process in pure Go — no API key, Python, or sidecar service. You can also plug in any OpenAI-compatible embeddings endpoint such as Ollama.</p></div></details>
+      <details><summary>How is CortexDB different from a vector database?</summary><div><p>A vector database stores embeddings and answers nearest-neighbour queries. CortexDB is an embedded library that also keeps agent memory with scopes, stale-code detection and feedback, documents for RAG, DAG workflows, and a knowledge graph with inference and validation, all in one file next to your code. It is not a distributed vector database and not an enterprise RDF server.</p></div></details>
+      <details><summary>Can I use CortexDB from languages other than Go?</summary><div><p>Yes. The <code>cortexdb-grpc</code> server exposes the same brain over gRPC and REST (with TLS and token auth), with typed clients for Rust (<code>cargo add cortexdb-client</code>), Python (<code>pip install cortexdb-client</code>) and Node.js (<code>npm install cortexdb-client</code>). Every tool is also callable from a shell via the <code>cortexdb</code> CLI (Homebrew and WinGet) or over MCP.</p></div></details>
+      <details><summary>Which coding agents does CortexDB work with?</summary><div><p>It ships plugins and hooks for Claude Code, Codex (including the <code>/statusline</code> footer), Antigravity (<code>agy</code>, with inline hook notices), Cursor, Grok Build, Pi, OpenClaw, Hermes, DeepSeek Harness, and Obsidian. By default <code>cortexdb serve</code> lists 20 everyday MCP tools instead of ~180 (~45k tokens) and reaches the rest via <code>find_tools</code>, <code>call_read_tool</code> and <code>call_write_tool</code>. Point several machines at one <code>cortexdb-grpc</code> server to share a brain; when unreachable, writes queue locally and flush in order on reconnect.</p></div></details>
+      <details><summary>Which databases can CortexDB run on?</summary><div><p>SQLite by default, through the pure-Go modernc.org/sqlite driver, so there is no CGO. A <code>postgres://</code> connection string moves the same brain to PostgreSQL with pgvector (including <code>halfvec</code> HNSW up to 4,000 dimensions and pgvector 0.8+ iterative filtered scans); vectors, hybrid search, memory and the RDF graph behave the same on both.</p></div></details>
+      <details><summary>What graph queries does CortexDB support?</summary><div><p>SPARQL 1.1 (a documented practical subset) with SPARQL 1.2 triple terms, read-only Cypher over the property graph, bitemporal history (<code>as_of</code>), RDFS and an OWL 2 RL subset kept current automatically as facts change, SHACL validation and SHACL-AF triple rules. The in-scope W3C RDF 1.2 and SPARQL 1.2 test suites pass on SQLite and PostgreSQL.</p></div></details>
+      <details><summary>How good is CortexDB's retrieval?</summary><div><p>Measured through the public API with <code>cortexdb-bench</code>: without an embedder, recall@5 in default <code>auto</code> mode vs plain lexical search is 0.807 vs 0.657 on 2WikiMultiHopQA, 0.542 vs 0.457 on MuSiQue, 0.495 vs 0.493 on LoCoMo, and 0.862 vs 0.861 on LongMemEval, with p95 under 30 ms. With the built-in pure-Go embedding models and score fusion, recall@10 reaches 70.2% (<code>multilingual</code>) and 71.9% (<code>english</code>) vs 62.5% words-only on LoCoMo (1,536 questions), and 96.5% vs 70.0% on MIRACL Chinese (200 questions).</p></div></details>
     </div>
   </div>
 </section>
@@ -444,8 +454,8 @@ export CORTEXDB_REMOTE=host:port</code></pre>
   <div class="wrap">
     <div class="cta">
       <div>
-        <h2 id="cta-title">Give your agent a memory today.</h2>
-        <p>Open source under MIT. One command to add it to a Go module.</p>
+        <h2 id="cta-title">Give your agents a shared memory today.</h2>
+        <p>Open source under MIT. One command to add it to Go, your shell, or your coding agent.</p>
       </div>
       <div class="hero-cta" style="margin:0">
         <a class="btn btn-primary" href="https://github.com/liliang-cn/cortexdb">Star on GitHub</a>
@@ -468,8 +478,8 @@ export CORTEXDB_REMOTE=host:port</code></pre>
         <h4>Docs</h4>
         <ul>
           <li><a href="https://github.com/liliang-cn/cortexdb/blob/main/docs/GUIDE.md">Guide</a></li>
+          <li><a href="https://github.com/liliang-cn/cortexdb/blob/main/docs/INTEGRATION.md">Integrating your agent</a></li>
           <li><a href="https://pkg.go.dev/github.com/liliang-cn/cortexdb/v2">Go API reference</a></li>
-          <li><a href="https://github.com/liliang-cn/cortexdb/tree/main/examples">Examples</a></li>
           <li><a href="https://github.com/liliang-cn/cortexdb/blob/main/CHANGELOG.md">Changelog</a></li>
         </ul>
       </div>
@@ -479,7 +489,7 @@ export CORTEXDB_REMOTE=host:port</code></pre>
           <li><a href="https://crates.io/crates/cortexdb-client">Rust</a></li>
           <li><a href="https://pypi.org/project/cortexdb-client/">Python</a></li>
           <li><a href="https://www.npmjs.com/package/cortexdb-client">Node.js</a></li>
-          <li><a href="https://github.com/liliang-cn/cortexdb/releases">gRPC server binaries</a></li>
+          <li><a href="https://github.com/liliang-cn/cortexdb/releases">CLI &amp; gRPC binaries</a></li>
         </ul>
       </div>
       <div>
@@ -487,6 +497,7 @@ export CORTEXDB_REMOTE=host:port</code></pre>
         <ul>
           <li><a href="https://github.com/liliang-cn/cortexdb">GitHub</a></li>
           <li><a href="llms.txt">llms.txt</a></li>
+          <li><a href="llms-full.txt">llms-full.txt</a></li>
           <li><a href="zh/" hreflang="zh-CN" lang="zh-CN">中文</a></li>
         </ul>
       </div>

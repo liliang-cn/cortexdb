@@ -1,43 +1,52 @@
 # CortexDB
 
-> CortexDB is an open-source, pure-Go library that keeps an AI agent's memory and knowledge in one SQLite file: vectors, FTS5 full-text search, RAG knowledge, scoped agent memory, and an RDF 1.2 knowledge graph with SPARQL, RDFS and OWL 2 RL inference, SHACL validation and read-only Cypher. It works without an embedding model, exposes 80+ tools over MCP, ships as a Claude Code, Codex, Grok Build, Cursor and Pi plugin, a DeepSeek Harness plugin and an Obsidian plugin, and serves the same brain over gRPC with Rust, Python and Node.js clients. MIT licensed. Latest version: v2.190.0 (2026-12-26).
+> CortexDB is an open-source, pure-Go library and shared memory brain for coding agents that keeps vectors, FTS5 full-text search, built-in pure-Go embeddings, RAG knowledge, scoped agent memory, DAG workflows, and an RDF 1.2 knowledge graph with SPARQL, RDFS and OWL 2 RL inference, SHACL validation and read-only Cypher in one SQLite file. By default `cortexdb serve` lists 20 everyday MCP tools (~180 total via `find_tools`, `call_read_tool` and `call_write_tool`). Ships with plugins for Claude Code, Codex (including `/statusline`), Antigravity (`agy`), Cursor, Grok Build, Pi, OpenClaw, Hermes, DeepSeek Harness and Obsidian, a native `cortexdb` CLI (Homebrew and WinGet), and a `cortexdb-grpc` shared-brain server with offline write queuing and Rust, Python and Node.js clients. MIT licensed. Latest version: v2.190.0 (2026-12-26).
 
 Key facts:
 - Module: github.com/liliang-cn/cortexdb/v2 (Go 1.26+, no CGO — modernc.org/sqlite)
-- Storage: one SQLite file by default; a postgres:// DSN runs the same brain on PostgreSQL + pgvector
-- Models are optional: CortexDB never imports an LLM SDK. Without an embedder, retrieval is lexical (FTS5 with CJK bigrams, so whole-sentence Chinese and Japanese questions work) and the entity graph is still built
-- Retrieval modes: lexical, vector, hybrid, graph, ppr (Personalized PageRank, HippoRAG 2 style) and auto; lanes fuse by rank
-- Measured recall@5 through the public API, no embedder, lexical → auto (cortexdb-bench): 2WikiMultiHopQA 0.657 → 0.807, MuSiQue 0.457 → 0.542, LoCoMo 0.493 → 0.495, LongMemEval 0.861 → 0.862; p95 under 30 ms
+- Storage: one SQLite file by default; a postgres:// DSN runs the same brain on PostgreSQL + pgvector (including halfvec HNSW up to 4,000 dimensions and pgvector 0.8+ iterative filtered scans)
+- Models are optional, and built-in models need no API key: without an embedder, retrieval is lexical (FTS5 with CJK bigrams, so whole-sentence Chinese and Japanese questions work) and the entity graph is still built. `cortexdb model use multilingual` (`granite-embedding-107m-multilingual`, 12 languages) or `english` (`bge-small-en-v1.5`) runs in-process in pure Go with vector+keyword score fusion
+- Retrieval modes: lexical, vector, hybrid (score fusion), graph, ppr (Personalized PageRank, HippoRAG 2 style) and auto
+- Measured benchmarks through the public API (`cortexdb-bench`):
+  - No embedder, recall@5 lexical → auto: 2WikiMultiHopQA 0.657 → 0.807, MuSiQue 0.457 → 0.542, LoCoMo 0.493 → 0.495, LongMemEval 0.861 → 0.862; p95 under 30 ms
+  - Built-in pure-Go models, recall@10 words-only → multilingual / english: LoCoMo (1,536 English questions) 62.5% → 70.2% / 71.9%; MIRACL (200 Chinese questions) 70.0% → 96.5% / 62.0%
+- Agent memory lifecycle: scoped Remember/Recall/Reflect/Consolidate, stale-code detection (flags git files changed since a memory was saved, with `git diff` command), `recall_feedback` ranking adjustments, bitemporal history (`as_of`), standing rules, and zero-API-key session capture via local agent CLIs (`cli://claude`, `cli://agy`, `cli://codex`)
+- Small MCP footprint & CLI: `cortexdb serve` lists 20 core MCP tools instead of ~180 (~45k tokens) and reaches the rest via `find_tools`, `call_read_tool`, `call_write_tool` (`CORTEXDB_TOOLS=all` lists all); `cortexdb` CLI calls every tool from a shell
+- Shared brain with offline queue: `cortexdb-grpc` (with TLS and token auth, loopback-only by default without auth); when unreachable, the MCP server still starts, queues `memory_save` and `knowledge_save` locally, and flushes in order on reconnect (`cortexdb outbox list` / `outbox send`; `CORTEXDB_REMOTE_COPY=1` keeps a local read copy)
+- Agent workflows: DAG of reasoning, execution, decision and validation nodes under a named policy, typed tools and memory reads/writes, checkpoint replay (`workflow_fork`), self-evolving skills, and an append-only observation log (`cortexdb workflow list | get | log`)
 - Knowledge graph: RDF 1.2 triple terms, SPARQL 1.1 subset + SPARQL 1.2 (in-scope W3C suites pass on SQLite and PostgreSQL), read-only Cypher/GQL (0 wrong answers across 3,897 openCypher TCK scenarios), RDFS + OWL 2 RL subset kept current automatically, SHACL + SHACL-AF triple rules, contradictions reported with the conflicting triples
-- Change feed: every committed write in commit order, exactly once, nothing from a rolled-back transaction (changes_since, db.Changes)
+- Change feed: every committed write in commit order, exactly once, nothing from a rolled-back transaction (`changes_since`, `db.Changes`)
 - Vectors: HNSW, IVF, flat, scalar/product quantization, binary 1-bit codes with exact rescoring (recall@10 0.979–0.996 at 1/32 memory)
-- Ontology: Palantir-style typed objects, links, interfaces, object sets, governed action types with audit trail
-- Small devices: cortexdb.EmbeddedConfig (SQ8-quantized HNSW, bounded SQLite page cache / mmap / pool via core.ResourceConfig, periodic chunked index snapshots); 100k 768-d vectors open from snapshot in 0.28 s, 193 MB heap
-- Live 3D view (serve_graph_3d): find, ask, read-only Cypher and node-by-node expansion across the whole store; read-only, phone-friendly, every view a link (?focus=, ?ask=, ?cypher=)
-- import_agent_memory: import existing Claude Code / Codex memory (memory notes, CLAUDE.md / AGENTS.md, Codex memories_1.sqlite, optionally past sessions distilled by a model) into a local or shared brain
+- Ontology: Palantir-style typed objects, links, interfaces, object sets, governed action types with audit trail, schema diff and version history
+- Small devices: `cortexdb.EmbeddedConfig` (SQ8-quantized HNSW, bounded SQLite page cache / mmap / pool via `core.ResourceConfig`, periodic chunked index snapshots); 100k 768-d vectors open from snapshot in 0.28 s, 193 MB heap
+- Live view (`serve_graph_3d` / `cortexdb graph 3d`): light by default with dark toggle, bilingual EN/ZH, phone-friendly, Graph / Changes / Activity / Recalls / Library / Ontology & Versions / Analysis / Stats pages over SSE with `Last-Event-ID` replay, shareable links (`?focus=`, `?ask=`, `?cypher=`, `?as_of=`, `?view=library`), and token auth (`CORTEXDB_VIEW_TOKEN`)
+- `import_agent_memory`: import existing Claude Code / Codex memory (memory notes, CLAUDE.md / AGENTS.md, Codex memories_1.sqlite, optionally past sessions distilled by a model) into a local or shared brain
 - Not a distributed vector database and not an enterprise RDF server: embedded, inspectable, local-first
 
 ## Docs
 
 - [Website](https://liliang-cn.github.io/cortexdb/): overview, quick start, benchmarks, FAQ ([中文](https://liliang-cn.github.io/cortexdb/zh/))
 - [Full documentation as one text file](https://liliang-cn.github.io/cortexdb/llms-full.txt): README and the complete guide
-- [README](https://github.com/liliang-cn/cortexdb/blob/main/README.md): features and API
+- [README](https://github.com/liliang-cn/cortexdb/blob/main/README.md): features and API ([中文](https://github.com/liliang-cn/cortexdb/blob/main/README_CN.md))
 - [Guide](https://github.com/liliang-cn/cortexdb/blob/main/docs/GUIDE.md): layers, retrieval, knowledge graph, ontology, shared-brain operations ([中文指南](https://github.com/liliang-cn/cortexdb/blob/main/docs/GUIDE_CN.md))
+- [Integrating your agent](https://github.com/liliang-cn/cortexdb/blob/main/docs/INTEGRATION.md) ([中文](https://github.com/liliang-cn/cortexdb/blob/main/docs/INTEGRATION_CN.md))
 - [Go API reference](https://pkg.go.dev/github.com/liliang-cn/cortexdb/v2)
 - [Changelog](https://github.com/liliang-cn/cortexdb/blob/main/CHANGELOG.md)
 
 ## Install
 
 - Go library: `go get github.com/liliang-cn/cortexdb/v2`
+- CLI, MCP & gRPC binaries: `brew install liliang-cn/tap/cortexdb` (macOS / Linux) · `winget install liliang-cn.CortexDB` (Windows)
 - Claude Code plugin: `/plugin marketplace add liliang-cn/cortexdb` then `/plugin install cortexdb@cortexdb`
-- Codex plugin: `codex plugin marketplace add liliang-cn/cortexdb && codex plugin add cortexdb@cortexdb`
+- Codex plugin: `codex plugin marketplace add liliang-cn/cortexdb && codex plugin add cortexdb@cortexdb` (with `/statusline` → CortexDB footer)
+- Antigravity (`agy`) plugin: `agy plugin install ./plugins/cortexdb`
 - Grok Build plugin: `grok plugin marketplace add liliang-cn/cortexdb && grok plugin install cortexdb --trust`
-- gRPC server: `go install github.com/liliang-cn/cortexdb/v2/cmd/cortexdb-grpc@latest`, or a release binary
+- Other adapters: Cursor (`.cursor-plugin/plugin.json`), Pi (`plugins/pi-cortexdb`), OpenClaw (`plugins/openclaw-cortexdb-memory`), Hermes (`plugins/hermes-cortexdb-memory`), DeepSeek Harness (`plugins/dsh-cortexdb-memory`), Obsidian (`plugins/obsidian-cortexdb`)
 - Clients: `cargo add cortexdb-client` · `pip install cortexdb-client` · `npm install cortexdb-client`
 
 ## Examples
 
-- [Runnable examples](https://github.com/liliang-cn/cortexdb/tree/main/examples): core vectors, RAG, memoryflow, knowledge graph and SPARQL, graphflow, MCP tools, importflow, ontology
+- [Runnable examples](https://github.com/liliang-cn/cortexdb/tree/main/examples): core vectors, RAG, memoryflow, knowledge graph and SPARQL, graphflow, MCP tools, importflow, ontology, media
 - [Benchmark harness](https://github.com/liliang-cn/cortexdb/tree/main/cmd/cortexdb-bench): LongMemEval, LoCoMo, MuSiQue and 2WikiMultiHopQA through the public API
 
 ## Optional

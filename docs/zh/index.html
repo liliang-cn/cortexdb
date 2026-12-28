@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>CortexDB — 一个 SQLite 文件装下 AI 记忆与知识图谱（纯 Go）</title>
-<meta name="description" content="CortexDB 是开源的纯 Go 库：一个 SQLite 文件装下向量、全文检索、RAG 知识、Agent 记忆和 RDF/SPARQL 知识图谱。不需要 embedding 模型也能用，MIT 协议。">
+<meta name="description" content="CortexDB 是开源的纯 Go 库与编码 Agent 共享大脑：一个 SQLite 文件装下向量、全文检索、内置纯 Go 嵌入模型、RAG 知识、Agent 记忆、工作流与 RDF/SPARQL 知识图谱。MIT 协议。">
 <link rel="canonical" href="https://liliang-cn.github.io/cortexdb/zh/">
 <link rel="alternate" hreflang="en" href="https://liliang-cn.github.io/cortexdb/">
 <link rel="alternate" hreflang="zh-CN" href="https://liliang-cn.github.io/cortexdb/zh/">
@@ -21,21 +21,21 @@
 <meta property="og:locale:alternate" content="en_US">
 <meta property="og:url" content="https://liliang-cn.github.io/cortexdb/zh/">
 <meta property="og:title" content="CortexDB — 一个 SQLite 文件装下 AI 记忆与知识图谱">
-<meta property="og:description" content="向量、全文检索、RAG、Agent 记忆和 RDF/SPARQL 知识图谱都在一个文件里。纯 Go、无 CGO，不需要 embedding 模型。">
+<meta property="og:description" content="让你的编程 Agent 共用一份记忆，也是纯 Go 单文件库：向量、FTS5、内置纯 Go 嵌入模型、RAG、工作流与 RDF/SPARQL 知识图谱都在一个文件里。">
 <meta property="og:image" content="https://liliang-cn.github.io/cortexdb/assets/img/og-zh.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="CortexDB：把 AI 记忆和知识图谱装进一个 SQLite 文件">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="CortexDB — 一个 SQLite 文件装下 AI 记忆与知识图谱">
-<meta name="twitter:description" content="向量、全文检索、RAG、Agent 记忆和 RDF/SPARQL 知识图谱都在一个文件里。纯 Go，不需要 embedding 模型。">
+<meta name="twitter:description" content="让你的编程 Agent 共用一份记忆，也是纯 Go 单文件库：向量、FTS5、内置纯 Go 嵌入模型、RAG、工作流与 RDF/SPARQL 知识图谱都在一个文件里。">
 <meta name="twitter:image" content="https://liliang-cn.github.io/cortexdb/assets/img/og-zh.png">
 
 <link rel="icon" href="../favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="../assets/img/apple-touch-icon.png">
 <link rel="manifest" href="../site.webmanifest">
 <link rel="preload" href="../assets/fonts/instrument-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="../assets/site.css?v=2026100201">
+<link rel="stylesheet" href="../assets/site.css?v=2026122801">
 
 <script type="application/ld+json">
 {
@@ -45,7 +45,7 @@
       "@type": "SoftwareSourceCode",
       "@id": "https://liliang-cn.github.io/cortexdb/#code",
       "name": "CortexDB",
-      "description": "纯 Go、单文件的 AI 记忆与知识图谱库。一个 SQLite 文件装下向量、FTS5 全文检索、RAG 知识、分作用域的 Agent 记忆，以及支持 SPARQL、RDFS 与 OWL 2 RL 推理、SHACL 校验和只读 Cypher 的 RDF 1.2 知识图谱，并提供 80 多个 MCP 工具。不需要 embedding 模型；可选 PostgreSQL + pgvector 后端。",
+      "description": "纯 Go、单文件的 AI 记忆与知识图谱库及编程 Agent 共享大脑。一个 SQLite 文件装下向量、FTS5 全文检索、RAG 知识、带代码变更检测与召回反馈的 Agent 记忆、DAG 工作流，以及支持 SPARQL、RDFS 与 OWL 2 RL 推理、SHACL 校验和只读 Cypher 的 RDF 1.2 知识图谱。默认列出 20 个常用 MCP 工具（共约 180 个，经 find_tools 按需调用），支持无模型词法检索或内置纯 Go 嵌入模型（multilingual / english），可选 PostgreSQL + pgvector 后端。",
       "url": "https://liliang-cn.github.io/cortexdb/zh/",
       "codeRepository": "https://github.com/liliang-cn/cortexdb",
       "programmingLanguage": "Go",
@@ -61,21 +61,22 @@
       "isPartOf": { "@id": "https://liliang-cn.github.io/cortexdb/#website" },
       "about": { "@id": "https://liliang-cn.github.io/cortexdb/#code" },
       "inLanguage": "zh-CN",
-      "dateModified": "2026-12-26"
+      "dateModified": "2026-12-26",
+      "primaryImageOfPage": "https://liliang-cn.github.io/cortexdb/assets/img/live-view-light-1600.webp"
     },
     {
       "@type": "FAQPage",
       "@id": "https://liliang-cn.github.io/cortexdb/zh/#faq",
       "inLanguage": "zh-CN",
       "mainEntity": [
-        { "@type": "Question", "name": "CortexDB 是什么？", "acceptedAnswer": { "@type": "Answer", "text": "CortexDB 是一个开源 Go 库，把 AI Agent 的记忆和知识存进一个 SQLite 文件：向量、全文检索、RAG 文档、分作用域的记忆，以及可以用 SPARQL 或只读 Cypher 查询的 RDF 知识图谱。它运行在你的程序里，不需要单独部署服务，采用 MIT 协议。" } },
-        { "@type": "Question", "name": "CortexDB 需要 embedding 模型或大模型吗？", "acceptedAnswer": { "@type": "Answer", "text": "不需要。CortexDB 不引入任何大模型 SDK。没有 embedder 时使用词法检索（FTS5，中文、日文整句提问都能召回），并照样建立实体图供图游走检索使用。接入任意 OpenAI 兼容的 embeddings 端点（例如 Ollama）即可启用向量和混合检索。" } },
-        { "@type": "Question", "name": "CortexDB 和向量数据库有什么区别？", "acceptedAnswer": { "@type": "Answer", "text": "向量数据库存 embedding、回答最近邻查询。CortexDB 是嵌入式库，除了向量，还管理分作用域的 Agent 记忆、RAG 文档，以及带推理和校验的知识图谱，全部在代码旁边的一个文件里。它不是分布式向量数据库，也不是企业级 RDF 服务器。" } },
-        { "@type": "Question", "name": "Go 以外的语言能用 CortexDB 吗？", "acceptedAnswer": { "@type": "Answer", "text": "可以。cortexdb-grpc 服务端通过 gRPC 提供同一个大脑，并有 Rust（cargo add cortexdb-client）、Python（pip install cortexdb-client）和 Node.js（npm install cortexdb-client）的类型化客户端。Agent 也可以通过它的 MCP 服务端使用。" } },
-        { "@type": "Question", "name": "CortexDB 能接入 Claude Code 和 Codex 吗？", "acceptedAnswer": { "@type": "Answer", "text": "能。它为 Claude Code、Codex 和 Grok Build 都提供插件。在 Claude Code 中运行 /plugin marketplace add liliang-cn/cortexdb，再运行 /plugin install cortexdb@cortexdb。在 Grok Build 中运行 grok plugin marketplace add liliang-cn/cortexdb，再运行 grok plugin install cortexdb --trust。插件默认词法模式，无需 API key，在 ~/.cortexdb/cortexdb.db 保存一个全局大脑；多台机器指向同一个 cortexdb-grpc 服务即可共享。" } },
-        { "@type": "Question", "name": "CortexDB 支持哪些数据库？", "acceptedAnswer": { "@type": "Answer", "text": "默认 SQLite，使用纯 Go 的 modernc.org/sqlite 驱动，因此没有 CGO。用 postgres:// 连接串即可把同一个大脑搬到 PostgreSQL + pgvector；向量、混合检索、记忆和 RDF 图在两者上行为一致。" } },
-        { "@type": "Question", "name": "CortexDB 支持哪些图查询？", "acceptedAnswer": { "@type": "Answer", "text": "SPARQL 1.1（有文档说明的实用子集）及 SPARQL 1.2 三元组项，属性图上的只读 Cypher，随事实变化自动保持最新的 RDFS 与 OWL 2 RL 子集推理，SHACL 校验和 SHACL-AF 三元组规则。范围内的 W3C RDF 1.2 与 SPARQL 1.2 测试集在 SQLite 和 PostgreSQL 上均通过。" } },
-        { "@type": "Question", "name": "不用 embedder 时，CortexDB 的检索效果如何？", "acceptedAnswer": { "@type": "Answer", "text": "用 cortexdb-bench 经公开 API 实测，不接 embedder，默认 auto 模式与纯词法检索的 recall@5 对比：2WikiMultiHopQA 0.807 对 0.657，MuSiQue 0.542 对 0.457，LoCoMo 0.495 对 0.493，LongMemEval 0.862 对 0.861，p95 延迟低于 30 毫秒。多跳问题的提升来自在实体图上做的个性化 PageRank 游走。" } }
+        { "@type": "Question", "name": "CortexDB 是什么？", "acceptedAnswer": { "@type": "Answer", "text": "CortexDB 是一个开源 Go 库，也是编程 Agent 的共享记忆大脑，把向量、全文检索、RAG 文档、分作用域记忆、工作流以及可用 SPARQL 或只读 Cypher 查询的 RDF 知识图谱存进一个 SQLite 文件。它可直接嵌进程序，或通过 MCP 与 gRPC 使用，采用 MIT 协议。" } },
+        { "@type": "Question", "name": "CortexDB 需要 embedding 模型或大模型吗？", "acceptedAnswer": { "@type": "Answer", "text": "不需要。开箱即用词法检索与图游走（FTS5 带中文/日文二元组索引，整句中文提问也能召回）。需要按语义检索时，运行 cortexdb model use multilingual（支持 12 种语言）或 english 即可在纯 Go 进程内运行内置嵌入模型，不需要 API key、Python 或外部服务；也可以接入任意 OpenAI 兼容的 embeddings 端点（例如 Ollama）。" } },
+        { "@type": "Question", "name": "CortexDB 和向量数据库有什么区别？", "acceptedAnswer": { "@type": "Answer", "text": "向量数据库存 embedding、回答最近邻查询。CortexDB 是嵌入式库，除了向量，还管理分作用域的 Agent 记忆、代码变更提醒与召回反馈、RAG 文档、DAG 工作流，以及带推理和校验的知识图谱，全部在代码旁边的一个文件里。它不是分布式向量数据库，也不是企业级 RDF 服务器。" } },
+        { "@type": "Question", "name": "Go 以外的语言能用 CortexDB 吗？", "acceptedAnswer": { "@type": "Answer", "text": "可以。cortexdb-grpc 服务端通过 gRPC 与 REST 提供同一个大脑（支持 TLS 与令牌鉴权），并提供 Rust（cargo add cortexdb-client）、Python（pip install cortexdb-client）和 Node.js（npm install cortexdb-client）类型化客户端。每个工具也可以通过 cortexdb 命令行（Homebrew / WinGet）或 MCP 调用。" } },
+        { "@type": "Question", "name": "CortexDB 支持哪些编程 Agent？", "acceptedAnswer": { "@type": "Answer", "text": "提供 Claude Code、Codex（含 /statusline 底栏）、Antigravity（agy，含内联 hook 提示）、Cursor、Grok Build、Pi、OpenClaw、Hermes、DeepSeek Harness 和 Obsidian 插件。cortexdb serve 默认只列出 20 个常用 MCP 工具，而不是把约 180 个工具定义（约 4.5 万 token）全塞进首轮，其余通过 find_tools、call_read_tool 和 call_write_tool 按需调用。多台机器可连同一个 cortexdb-grpc 共享大脑，断网时写入先落本地队列，恢复后按顺序补发。" } },
+        { "@type": "Question", "name": "CortexDB 支持哪些数据库？", "acceptedAnswer": { "@type": "Answer", "text": "默认 SQLite，使用纯 Go 的 modernc.org/sqlite 驱动，无 CGO。用 postgres:// 连接串即可把同一个大脑迁到 PostgreSQL + pgvector（支持最高 4000 维的 halfvec HNSW 索引与 pgvector 0.8+ 迭代过滤扫描）；向量、混合检索、记忆和 RDF 图在两者上行为一致。" } },
+        { "@type": "Question", "name": "CortexDB 支持哪些图查询？", "acceptedAnswer": { "@type": "Answer", "text": "SPARQL 1.1（有文档说明的实用子集）与 SPARQL 1.2 三元组项，属性图上的只读 Cypher，双时间历史快照（as_of），随事实变化自动保持最新的 RDFS 与 OWL 2 RL 子集推理，SHACL 校验和 SHACL-AF 三元组规则。范围内的 W3C RDF 1.2 与 SPARQL 1.2 测试集在 SQLite 和 PostgreSQL 上均通过。" } },
+        { "@type": "Question", "name": "CortexDB 的检索效果如何？", "acceptedAnswer": { "@type": "Answer", "text": "用 cortexdb-bench 经公开 API 实测：不接 embedder 时，默认 auto 模式与纯词法检索的 recall@5 对比为 2WikiMultiHopQA 0.807 对 0.657、MuSiQue 0.542 对 0.457、LoCoMo 0.495 对 0.493、LongMemEval 0.862 对 0.861，p95 延迟低于 30 毫秒。启用内置纯 Go 嵌入模型与按分融合后，LoCoMo（1536 题）recall@10 从纯词法 62.5% 提升到 70.2%（multilingual）和 71.9%（english），MIRACL 中文（200 题）从 70.0% 提升到 96.5%。" } }
       ]
     }
   ]
@@ -127,7 +128,7 @@
     <div>
       <a class="eyebrow" href="https://github.com/liliang-cn/cortexdb/releases/tag/v2.190.0" style="text-decoration:none"><span class="dot"></span>v2.190.0 · Codex 状态栏与活动追踪、Antigravity Hook 内联提示</a>
       <h1><span class="ph">把 AI 记忆</span><span class="ph">和知识图谱，</span><span class="ph">装进<em>一个</em></span><span class="ph"><em>SQLite 文件</em>。</span></h1>
-      <p class="lede"><strong>CortexDB</strong> 是一个开源的 Go 库，给 Agent 做记忆。一个文件里装着向量、全文检索、RAG 文档、分作用域的记忆，以及带 SPARQL、推理和校验的 RDF 知识图谱。它就运行在你的程序里，不需要 embedding 模型也能用，MIT 协议。</p>
+      <p class="lede"><strong>CortexDB</strong> 让你的编程 Agent 共用一份记忆，也是一个开源的纯 Go 库。一个文件里装着向量、全文检索、RAG 文档、分作用域记忆、工作流，以及带 SPARQL、推理和校验的 RDF 知识图谱。开箱即可按词搜，也能用内置纯 Go 嵌入模型按语义搜——无需 API key 或外部服务，MIT 协议。</p>
       <div class="install">
         <code id="install-go"><span class="prompt">$ </span>go get github.com/liliang-cn/cortexdb/v2</code>
         <button class="copy" type="button" data-copy="install-go" data-done="已复制" aria-label="复制安装命令"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg><span>复制</span></button>
@@ -138,15 +139,13 @@
       </div>
     </div>
     <figure style="margin:0">
-      <div class="screen">
-        <div class="screen-bar" aria-hidden="true"><i></i><i></i><i></i><span>serve_graph_3d — live brain</span></div>
-        <img src="../assets/img/live-view-dark-1600.webp"
-             srcset="../assets/img/live-view-dark-800.webp 800w, ../assets/img/live-view-dark-1600.webp 1600w"
-             sizes="(min-width: 980px) 540px, 100vw"
-             width="1600" height="1000" fetchpriority="high"
-             alt="CortexDB 实时视图（深色主题）：CortexDB 自身源码的代码图谱，包、文件和类型按节点类型着色，包名直接标在场景里">
+      <div class="screen screen-light">
+        <div class="screen-bar" aria-hidden="true"><i></i><i></i><i></i><span>CortexDB 实时视图 — 图谱 · 召回 · 本体 · 图书馆</span></div>
+        <img src="../assets/img/live-view-zh.gif"
+             width="960" height="570" fetchpriority="high"
+             alt="CortexDB 浅色主题实时视图：两次召回点亮图谱，然后是召回、本体页面和图书馆视图">
       </div>
-      <figcaption class="caption"><code>serve_graph_3d</code> 打开 CortexDB 自己的代码图谱：3835 个符号里画出 600 个，其余的一次搜索或展开就能到。</figcaption>
+      <figcaption class="caption">实时视图：两次召回点亮图谱，同屏查看召回、变更、本体、图书馆、分析与统计页面。</figcaption>
     </figure>
   </div>
 </section>
@@ -158,10 +157,10 @@
       <div><dt>是什么</dt><dd>嵌入式 AI 记忆 + 知识图谱</dd></div>
       <div><dt>语言</dt><dd>Go，无 CGO · Rust、Python、Node 客户端</dd></div>
       <div><dt>存储</dt><dd>一个 SQLite 文件，或 PostgreSQL + pgvector</dd></div>
-      <div><dt>模型</dt><dd>可选 — 词法模式无需 API key</dd></div>
+      <div><dt>嵌入模型</dt><dd>词法、内置纯 Go 模型，或外部 API</dd></div>
       <div><dt>图谱</dt><dd>RDF 1.2、SPARQL、OWL 2 RL、SHACL、Cypher</dd></div>
-      <div><dt>Agent</dt><dd>80+ MCP 工具 · Claude Code 与 Codex 插件</dd></div>
-      <div><dt>协议</dt><dd>MIT</dd></div>
+      <div><dt>Agent</dt><dd>20 个常用 MCP 工具（共约 180 个）· 10 款插件</dd></div>
+      <div><dt>安装</dt><dd>Go、Homebrew、WinGet、插件市场</dd></div>
       <div><dt>最新版本</dt><dd>v2.190.0 · <time datetime="2026-12-26">2026 年 12 月 26 日</time></dd></div>
     </dl>
   </div>
@@ -172,53 +171,53 @@
     <div class="section-head">
       <p class="kicker">功能</p>
       <h2 id="features-title"><span class="ph">Agent 需要记住的一切，</span><span class="ph">都在代码旁边</span><span class="ph">那个文件里。</span></h2>
-      <p>不用部署服务，也不用同步第二个数据库：默认 SQLite，一个文件装不下时换 PostgreSQL + pgvector。</p>
+      <p>跟 Claude Code 说一次，Codex、Antigravity、你的其他机器和下周的新会话就都知道了——默认 SQLite，一个文件装不下时换 PostgreSQL + pgvector。</p>
     </div>
     <div class="grid">
       <article class="card">
         <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0-6 6c0 2.2 1.2 3.6 2 4.5V17h8v-3.5c.8-.9 2-2.3 2-4.5a6 6 0 0 0-6-6z"/><path d="M9 21h6"/></svg></div>
-        <h3>Agent 记忆</h3>
-        <p>在用户、会话、全局三种作用域上 <code>Remember</code>、<code>Recall</code>、<code>Reflect</code>、<code>Consolidate</code>。Recall 返回可直接放进提示词、带出处的上下文包；关系类问题以图边事实作答，比如 <em>Alice —uses→ Apollo</em>。</p>
+        <h3>记得住，代码改了还会提醒</h3>
+        <p>在用户、会话、全局作用域上 <code>Remember</code>、<code>Recall</code>、<code>Reflect</code>、<code>Consolidate</code>，并支持双时间历史（<code>as_of</code>）。关联 git 文件的记忆在文件变动时会标出 <code>git diff</code> 命令；<code>recall_feedback</code> 标有用或噪音会直接影响后续排序。</p>
       </article>
       <article class="card">
         <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></div>
-        <h3>沿着图走的检索</h3>
-        <p>向量、词法、混合、图四条通道按排名融合，再加上个性化 PageRank（HippoRAG 2），专门对付答案隔了两跳的问题。<code>auto</code> 只在问题点名了具体实体时才走图。</p>
+        <h3>内置纯 Go 嵌入模型与图游走检索</h3>
+        <p>不配模型就能按词和实体图搜（FTS5 + 中文二元组索引）。运行 <code>cortexdb model use multilingual</code> 或 <code>english</code> 即可在纯 Go 进程内跑嵌入模型并做按分融合——无需 API key 或外部服务——配合个性化 PageRank（HippoRAG 2）解决多跳问题。</p>
+      </article>
+      <article class="card">
+        <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v18M3 12h18"/><circle cx="12" cy="12" r="9"/></svg></div>
+        <h3>一个大脑，多个 Agent，断网也能写</h3>
+        <p>所有 Agent 和机器连同一个 <code>cortexdb-grpc</code>（支持 TLS 与令牌鉴权）。服务端连不上时 MCP 照常启动，<code>memory_save</code> / <code>knowledge_save</code> 先落本地队列，恢复后按顺序补发（<code>cortexdb outbox</code>；可选 <code>CORTEXDB_REMOTE_COPY=1</code> 保留本地只读副本）。</p>
+      </article>
+      <article class="card">
+        <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/></svg></div>
+        <h3>精简工具上下文与原生 CLI</h3>
+        <p><code>cortexdb serve</code> 默认只暴露 20 个常用 MCP 工具，而不是把约 180 个工具定义（约 4.5 万 token）全塞进首轮；其余走 <code>find_tools</code>、<code>call_read_tool</code>、<code>call_write_tool</code>（<code>CORTEXDB_TOOLS=all</code> 可全量列出）。每个工具都能用 <code>cortexdb</code> 命令行调用。</p>
+      </article>
+      <article class="card">
+        <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 18l6-6-6-6M8 6l-6 6 6 6"/></svg></div>
+        <h3>主流编程 Agent 全覆盖</h3>
+        <p>提供 Claude Code、Codex（含 <code>/statusline</code> 底栏）、Antigravity（<code>agy</code> 内联提示）、Cursor、Grok Build、Pi、OpenClaw、Hermes、DeepSeek Harness 与 Obsidian 插件；会话捕获支持直接调用本地 <code>cli://claude</code>、<code>cli://agy</code>、<code>cli://codex</code>，免独立 API key。</p>
       </article>
       <article class="card">
         <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="8" r="2.5"/><circle cx="9" cy="18" r="2.5"/><path d="M8.3 7.1 15.6 7.6M7 8.4 8.4 15.6M16.6 10.1 10.9 16.4"/></svg></div>
         <h3>真正的知识图谱</h3>
-        <p>RDF 1.2 三元组项、SPARQL 1.1 与 1.2、只读 Cypher、RDFS 与 OWL 2 RL 子集、SHACL 校验和 SHACL-AF 规则。每条推理出的三元组都能解释来源；矛盾会被报告，绝不靠猜来消解。</p>
+        <p>RDF 1.2 三元组项、SPARQL 1.1 与 1.2、只读 Cypher、随事实变更自动更新的 RDFS 与 OWL 2 RL 子集、SHACL 校验和 SHACL-AF 规则。每条推理出的三元组都能解释来源；矛盾会被报告，绝不靠猜来消解。</p>
       </article>
       <article class="card">
         <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h7"/><path d="m16 15 3 3-3 3"/></svg></div>
-        <h3>变更事件流</h3>
-        <p>每一次已提交的写入，都在同一个事务里写进 <code>change_log</code>：按提交顺序、恰好一次、回滚的写入不留痕。推理结果靠它自动保持最新，同步和触发器也建在它上面。</p>
-      </article>
-      <article class="card">
-        <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/></svg></div>
-        <h3>为 Agent 而生</h3>
-        <p>80 多个工具，进程内和 MCP 上名字一样。插件让 Claude Code 和 Codex 共用一个大脑，带 <code>/remember</code>、<code>/recall</code> 和自动召回钩子；gRPC 服务让多台机器共享它。</p>
-      </article>
-      <article class="card">
-        <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v18M3 12h18"/><circle cx="12" cy="12" r="9"/></svg></div>
-        <h3>不依赖模型</h3>
-        <p>CortexDB 不引入任何大模型 SDK。没有 embedder 时走词法检索——整句的中文提问也能召回——并照样建立实体图。接上任意 OpenAI 兼容的 embeddings 端点就有向量检索。</p>
-      </article>
-      <article class="card">
-        <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16v10H4z"/><path d="M8 7V5h8v2M9 12h6"/></svg></div>
-        <h3>本体与受控动作</h3>
-        <p>带主键和基数的对象、链接、接口类型，对象集代数，留审计记录的动作类型，以及能发现破坏性变更的 schema diff——Palantir 式本体，同在一个文件里。</p>
-      </article>
-      <article class="card">
-        <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/></svg></div>
-        <h3>紧凑的向量</h3>
-        <p>HNSW、IVF、Flat 索引，标量和乘积量化，以及先用 1 比特编码筛选、再精确重排的二值量化：在真实的 768 维 embedding 上 recall@10 为 0.979–0.996，内存只要 1/32。</p>
+        <h3>带记录的 Agent 工作流</h3>
+        <p>推理、执行、决策、校验节点组成 DAG，按命名策略推进，工具与记忆读写均有类型约束，支持检查点回放（<code>workflow_fork</code>）、自演进技能与只追加观测日志，Go、MCP 和 <code>cortexdb workflow</code> 均可查看。</p>
       </article>
       <article class="card">
         <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 12l2 2 4-4"/><path d="M12 3l8 4v5c0 5-3.4 8.3-8 9-4.6-.7-8-4-8-9V7z"/></svg></div>
-        <h3>答案说得出自己从哪来</h3>
-        <p>每条记录都可以带上来源、分块、生产者和可信等级——已核实、仅断言、已拒绝。<code>Authorize</code> 回调把关每一个检索候选，权限控制落在检索层。</p>
+        <h3>本体、变更流与可追溯契约</h3>
+        <p>Palantir 式对象、链接、接口类型、留审计记录的受控动作与 schema diff。每次已提交写入恰好一次进入 <code>change_log</code>。每条记录可标来源、分块、生产者与可信等级（<code>verified</code> / <code>asserted</code> / <code>refused</code>），由 <code>Authorize</code> 在检索层把关权限。</p>
+      </article>
+      <article class="card">
+        <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/></svg></div>
+        <h3>紧凑向量与 PostgreSQL 扩展</h3>
+        <p>HNSW、IVF、Flat 索引，SQ8/PQ 量化，以及 1 比特二值编码加精确重排（recall@10 0.979–0.996，内存只要 1/32）。传 <code>postgres://</code> 连接串即可切到 PostgreSQL + pgvector，支持最高 4000 维 <code>halfvec</code> HNSW 与迭代过滤扫描。</p>
       </article>
     </div>
   </div>
@@ -229,7 +228,7 @@
     <div class="section-head">
       <p class="kicker">快速开始</p>
       <h2 id="start-title">三种用法。</h2>
-      <p>嵌进 Go 程序，给编码 Agent 加上记忆，或者跑一个服务让多个客户端共享。</p>
+      <p>嵌进 Go 程序，给编码 Agent 装上共享记忆，或安装命令行与服务端供任何语言使用。</p>
     </div>
     <div class="steps">
       <div class="step">
@@ -242,50 +241,50 @@
 brain := db.<span class="tok-f">KnowledgeMemory</span>()
 
 brain.<span class="tok-f">Remember</span>(ctx, cortexdb.KnowledgeMemoryRememberRequest{
-    Content: <span class="tok-s">"Alice 喜欢用 tab 缩进。"</span>, Scope: <span class="tok-s">"user"</span>,
+    MemoryID: <span class="tok-s">"tabs"</span>,
+    UserID:   <span class="tok-s">"alice"</span>,
+    Content:  <span class="tok-s">"Alice 喜欢用 tab 缩进。"</span>,
 })
 rec, _ := brain.<span class="tok-f">Recall</span>(ctx, cortexdb.KnowledgeMemoryRecallRequest{
-    Query: <span class="tok-s">"Alice 喜欢什么缩进？"</span>,
+    Query:  <span class="tok-s">"Alice 喜欢什么缩进？"</span>,
+    UserID: <span class="tok-s">"alice"</span>,
 })
 fmt.<span class="tok-f">Println</span>(rec.ContextPack.Text) <span class="tok-c">// 带出处</span></code></pre>
         </div>
       </div>
       <div class="step">
-        <h3><span>02</span>在 Claude Code 或 Codex 里</h3>
-        <p>一个全局大脑、斜杠命令和自动召回，无需 API key。</p>
+        <h3><span>02</span>在你的编程 Agent 里</h3>
+        <p>Claude Code、Codex、Antigravity、Cursor、Grok Build 共用一个大脑。</p>
         <div class="code">
           <div class="code-head">plugin<button class="copy" type="button" data-copy="code-plugin" data-done="已复制" aria-label="复制插件命令"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg><span>复制</span></button></div>
 <pre id="code-plugin"><code><span class="tok-c"># Claude Code</span>
 /plugin marketplace add liliang-cn/cortexdb
 /plugin install cortexdb@cortexdb
 
-<span class="tok-c"># Codex</span>
-codex plugin marketplace add liliang-cn/cortexdb
-codex plugin add cortexdb@cortexdb
+<span class="tok-c"># Codex（/statusline 选 CortexDB 可开启底栏状态）</span>
+codex plugin marketplace add liliang-cn/cortexdb &amp;&amp; codex plugin add cortexdb@cortexdb
+
+<span class="tok-c"># Antigravity（从本仓库 clone 安装）</span>
+agy plugin install ./plugins/cortexdb
 
 <span class="tok-c"># Grok Build</span>
-grok plugin marketplace add liliang-cn/cortexdb
-grok plugin install cortexdb --trust
-
-<span class="tok-c"># 之后在任何会话里</span>
-/remember 预发数据库在 45432 端口
-/recall 预发数据库</code></pre>
+grok plugin marketplace add liliang-cn/cortexdb &amp;&amp; grok plugin install cortexdb --trust</code></pre>
         </div>
       </div>
       <div class="step">
-        <h3><span>03</span>任何语言</h3>
-        <p>跑一次 gRPC 服务，客户端和 Agent 都连它。</p>
+        <h3><span>03</span>CLI、内置模型与共享服务端</h3>
+        <p>用 Homebrew 或 WinGet 安装，开启进程内语义检索，或跑 gRPC 服务供多语言共享。</p>
         <div class="code">
-          <div class="code-head">shell<button class="copy" type="button" data-copy="code-grpc" data-done="已复制" aria-label="复制服务端和客户端命令"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg><span>复制</span></button></div>
-<pre id="code-grpc"><code>go install github.com/liliang-cn/cortexdb/v2/cmd/cortexdb-grpc@latest
+          <div class="code-head">shell<button class="copy" type="button" data-copy="code-grpc" data-done="已复制" aria-label="复制命令行和服务端命令"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg><span>复制</span></button></div>
+<pre id="code-grpc"><code><span class="tok-c"># macOS / Linux (Homebrew) · Windows: winget install liliang-cn.CortexDB</span>
+brew install liliang-cn/tap/cortexdb
 
-<span class="tok-c"># 类型化客户端</span>
-cargo add cortexdb-client
-pip install cortexdb-client
-npm install cortexdb-client
+<span class="tok-c"># 可选：开启内置纯 Go 语义检索（无需 API key）</span>
+cortexdb model use multilingual
+cortexdb search 部署 key 是怎么定的
 
-<span class="tok-c"># 多台机器共享一个大脑</span>
-export CORTEXDB_REMOTE=host:port</code></pre>
+<span class="tok-c"># Rust / Python / Node 类型化客户端，连 cortexdb-grpc</span>
+cargo add cortexdb-client  <span class="tok-c"># pip / npm install cortexdb-client</span></code></pre>
         </div>
       </div>
     </div>
@@ -296,12 +295,12 @@ export CORTEXDB_REMOTE=host:port</code></pre>
   <div class="wrap">
     <div class="section-head">
       <p class="kicker">评测</p>
-      <h2 id="bench-title"><span class="ph">不用 embedding 模型，</span><span class="ph">多跳召回</span><span class="ph">提升 15 个点。</span></h2>
-      <p>标准检索评测走的是应用实际调用的同一套公开 API——先 <code>SaveKnowledge</code>，再 <code>SearchKnowledge</code>——用 <code>cortexdb-bench</code> 跑。不接 embedder；<code>auto</code> 是默认模式。</p>
+      <h2 id="bench-title"><span class="ph">词法与图游走够强，</span><span class="ph">开启内置模型</span><span class="ph">更进一步。</span></h2>
+      <p>标准检索评测走应用实际调用的同一套公开 API——先 <code>SaveKnowledge</code>，再 <code>SearchKnowledge</code>——用 <code>cortexdb-bench</code> 跑，并在夜间 CI 中守住下限。</p>
     </div>
     <div class="table-wrap">
       <table>
-        <caption>完整问题集上的 recall@5（LongMemEval 为固定种子抽取的 100 题）。CortexDB v2.115.0，SQLite，Apple M2 Pro。</caption>
+        <caption><strong>不接嵌入模型</strong> — 完整问题集上的 recall@5（LongMemEval 为固定种子抽取的 100 题），SQLite，Apple M2 Pro。<code>auto</code> 是默认模式。</caption>
         <thead>
           <tr><th scope="col">评测集</th><th scope="col">类型</th><th scope="col" class="num">词法</th><th scope="col" class="num">Auto</th><th scope="col" class="bar-cell">Auto 对比词法</th><th scope="col" class="num">p95</th></tr>
         </thead>
@@ -313,12 +312,24 @@ export CORTEXDB_REMOTE=host:port</code></pre>
         </tbody>
       </table>
     </div>
-    <p class="note">多跳提升来自在 <code>SaveKnowledge</code> 建立的实体图上做个性化 PageRank 游走；在单跳的对话记忆上，<code>auto</code> 保持词法的召回，因为大多数段落都提到的实体（比如对话里的说话人）不会被用作游走起点。数据集用 sha256 固定；用 <a href="https://github.com/liliang-cn/cortexdb/tree/main/cmd/cortexdb-bench"><code>go run ./cmd/cortexdb-bench</code></a> 复现。</p>
+    <div class="table-wrap">
+      <table>
+        <caption><strong>内置纯 Go 嵌入模型</strong> — 开启按分融合后的 recall@10（<code>cortexdb model use multilingual</code> / <code>english</code>），纯进程内运行，无需 API key 或外部服务。</caption>
+        <thead>
+          <tr><th scope="col">评测集</th><th scope="col">题数</th><th scope="col" class="num">纯词法</th><th scope="col" class="num">multilingual</th><th scope="col" class="num">english</th><th scope="col" class="bar-cell">最佳内置模型对比词法</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">LoCoMo（英文对话）</th><td>1,536</td><td class="num">62.5%</td><td class="num gain">70.2%</td><td class="num gain">71.9%</td><td class="bar-cell"><div class="meter" role="img" aria-label="62.5% 到 71.9%"><b style="width:71.9%"></b><s style="width:62.5%"></s></div></td></tr>
+          <tr><th scope="row">MIRACL（中文段落）</th><td>200</td><td class="num">70.0%</td><td class="num gain">96.5%</td><td class="num">62.0%</td><td class="bar-cell"><div class="meter" role="img" aria-label="70.0% 到 96.5%"><b style="width:96.5%"></b><s style="width:70.0%"></s></div></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">不接 embedder 时，多跳提升来自在 <code>SaveKnowledge</code> 建立的实体图上做个性化 PageRank 游走；开启内置模型后，向量与关键词结果按匹配分数融合（<code>multilingual</code> 覆盖中英日韩等 12 种语言，<code>english</code> 专攻纯英文库）。用 <a href="https://github.com/liliang-cn/cortexdb/tree/main/cmd/cortexdb-bench"><code>go run ./cmd/cortexdb-bench</code></a> 复现。</p>
     <div class="stats">
+      <div class="stat"><b>96.5%</b><span>MIRACL 中文 recall@10（内置纯 Go <code>multilingual</code>，对比纯词法 70.0%）</span></div>
+      <div class="stat"><b>20 / ~180</b><span>默认列出的常用 MCP 工具数，每会话省下约 4.5 万 token，其余按需调用</span></div>
+      <div class="stat"><b>0 错误</b><span>3897 个 openCypher TCK 场景零错误；W3C RDF 1.2 与 SPARQL 1.2 在 SQLite / PG 全通过</span></div>
       <div class="stat"><b>0.979–0.996</b><span>1 比特二值编码加精确重排的 recall@10，内存只要 1/32</span></div>
-      <div class="stat"><b>0 错误</b><span>3897 个 openCypher TCK 场景零错误答案——做不到的，直接拒绝</span></div>
-      <div class="stat"><b>W3C 测试集</b><span>范围内的 RDF 1.2 与 SPARQL 1.2 测试在 SQLite 和 PostgreSQL 上通过</span></div>
-      <div class="stat"><b>恰好一次</b><span>每次已提交写入都按提交顺序进入变更事件流；回滚不留痕</span></div>
     </div>
   </div>
 </section>
@@ -328,23 +339,23 @@ export CORTEXDB_REMOTE=host:port</code></pre>
     <div>
       <p class="kicker">看得见</p>
       <h2 id="see-title">一个能看进去的大脑。</h2>
-      <p class="lede" style="font-size:1.06rem">CortexDB 生来可检查。<code>serve_graph_3d</code> 直接从处理调用的 MCP 服务里提供实时视图，Agent 碰到哪里，图就在哪里亮起来。可以在整个库里查找任意节点、直接提问、跑只读 Cypher，再一个节点一个节点地展开。<code>graph_schema</code> 报告数据实际呈现的 schema，每条推理出的事实都能追溯到它所依据的事实。</p>
+      <p class="lede" style="font-size:1.06rem">CortexDB 生来可检查。<code>serve_graph_3d</code>（或 <code>cortexdb graph 3d</code>）直接在库上起一个网页实时视图，经单条带断点回放的 SSE 流推送，Agent 召回和写入时图谱同步点亮。一处浏览 3D 图谱、变更、活动、召回、图书馆、本体与版本、分析及实时统计，中英双语切换。</p>
       <ul class="checks">
-        <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg><span>三套主题，各有浅色和深色，默认跟随系统</span></li>
-        <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg><span>手机上也好用：详情面板变成底部抽屉</span></li>
-        <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg><span>每个视图都是一个链接：<code>?focus=</code>、<code>?ask=</code>、<code>?cypher=</code>、<code>?theme=</code></span></li>
+        <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg><span>默认浅色主题，支持切换深色，内置中英文双语（<code>?lang=</code>）</span></li>
+        <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg><span>手机上也好用：详情面板自动变成底部抽屉</span></li>
+        <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg><span>每个视图都是一个链接：<code>?focus=</code>、<code>?ask=</code>、<code>?cypher=</code>、<code>?as_of=</code>、<code>?view=library</code></span></li>
+        <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg><span>默认只监听本机回环；挂反向代理对外提供时由 <code>CORTEXDB_VIEW_TOKEN</code> 鉴权</span></li>
         <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg><span>一个文件：备份、拷贝、比对，或直接用 <code>sqlite3</code> 打开</span></li>
-        <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg><span>每条推理都有解释，每个矛盾都有报告</span></li>
       </ul>
     </div>
     <figure class="duo">
-      <div class="screen">
+      <div class="screen screen-light">
         <div class="screen-bar" aria-hidden="true"><i></i><i></i><i></i><span>?theme=ember&amp;mode=light&amp;focus=pkg/liveview</span></div>
         <img src="../assets/img/live-view-light-1600.webp"
              srcset="../assets/img/live-view-light-800.webp 800w, ../assets/img/live-view-light-1600.webp 1600w"
              sizes="(min-width: 980px) 560px, 100vw"
              width="1600" height="1000" loading="lazy" decoding="async"
-             alt="Ember 浅色主题下的实时视图：聚焦一个包，文件名标在场景里，右侧是详情面板">
+             alt="浅色主题下的实时视图：聚焦一个包，文件名标在场景里，右侧是详情面板">
       </div>
       <div class="phone">
         <img src="../assets/img/live-view-phone-390.webp"
@@ -353,7 +364,7 @@ export CORTEXDB_REMOTE=host:port</code></pre>
              width="390" height="844" loading="lazy" decoding="async"
              alt="手机上的实时视图：上方是聚焦的包，详情面板是底部抽屉">
       </div>
-      <figcaption class="caption">桌面上是 Ember 浅色，手机上是 Space 深色。</figcaption>
+      <figcaption class="caption">桌面端浅色视图与右侧详情面板，移动端底部抽屉布局。</figcaption>
     </figure>
   </div>
 </section>
@@ -368,10 +379,10 @@ export CORTEXDB_REMOTE=host:port</code></pre>
       <div class="card">
         <h3>适合</h3>
         <ul class="checks">
-          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg><span>Agent 需要记忆和知识图谱，又不想多运维一个服务</span></li>
-          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg><span>检索要能离线工作、不需要 API key</span></li>
-          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg><span>答案必须说清出处和可信程度</span></li>
-          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg><span>多个 Agent 或多台机器要共享一个大脑</span></li>
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg><span>Agent 需要记忆、工作流和知识图谱，又不想多运维一个服务</span></li>
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg><span>词法或语义检索都要能离线工作、不需要 API key</span></li>
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg><span>答案必须说清出处、标出代码改动并给出可信程度</span></li>
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg><span>多个编程 Agent 或多台机器要共享一个大脑，且断网不丢写</span></li>
         </ul>
       </div>
       <div class="card">
@@ -393,14 +404,14 @@ export CORTEXDB_REMOTE=host:port</code></pre>
       <h2 id="faq-title">直接回答。</h2>
     </div>
     <div class="faq">
-      <details open><summary>CortexDB 是什么？</summary><div><p>CortexDB 是一个开源 Go 库，把 AI Agent 的记忆和知识存进一个 SQLite 文件：向量、全文检索、RAG 文档、分作用域的记忆，以及可以用 SPARQL 或只读 Cypher 查询的 RDF 知识图谱。它运行在你的程序里，不需要单独部署服务，采用 MIT 协议。</p></div></details>
-      <details><summary>CortexDB 需要 embedding 模型或大模型吗？</summary><div><p>不需要。CortexDB 不引入任何大模型 SDK。没有 embedder 时使用词法检索（FTS5，中文、日文整句提问都能召回），并照样建立实体图供图游走检索使用。接入任意 OpenAI 兼容的 embeddings 端点（例如 Ollama）即可启用向量和混合检索。</p></div></details>
-      <details><summary>CortexDB 和向量数据库有什么区别？</summary><div><p>向量数据库存 embedding、回答最近邻查询。CortexDB 是嵌入式库，除了向量，还管理分作用域的 Agent 记忆、RAG 文档，以及带推理和校验的知识图谱，全部在代码旁边的一个文件里。它不是分布式向量数据库，也不是企业级 RDF 服务器。</p></div></details>
-      <details><summary>Go 以外的语言能用 CortexDB 吗？</summary><div><p>可以。<code>cortexdb-grpc</code> 服务端通过 gRPC 提供同一个大脑，并有 Rust（<code>cargo add cortexdb-client</code>）、Python（<code>pip install cortexdb-client</code>）和 Node.js（<code>npm install cortexdb-client</code>）的类型化客户端。Agent 也可以通过它的 MCP 服务端使用。</p></div></details>
-      <details><summary>CortexDB 能接入 Claude Code 和 Codex 吗？</summary><div><p>能。它为 Claude Code、Codex 和 Grok Build 都提供插件。在 Claude Code 中运行 <code>/plugin marketplace add liliang-cn/cortexdb</code>，再运行 <code>/plugin install cortexdb@cortexdb</code>。在 Grok Build 中运行 <code>grok plugin marketplace add liliang-cn/cortexdb</code>，再运行 <code>grok plugin install cortexdb --trust</code>。插件默认词法模式，无需 API key，在 <code>~/.cortexdb/cortexdb.db</code> 保存一个全局大脑；多台机器指向同一个 <code>cortexdb-grpc</code> 服务即可共享。</p></div></details>
-      <details><summary>CortexDB 支持哪些数据库？</summary><div><p>默认 SQLite，使用纯 Go 的 modernc.org/sqlite 驱动，因此没有 CGO。用 <code>postgres://</code> 连接串即可把同一个大脑搬到 PostgreSQL + pgvector；向量、混合检索、记忆和 RDF 图在两者上行为一致。</p></div></details>
-      <details><summary>CortexDB 支持哪些图查询？</summary><div><p>SPARQL 1.1（有文档说明的实用子集）及 SPARQL 1.2 三元组项，属性图上的只读 Cypher，随事实变化自动保持最新的 RDFS 与 OWL 2 RL 子集推理，SHACL 校验和 SHACL-AF 三元组规则。范围内的 W3C RDF 1.2 与 SPARQL 1.2 测试集在 SQLite 和 PostgreSQL 上均通过。</p></div></details>
-      <details><summary>不用 embedder 时，CortexDB 的检索效果如何？</summary><div><p>用 <code>cortexdb-bench</code> 经公开 API 实测，不接 embedder，默认 <code>auto</code> 模式与纯词法检索的 recall@5 对比：2WikiMultiHopQA 0.807 对 0.657，MuSiQue 0.542 对 0.457，LoCoMo 0.495 对 0.493，LongMemEval 0.862 对 0.861，p95 延迟低于 30 毫秒。多跳问题的提升来自在实体图上做的个性化 PageRank 游走。</p></div></details>
+      <details open><summary>CortexDB 是什么？</summary><div><p>CortexDB 是一个开源 Go 库，也是编程 Agent 的共享记忆大脑，把向量、全文检索、RAG 文档、分作用域记忆、工作流以及可用 SPARQL 或只读 Cypher 查询的 RDF 知识图谱存进一个 SQLite 文件。它可直接嵌进程序，或通过 MCP 与 gRPC 使用，采用 MIT 协议。</p></div></details>
+      <details><summary>CortexDB 需要 embedding 模型或大模型吗？</summary><div><p>不需要。开箱即用词法检索与图游走（FTS5 带中文/日文二元组索引，整句中文提问也能召回）。需要按语义检索时，运行 <code>cortexdb model use multilingual</code>（支持 12 种语言）或 <code>english</code> 即可在纯 Go 进程内运行内置嵌入模型，不需要 API key、Python 或外部服务；也可以接入任意 OpenAI 兼容的 embeddings 端点（例如 Ollama）。</p></div></details>
+      <details><summary>CortexDB 和向量数据库有什么区别？</summary><div><p>向量数据库存 embedding、回答最近邻查询。CortexDB 是嵌入式库，除了向量，还管理分作用域的 Agent 记忆、代码变更提醒与召回反馈、RAG 文档、DAG 工作流，以及带推理和校验的知识图谱，全部在代码旁边的一个文件里。它不是分布式向量数据库，也不是企业级 RDF 服务器。</p></div></details>
+      <details><summary>Go 以外的语言能用 CortexDB 吗？</summary><div><p>可以。<code>cortexdb-grpc</code> 服务端通过 gRPC 与 REST 提供同一个大脑（支持 TLS 与令牌鉴权），并提供 Rust（<code>cargo add cortexdb-client</code>）、Python（<code>pip install cortexdb-client</code>）和 Node.js（<code>npm install cortexdb-client</code>）类型化客户端。每个工具也可以通过 <code>cortexdb</code> 命令行（Homebrew / WinGet）或 MCP 调用。</p></div></details>
+      <details><summary>CortexDB 支持哪些编程 Agent？</summary><div><p>提供 Claude Code、Codex（含 <code>/statusline</code> 底栏）、Antigravity（<code>agy</code>，含内联 hook 提示）、Cursor、Grok Build、Pi、OpenClaw、Hermes、DeepSeek Harness 和 Obsidian 插件。<code>cortexdb serve</code> 默认只列出 20 个常用 MCP 工具，而不是把约 180 个工具定义（约 4.5 万 token）全塞进首轮，其余通过 <code>find_tools</code>、<code>call_read_tool</code> 和 <code>call_write_tool</code> 按需调用。多台机器可连同一个 <code>cortexdb-grpc</code> 共享大脑，断网时写入先落本地队列，恢复后按顺序补发。</p></div></details>
+      <details><summary>CortexDB 支持哪些数据库？</summary><div><p>默认 SQLite，使用纯 Go 的 modernc.org/sqlite 驱动，无 CGO。用 <code>postgres://</code> 连接串即可把同一个大脑迁到 PostgreSQL + pgvector（支持最高 4000 维的 <code>halfvec</code> HNSW 索引与 pgvector 0.8+ 迭代过滤扫描）；向量、混合检索、记忆和 RDF 图在两者上行为一致。</p></div></details>
+      <details><summary>CortexDB 支持哪些图查询？</summary><div><p>SPARQL 1.1（有文档说明的实用子集）与 SPARQL 1.2 三元组项，属性图上的只读 Cypher，双时间历史快照（<code>as_of</code>），随事实变化自动保持最新的 RDFS 与 OWL 2 RL 子集推理，SHACL 校验和 SHACL-AF 三元组规则。范围内的 W3C RDF 1.2 与 SPARQL 1.2 测试集在 SQLite 和 PostgreSQL 上均通过。</p></div></details>
+      <details><summary>CortexDB 的检索效果如何？</summary><div><p>用 <code>cortexdb-bench</code> 经公开 API 实测：不接 embedder 时，默认 <code>auto</code> 模式与纯词法检索的 recall@5 对比为 2WikiMultiHopQA 0.807 对 0.657、MuSiQue 0.542 对 0.457、LoCoMo 0.495 对 0.493、LongMemEval 0.862 对 0.861，p95 延迟低于 30 毫秒。启用内置纯 Go 嵌入模型与按分融合后，LoCoMo（1536 题）recall@10 从纯词法 62.5% 提升到 70.2%（<code>multilingual</code>）和 71.9%（<code>english</code>），MIRACL 中文（200 题）从 70.0% 提升到 96.5%。</p></div></details>
     </div>
   </div>
 </section>
@@ -409,8 +420,8 @@ export CORTEXDB_REMOTE=host:port</code></pre>
   <div class="wrap">
     <div class="cta">
       <div>
-        <h2 id="cta-title">今天就给你的 Agent 装上记忆。</h2>
-        <p>MIT 协议开源。一条命令加进 Go 模块。</p>
+        <h2 id="cta-title">今天就给你的 Agent 装上共享记忆。</h2>
+        <p>MIT 协议开源。一条命令加进 Go 模块、命令行或你的编程 Agent。</p>
       </div>
       <div class="hero-cta" style="margin:0">
         <a class="btn btn-primary" href="https://github.com/liliang-cn/cortexdb">在 GitHub 上 Star</a>
@@ -433,7 +444,7 @@ export CORTEXDB_REMOTE=host:port</code></pre>
         <h4>文档</h4>
         <ul>
           <li><a href="https://github.com/liliang-cn/cortexdb/blob/main/docs/GUIDE_CN.md">中文指南</a></li>
-          <li><a href="https://github.com/liliang-cn/cortexdb/blob/main/README_CN.md">中文 README</a></li>
+          <li><a href="https://github.com/liliang-cn/cortexdb/blob/main/docs/INTEGRATION_CN.md">接入你的 Agent</a></li>
           <li><a href="https://pkg.go.dev/github.com/liliang-cn/cortexdb/v2">Go API 文档</a></li>
           <li><a href="https://github.com/liliang-cn/cortexdb/blob/main/CHANGELOG.md">更新日志</a></li>
         </ul>
@@ -444,7 +455,7 @@ export CORTEXDB_REMOTE=host:port</code></pre>
           <li><a href="https://crates.io/crates/cortexdb-client">Rust</a></li>
           <li><a href="https://pypi.org/project/cortexdb-client/">Python</a></li>
           <li><a href="https://www.npmjs.com/package/cortexdb-client">Node.js</a></li>
-          <li><a href="https://github.com/liliang-cn/cortexdb/releases">gRPC 服务端二进制</a></li>
+          <li><a href="https://github.com/liliang-cn/cortexdb/releases">CLI 与 gRPC 二进制</a></li>
         </ul>
       </div>
       <div>
@@ -452,6 +463,7 @@ export CORTEXDB_REMOTE=host:port</code></pre>
         <ul>
           <li><a href="https://github.com/liliang-cn/cortexdb">GitHub</a></li>
           <li><a href="../llms.txt">llms.txt</a></li>
+          <li><a href="../llms-full.txt">llms-full.txt</a></li>
           <li><a href="../" hreflang="en" lang="en">English</a></li>
         </ul>
       </div>

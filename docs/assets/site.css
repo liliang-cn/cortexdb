@@ -259,6 +259,7 @@ h1, h2 { text-wrap: balance; }
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  max-width: 100%;
   font-family: var(--mono);
   font-size: 13px;
   color: var(--accent-ink);
@@ -267,7 +268,7 @@ h1, h2 { text-wrap: balance; }
   border-radius: 999px;
   padding: 5px 12px;
 }
-.eyebrow .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.eyebrow .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
 
 .section { padding-block: clamp(56px, 8vw, 104px); }
 .section + .section { border-top: 1px solid var(--line); }
@@ -358,6 +359,18 @@ h1, h2 { text-wrap: balance; }
 .screen-bar i { width: 10px; height: 10px; border-radius: 50%; background: #3a4354; }
 .screen-bar span { margin-left: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .screen img, .screen video { width: 100%; aspect-ratio: 16 / 10; object-fit: cover; }
+.screen-light {
+  background: var(--surface);
+  border-color: var(--line-strong);
+  box-shadow: 0 2px 4px rgb(21 23 28 / 0.05), 0 28px 54px -26px rgb(21 23 28 / 0.22);
+}
+.screen-light .screen-bar {
+  background: var(--sunken);
+  border-bottom-color: var(--line);
+  color: var(--muted);
+}
+.screen-light .screen-bar i { background: #d4d0c7; }
+.screen-light img { aspect-ratio: auto; object-fit: contain; background: var(--surface); }
 .caption { margin-top: 12px; font-size: 14px; color: var(--muted); }
 
 /* Grid items default to min-width: auto, so a line that never wraps — the
@@ -467,6 +480,7 @@ h1, h2 { text-wrap: balance; }
   border: 1px solid var(--line);
   border-radius: var(--radius);
 }
+.table-wrap + .table-wrap { margin-top: 20px; }
 table { width: 100%; border-collapse: collapse; font-size: 15px; min-width: 560px; }
 caption { text-align: left; padding: 16px 20px 0; color: var(--muted); font-size: 14px; caption-side: top; }
 th, td { padding: 13px 20px; text-align: left; border-bottom: 1px solid var(--line); white-space: nowrap; }
