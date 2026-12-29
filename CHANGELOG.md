@@ -4,9 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.190.1] - 2026-12-29
+
 ### Fixed
 
-- **Search with an embedder finds more in the first ten again.** Vector scores closer together than 0.25 were barely told apart when joined with the keyword results; the limit is now 0.03. On LoCoMo, recall@10 goes from 60.5% to 63.3% with the `multilingual` model and from 59.9% to 64.7% with `english`; recall@1 drops 2.1 and 1.4 points.
+- **A name of two or three words is answered by the passages that hold it.** With an embedder, `knowledge_search` for `vinh nguyen` or `"vinh nguyen"` puts the passages with those words side by side first. Before, passages with neither word could rank above them. (#340, by @lfoletti)
+- **Search with an embedder finds more in the first ten again.** Vector scores closer together than 0.25 were barely told apart when joined with the keyword results; the limit is now 0.03. On LoCoMo, recall@10 goes from 60.5% to 63.3% with the `multilingual` model and from 59.9% to 64.7% with `english`; recall@1 drops 2.1 and 1.4 points. (#341)
 
 ## [2.190.0] - 2026-12-26
 
