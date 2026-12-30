@@ -29,7 +29,7 @@ export type RecallPlan = {
   project?: string
 }
 
-export type Recall = { hits: RecallHit[]; ms: number; plan: RecallPlan; degraded?: string[] }
+export type Recall = { hits: RecallHit[]; ms: number; plan: RecallPlan; degraded?: string[]; embedTimedOut?: boolean }
 
 export type CapturedMemory = { slug: string; content: string }
 

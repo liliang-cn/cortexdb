@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`cortexdb-live` says when the embedder was slow, not gone.** A recall whose query took too long to embed now shows `embedding timed out, keyword only`; `embedder unreachable` is left for the other failures.
+
 ## [2.191.0] - 2026-12-30
 
 ### Added

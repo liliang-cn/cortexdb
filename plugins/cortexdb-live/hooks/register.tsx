@@ -63,6 +63,7 @@ const STRINGS = {
     recallTime: (s: string) => `召回 ${s}s`,
     skipped: '这条不用召回',
     keywordOnly: '向量服务连不上，只用了关键词',
+    embedTimedOut: '向量化超时，只用了关键词',
     unverified: (grade: string) => `⚠ 未验证（${grade}）`,
     verified: (why?: string) => (why ? `✓ 已验证：${why}` : '✓ 已验证'),
     unreachable: '连不上',
@@ -96,6 +97,7 @@ const STRINGS = {
     recallTime: (s: string) => `recall ${s}s`,
     skipped: 'no recall needed',
     keywordOnly: 'embedder unreachable, keyword only',
+    embedTimedOut: 'embedding timed out, keyword only',
     unverified: (grade: string) => `⚠ unverified (${grade})`,
     verified: (why?: string) => (why ? `✓ verified: ${why}` : '✓ verified'),
     unreachable: 'unreachable',
@@ -110,7 +112,7 @@ const STRINGS = {
 }
 
 type Lang = keyof typeof STRINGS
-type Brain = { where?: string; nodes?: number; error?: string; recallMs?: number; skipped?: boolean; degraded?: string[] }
+type Brain = { where?: string; nodes?: number; error?: string; recallMs?: number; skipped?: boolean; degraded?: string[]; embedTimedOut?: boolean }
 
 let server: string | undefined
 let lang: Lang = 'en'
@@ -194,7 +196,7 @@ function showStatus($: EngineInterface) {
     if (brain.nodes !== undefined) parts.push(t().nodes(brain.nodes.toLocaleString('en-US')))
     if (brain.skipped) parts.push(t().skipped)
     else if (brain.recallMs !== undefined) parts.push(t().recallTime((brain.recallMs / 1000).toFixed(1)))
-    if (!brain.skipped && brain.degraded?.includes('embedder_unreachable')) parts.push(`⚠ ${t().keywordOnly}`)
+    if (!brain.skipped && brain.degraded?.includes('embedder_unreachable')) parts.push(`⚠ ${brain.embedTimedOut ? t().embedTimedOut : t().keywordOnly}`)
   }
   $.ui.status(parts.join(' · '))
 }
@@ -358,6 +360,11 @@ async function planRecall($: EngineInterface, prompt: string): Promise<Planned> 
   }
 }
 
+// The brain reports a slow embedder and a dead one as the same
+// "embedder_unreachable"; the decision's reason carries the error.
+const embedTimedOut = (payload: RecallPayload) =>
+  [payload.memory_decision?.reason, payload.knowledge_decision?.reason].some(reason => reason?.includes('context deadline exceeded'))
+
 async function recall($: EngineInterface, prompt: string): Promise<Recall | 'skip'> {
   const started = await $.clock.now()
   const { args, plan, skip } = await planRecall($, prompt)
@@ -400,7 +407,7 @@ async function recall($: EngineInterface, prompt: string): Promise<Recall | 'ski
   ].filter(hit => hit.snippet !== '')
   // Standing rules first, as the brain's context pack puts them.
   hits.sort((a, b) => Number(b.rule === true) - Number(a.rule === true))
-  return { hits, ms: (await $.clock.now()) - started, plan, degraded: payload.degraded ?? [] }
+  return { hits, ms: (await $.clock.now()) - started, plan, degraded: payload.degraded ?? [], embedTimedOut: embedTimedOut(payload) }
 }
 
 // The memories the brain listed as standing rules: the context pack's rules
@@ -1057,7 +1064,7 @@ export const register: Register = (on, options) => {
       return { ...result, additionalContext: others }
     }
 
-    brain = { ...brain, error: undefined, skipped: false, recallMs: found.ms, degraded: found.degraded }
+    brain = { ...brain, error: undefined, skipped: false, recallMs: found.ms, degraded: found.degraded, embedTimedOut: found.embedTimedOut }
     if (brain.nodes === undefined) void refreshStats($)
     showStatus($)
     await update($, last, () => found)
@@ -1152,8 +1159,8 @@ type RecallPayload = {
   // What did not run: "embedder_unreachable" means keyword search only.
   degraded?: string[]
   context_pack?: { sections?: { kind?: string; source_ids?: string[] }[] }
-  memory_decision?: { effective_mode?: string }
-  knowledge_decision?: { effective_mode?: string }
+  memory_decision?: { effective_mode?: string; reason?: string }
+  knowledge_decision?: { effective_mode?: string; reason?: string }
   memories?: MemoryHit[]
   knowledge?: KnowledgeHit[]
   results?: KnowledgeHit[]
