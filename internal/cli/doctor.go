@@ -50,7 +50,9 @@ const localCheckTimeout = 10 * time.Minute
 // directory cannot be written, with no -shm file for a reader to attach to.
 const sqliteReadonlyDirectory = 1544
 
-func runDoctor(args []string) error {
+// runDoctor prints JSON to --format json and to `cortexdb-mcp-stdio --doctor`,
+// whose output scripts read.
+func runDoctor(inv *invocation, args []string) error {
 	selfTest := false
 	for _, arg := range args {
 		if arg != "--self-test" {
@@ -75,7 +77,11 @@ func runDoctor(args []string) error {
 		report.Status = "failed"
 		report.Error = err.Error()
 	}
-	if encodeErr := json.NewEncoder(os.Stdout).Encode(report); encodeErr != nil {
+	if !inv.json() && !inv.legacy {
+		writeDoctor(inv.stdout, report)
+		return err
+	}
+	if encodeErr := json.NewEncoder(inv.stdout).Encode(report); encodeErr != nil {
 		return encodeErr
 	}
 	return err
@@ -220,7 +226,7 @@ func searchState(model string) string {
 		if env := envEmbedderName(); env != "" {
 			return "words and meaning, with " + env + " from the environment"
 		}
-		return "words only; `cortexdb model use NAME` adds search by meaning"
+		return "words only; `cortexdb model use multilingual` adds search by meaning"
 	}
 	m, err := localembed.FromURL(model)
 	switch {

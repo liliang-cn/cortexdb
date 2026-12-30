@@ -257,12 +257,15 @@ fmt.<span class="tok-f">Println</span>(rec.ContextPack.Text) <span class="tok-c"
         <p>Claude Code、Codex、Antigravity、Cursor、Grok Build 共用一个大脑。</p>
         <div class="code">
           <div class="code-head">plugin<button class="copy" type="button" data-copy="code-plugin" data-done="已复制" aria-label="复制插件命令"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg><span>复制</span></button></div>
-<pre id="code-plugin"><code><span class="tok-c"># Claude Code</span>
-/plugin marketplace add liliang-cn/cortexdb
-/plugin install cortexdb@cortexdb
+<pre id="code-plugin"><code><span class="tok-c"># 连上 Claude Code、Codex 和 Grok Build</span>
+cortexdb setup
+
+<span class="tok-c"># Claude Code</span>
+claude plugin marketplace add liliang-cn/cortexdb --sparse .claude-plugin plugins/cortexdb plugins/cortexdb-live
+claude plugin install cortexdb@cortexdb
 
 <span class="tok-c"># Codex（/statusline 选 CortexDB 可开启底栏状态）</span>
-codex plugin marketplace add liliang-cn/cortexdb &amp;&amp; codex plugin add cortexdb@cortexdb
+codex plugin marketplace add liliang-cn/cortexdb --sparse .agents --sparse plugins/cortexdb &amp;&amp; codex plugin add cortexdb@cortexdb
 
 <span class="tok-c"># Antigravity（从本仓库 clone 安装）</span>
 agy plugin install ./plugins/cortexdb
@@ -278,6 +281,7 @@ grok plugin marketplace add liliang-cn/cortexdb &amp;&amp; grok plugin install c
           <div class="code-head">shell<button class="copy" type="button" data-copy="code-grpc" data-done="已复制" aria-label="复制命令行和服务端命令"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg><span>复制</span></button></div>
 <pre id="code-grpc"><code><span class="tok-c"># macOS / Linux (Homebrew) · Windows: winget install liliang-cn.CortexDB</span>
 brew install liliang-cn/tap/cortexdb
+cortexdb setup
 
 <span class="tok-c"># 可选：开启内置纯 Go 语义检索（无需 API key）</span>
 cortexdb model use multilingual

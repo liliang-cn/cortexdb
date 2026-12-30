@@ -8,28 +8,39 @@ Memory your coding agents share. Tell Claude Code something once, and Codex, you
 
 ## Install
 
+```sh
+brew install liliang-cn/tap/cortexdb    # Windows: winget install liliang-cn.CortexDB
+cortexdb setup
+```
+
+`setup` connects Claude Code, Codex and Grok Build, turns on search by meaning and imports the notes they already keep. It asks before each step.
+
+Try it: tell Claude Code *"remember that deploys happen on Tuesday"*, then ask Codex *"when do we deploy?"*
+
+**A second machine**, with the brain served by [`cortexdb-grpc`](docs/GUIDE.md#shared-brain--one-cortexdb-many-agents-and-machines):
+
+```sh
+cortexdb --remote HOST:47821 --remote-token-file token.txt setup
+```
+
+<details>
+<summary>Without the CLI, and other agents</summary>
+
 Claude Code:
 
 ```
-/plugin marketplace add liliang-cn/cortexdb
-/plugin install cortexdb@cortexdb
+claude plugin marketplace add liliang-cn/cortexdb --sparse .claude-plugin plugins/cortexdb plugins/cortexdb-live
+claude plugin install cortexdb@cortexdb
 ```
 
 Codex:
 
 ```
-codex plugin marketplace add liliang-cn/cortexdb && codex plugin add cortexdb@cortexdb
+codex plugin marketplace add liliang-cn/cortexdb --sparse .agents --sparse plugins/cortexdb
+codex plugin add cortexdb@cortexdb
 ```
 
-In Codex CLI, `/statusline` → CortexDB shows the connected endpoint, recall counts, latency, saves and capture state in the footer (reads local hook events only).
-
-Antigravity (`agy`), from a clone of this repo:
-
-```
-agy plugin install ./plugins/cortexdb
-```
-
-Its `SessionStart` and `PreInvocation` hooks print a one-line inline notice with the CortexDB address, counts and latency (`CORTEXDB_AGY_HOOK_NOTICE=0` disables it).
+In Codex CLI, `/statusline` → CortexDB shows the connected endpoint, recall counts, latency, saves and capture state in the footer.
 
 Grok Build:
 
@@ -37,25 +48,28 @@ Grok Build:
 grok plugin marketplace add liliang-cn/cortexdb && grok plugin install cortexdb --trust
 ```
 
-Cursor loads the same plugin from `.cursor-plugin/plugin.json`. Its hooks inject project memory at session start, add file memory after a read, and capture the session when it ends. Pi, OpenClaw and Hermes have their own adapters under `plugins/pi-cortexdb`, `plugins/openclaw-cortexdb-memory` and `plugins/hermes-cortexdb-memory`.
-
-Go:
+Antigravity (`agy`), from a clone of this repo:
 
 ```
-go get github.com/liliang-cn/cortexdb/v2
+agy plugin install ./plugins/cortexdb
 ```
 
-CLI, MCP server, and gRPC server binaries (`cortexdb`, `cortexdb-mcp-stdio`, `cortexdb-grpc`):
+Cursor loads the same plugin from `.cursor-plugin/plugin.json`. Pi, OpenClaw and Hermes have adapters under `plugins/pi-cortexdb`, `plugins/openclaw-cortexdb-memory` and `plugins/hermes-cortexdb-memory`. Also for [DeepSeek Harness](plugins/dsh-cortexdb-memory/README.md) and [Obsidian](plugins/obsidian-cortexdb/README.md), with Rust, Python and Node clients (`cortexdb-client`).
 
-```sh
-# macOS / Linux (Homebrew)
-brew install liliang-cn/tap/cortexdb
+</details>
 
-# Windows (WinGet)
-winget install liliang-cn.CortexDB
-```
+## How well it finds things
 
-Also for [DeepSeek Harness](plugins/dsh-cortexdb-memory/README.md), [Obsidian](plugins/obsidian-cortexdb/README.md), and Rust, Python and Node clients (`cortexdb-client`).
+[LongMemEval](https://github.com/xiaowu0162/LongMemEval), all 470 questions that have an answer to find, with no model and no API key:
+
+| | first 5 | first 10 |
+| --- | --- | --- |
+| Questions with a right session among the results | 94.5% | 95.3% |
+| Right sessions found (recall) | 87.1% | 90.4% |
+
+These score retrieval, not generated answers, so they do not compare with answer-accuracy scores. Reproduce: `go run ./cmd/cortexdb-bench --fetch --dataset longmemeval --mode auto`
+
+[CortexDB beside claude-mem, mem0, Hindsight and Basic Memory](https://liliang-cn.github.io/cortexdb/compare.html)
 
 ## What you get
 
@@ -69,6 +83,10 @@ Also for [DeepSeek Harness](plugins/dsh-cortexdb-memory/README.md), [Obsidian](p
 
 ## In Go
 
+```
+go get github.com/liliang-cn/cortexdb/v2
+```
+
 ```go
 db, _ := cortexdb.Open(cortexdb.DefaultConfig("brain.db"))
 brain := db.KnowledgeMemory()
@@ -80,7 +98,7 @@ fmt.Println(rec.ContextPack.Text)
 ## From a shell
 
 ```
-go install github.com/liliang-cn/cortexdb/v2/cmd/cortexdb@latest
+cortexdb remember "the deploy key rotates weekly"
 cortexdb search what did we decide about the deploy key
 cortexdb tool list
 ```

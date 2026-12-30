@@ -786,8 +786,8 @@ cortexdb tool list [--read-only]                 # name, effect (read-only, idem
 cortexdb tool describe memory_save               # description and arguments
 cortexdb tool call knowledge_search --arg query="deploy key" --arg top_k=5
 cortexdb tool call memory_save --json '{"memory_id":"m1","content":"…"}' --yes
-cortexdb search what did we decide about the deploy key   # knowledge_memory_recall: one line per hit
-cortexdb remember "the deploy key rotates weekly"           # memory_save under a new id
+cortexdb search what did we decide about the deploy key   # knowledge_memory_recall: one line per hit, or the closest when none is
+cortexdb remember "the deploy key rotates weekly"           # memory_save under a new id; prints Saved <id>
 cortexdb get m1 m2                                          # memory_get
 cortexdb workflow get <instance>                            # every node of a workflow instance, its state and why it waits
 cortexdb workflow log <instance> [--node N]                 # the instance's append-only record
@@ -795,7 +795,7 @@ cortexdb workflow log <instance> [--node N]                 # the instance's app
 
 `--arg key=value` is typed by the tool's schema (a string stays a string; numbers, booleans and JSON objects are parsed; an array grows by one element per `--arg` or takes a JSON array) and wins over `--json` (`--json -` reads stdin). A destructive tool runs with `--yes` or after a yes at a terminal; without a terminal it is refused, so a script never deletes by accident.
 
-The modes of `cortexdb-mcp-stdio` are subcommands: `cortexdb doctor`, `graph html|3d|export-neo4j|update|cleanup|resolve-entities`, `memory html|export|sync|usage|reembed`, `model list|use|install|remove`, `import agent-memory|code-graph|learning-graph`, `learn path|next|mastered`, `multi-hop`, `global-search`, `facts-as-of`, `recall-eval`, `sweep-expired`, and the agent hooks under `hook`. `cortexdb-mcp-stdio --<mode>` keeps working, and `cortexdb-mcp-stdio` with no arguments is still the MCP server (`cortexdb serve`).
+The modes of `cortexdb-mcp-stdio` are subcommands: `cortexdb doctor` (text; JSON with `--format json` or as `--doctor`), `graph html|3d|export-neo4j|update|cleanup|resolve-entities`, `memory html|export|sync|usage|reembed`, `model list|use|install|remove`, `import agent-memory|code-graph|learning-graph`, `learn path|next|mastered`, `multi-hop`, `global-search`, `facts-as-of`, `recall-eval`, `sweep-expired`, and the agent hooks under `hook`. `cortexdb-mcp-stdio --<mode>` keeps working, and `cortexdb-mcp-stdio` with no arguments is still the MCP server (`cortexdb serve`).
 
 Every command takes `--db PATH`, `--remote HOST:PORT`, `--remote-token-file PATH` (the token is never an argument), `--format text|json` and `--quiet`; a flag wins over the environment variable it names. `--format json` prints one JSON value: a tool's structured result, or the JSON text it returned, or `{"text": …}`. `-h`/`--help` works on every command, and a mistyped command or flag exits 2 with a suggestion instead of starting the server. Exit codes: 0 done, 1 failed, 2 wrong command line.
 
@@ -1133,18 +1133,26 @@ since imported rows carry no scope. SQLite only: on PostgreSQL the calls return
 
 Give Claude Code (and Codex) durable memory + a knowledge graph as a plugin. It bundles the `cortexdb` skill plus a live MCP server, runs in no-embedder **lexical mode** by default (no API key, no Go toolchain — the server binary is fetched from the matching release), and stores everything in one **global** SQLite file shared by every project.
 
-**Install — Claude Code** — run each as a slash command:
+**Install** — connect every agent on the machine:
 
-```text
-/plugin marketplace add liliang-cn/cortexdb
-/plugin install cortexdb@cortexdb
-/reload-plugins
+```bash
+cortexdb setup             # asks before each step
+cortexdb setup --dry-run   # what it would do
+```
+
+It runs the commands below, offers the built-in model, answers the auto-recall question and imports existing notes. `--yes` takes every offer, `--agents claude,codex` and `--model english` choose, and running it again changes only what is missing.
+
+**Install — Claude Code** — run in your shell:
+
+```bash
+claude plugin marketplace add liliang-cn/cortexdb --sparse .claude-plugin plugins/cortexdb plugins/cortexdb-live
+claude plugin install cortexdb@cortexdb
 ```
 
 **Install — Codex** — run in your shell:
 
 ```bash
-codex plugin marketplace add liliang-cn/cortexdb
+codex plugin marketplace add liliang-cn/cortexdb --sparse .agents --sparse plugins/cortexdb
 codex plugin add cortexdb@cortexdb
 ```
 
@@ -1199,12 +1207,17 @@ CORTEXDB_GRPC_ADDR=10.0.0.5:47821 \
 CORTEXDB_GRPC_TOKEN=<token> cortexdb-grpc
 ```
 
-On every client:
+On every client, with the token in a file:
 
 ```bash
-export CORTEXDB_REMOTE="10.0.0.5:47821"
-export CORTEXDB_GRPC_TOKEN="<the same token>"
+cortexdb --remote 10.0.0.5:47821 --remote-token-file token.txt setup
 ```
+
+`setup` checks that the brain answers, then saves the address in
+`~/.cortexdb/config.json` and a copy of the token beside it, readable only by
+you. Every agent on the machine uses it from its next start; `cortexdb setup
+--local` goes back to the local file. `CORTEXDB_REMOTE` and
+`CORTEXDB_GRPC_TOKEN`, or `CORTEXDB_PATH`, win over the saved brain.
 
 That is the whole change. The MCP server then opens no local database: it
 discovers the tool surface from the server at startup and proxies every call, so

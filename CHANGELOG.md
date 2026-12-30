@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **`cortexdb setup` connects a machine in one command.** It installs the plugin in Claude Code, Codex and Grok Build, turns on search by meaning, answers the auto-recall question and imports the notes agents already keep, asking before each. `--yes` takes every offer and `--dry-run` only lists them. Running it again changes only what is missing.
+- **A second machine joins a shared brain in one command.** `cortexdb --remote HOST:PORT --remote-token-file FILE setup` checks the brain and saves it in `~/.cortexdb/config.json` for every agent on the machine. `CORTEXDB_REMOTE` and `CORTEXDB_PATH` still win, and `setup --local` undoes it.
+- **A search that finds nothing shows what came closest.** `cortexdb search` lists up to three memories that were not similar enough, marked as such. Agents are not given them. On a brain without a model it says how to turn on search by meaning.
+- **A comparison with claude-mem, mem0, Hindsight and Basic Memory** on the website, and LongMemEval scores over all 470 questions in the README.
+
+### Changed
+
+- **`cortexdb remember` and `cortexdb doctor` print text.** Use `--format json` for the JSON they printed before. `cortexdb-mcp-stdio --doctor` prints JSON as it did.
+
+### Fixed
+
+- **Installing the plugin on a slow connection.** The documented commands now fetch 2 MB instead of the whole repository, which Claude Code gives up on after about two minutes.
+
 ## [2.191.1] - 2026-12-30
 
 ### Fixed

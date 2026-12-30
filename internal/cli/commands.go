@@ -119,12 +119,21 @@ func init() {
 				}
 				return serve()
 			}},
+		{path: []string{"setup"}, group: groupBrain, summary: "connect the agents on this machine to a brain",
+			flags: []flagSpec{
+				{name: "--yes", alias: "-y", help: "say yes to every question"},
+				{name: "--agents", value: "LIST", help: "claude,codex,grok or none (default: the ones installed)"},
+				{name: "--model", value: "NAME", help: "model to search by meaning with, or none (default: multilingual)"},
+				{name: "--no-import", help: "leave the notes agents already keep"},
+				{name: "--local", help: "stop using the saved shared brain"},
+				dryRunFlag,
+			}, run: runSetup},
 		{path: []string{"version"}, legacy: "--version", group: groupBrain, summary: "print the version", jsonArgs: jsonAsIs,
 			run: runVersion},
-		{path: []string{"doctor"}, legacy: "--doctor", group: groupBrain, summary: "check the brain this machine is configured for and print a JSON report",
+		{path: []string{"doctor"}, legacy: "--doctor", group: groupBrain, summary: "check the brain this machine is configured for and report its state",
 			flags:    []flagSpec{{name: "--self-test", help: "also write, read back and delete a probe memory"}},
-			jsonArgs: jsonAsIs, run: func(_ *invocation, args []string) int {
-				if err := runDoctor(args); err != nil {
+			jsonArgs: jsonAsIs, run: func(inv *invocation, args []string) int {
+				if err := runDoctor(inv, args); err != nil {
 					os.Stderr.WriteString("cortexdb doctor: " + err.Error() + "\n")
 					return 1
 				}

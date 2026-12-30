@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/signal"
 	"sort"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/liliang-cn/cortexdb/v2/pkg/cortexdb"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	cortexdbroot "github.com/liliang-cn/cortexdb/v2"
@@ -613,7 +615,16 @@ func runSearch(inv *invocation, args []string) int {
 		}
 		if !res.IsError && len(res.Content) == 1 {
 			if tc, ok := res.Content[0].(*mcp.TextContent); ok {
-				if printed, err := printRecall(inv.stdout, tc.Text); printed || err != nil {
+				printed, empty, err := printRecall(inv.stdout, tc.Text)
+				if empty {
+					if near := closest(ctx, s, callArgs); near != "" {
+						fmt.Fprint(inv.stdout, "closest\n"+near)
+					}
+					if wordsOnly(ctx) {
+						inv.note("This brain matches exact words. Search by meaning: cortexdb model use %s", setupModel)
+					}
+				}
+				if printed || err != nil {
 					return err
 				}
 			}
@@ -658,8 +669,89 @@ func runRemember(inv *invocation, args []string) int {
 				return err
 			}
 		}
-		return callAndPrint(ctx, inv, s, t, callArgs, true)
+		if inv.json() {
+			return callAndPrint(ctx, inv, s, t, callArgs, true)
+		}
+		res, err := s.CallTool(ctx, &mcp.CallToolParams{Name: t.Name, Arguments: callArgs})
+		if err != nil {
+			return err
+		}
+		if res.IsError {
+			return printResult(inv, res)
+		}
+		// A shared brain that is away has the save queued on this machine.
+		said := "Saved"
+		for _, c := range res.Content {
+			var got struct {
+				Queued bool `json:"queued"`
+			}
+			if tc, ok := c.(*mcp.TextContent); ok && json.Unmarshal([]byte(tc.Text), &got) == nil && got.Queued {
+				said = "Queued until the shared brain answers:"
+			}
+		}
+		_, err = fmt.Fprintf(inv.stdout, "%s %s\n", said, id)
+		return err
 	})
+}
+
+// closestLimit is how many near misses an empty search shows.
+const closestLimit = 3
+
+// closest lists the memories a search came nearest to and left out as not
+// similar enough. An agent is not given them, since a wrong memory costs it
+// more than none; a person can tell at a glance.
+func closest(ctx context.Context, s *toolSession, args map[string]any) string {
+	args = maps.Clone(args)
+	args["explain"] = true
+	var res struct {
+		Explain struct {
+			Memory struct {
+				Dropped []struct {
+					ID    string  `json:"id"`
+					By    string  `json:"by"`
+					Score float64 `json:"score"`
+				} `json:"dropped"`
+			} `json:"memory"`
+		} `json:"explain"`
+	}
+	if !s.callJSON(ctx, "knowledge_memory_recall", args, &res) {
+		return ""
+	}
+	var b strings.Builder
+	shown := 0
+	for _, d := range res.Explain.Memory.Dropped {
+		if d.By != "memory_semantic_floor" || shown == closestLimit {
+			continue
+		}
+		var got cortexdb.MemoryGetResponse
+		if !s.callJSON(ctx, "memory_get", map[string]any{"memory_id": d.ID}, &got) {
+			continue
+		}
+		fmt.Fprintf(&b, "  %.3f  %s\n", d.Score, d.ID)
+		writeSnippet(&b, got.Memory.Content)
+		shown++
+	}
+	return b.String()
+}
+
+// callJSON calls a tool and decodes its text into out, or reports false.
+func (s *toolSession) callJSON(ctx context.Context, name string, args map[string]any, out any) bool {
+	res, err := s.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+	if err != nil || res.IsError || len(res.Content) != 1 {
+		return false
+	}
+	tc, ok := res.Content[0].(*mcp.TextContent)
+	return ok && json.Unmarshal([]byte(tc.Text), out) == nil
+}
+
+// wordsOnly says whether a local brain has no model to search by meaning
+// with. A shared brain's is its server's business.
+func wordsOnly(ctx context.Context) bool {
+	path := brainPath()
+	if os.Getenv("CORTEXDB_REMOTE") != "" || isPostgres(path) {
+		return false
+	}
+	return envEmbedderName() == "" && recordedModel(ctx, path, false) == ""
 }
 
 func runGet(inv *invocation, args []string) int {

@@ -632,8 +632,8 @@ cortexdb tool list [--read-only]                 # 名字、作用（read-only�
 cortexdb tool describe memory_save               # 描述和参数
 cortexdb tool call knowledge_search --arg query="deploy key" --arg top_k=5
 cortexdb tool call memory_save --json '{"memory_id":"m1","content":"…"}' --yes
-cortexdb search 部署 key 是怎么定的                # knowledge_memory_recall，每条命中一行
-cortexdb remember "部署 key 每周轮换"              # 用新 id 调 memory_save
+cortexdb search 部署 key 是怎么定的                # knowledge_memory_recall，每条命中一行；没有命中时列出最接近的几条
+cortexdb remember "部署 key 每周轮换"              # 用新 id 调 memory_save，输出 Saved <id>
 cortexdb get m1 m2                                # memory_get
 cortexdb workflow get <实例>                                 # 工作流实例的每个节点、状态和等待原因
 cortexdb workflow log <实例> [--node N]                      # 实例的只追加记录
@@ -641,7 +641,7 @@ cortexdb workflow log <实例> [--node N]                      # 实例的只追
 
 `--arg key=value` 按工具的 schema 定类型（字符串还是字符串；数字、布尔、JSON 对象会解析；数组每个 `--arg` 加一个元素，或者直接给 JSON 数组），并且覆盖 `--json` 里的同名参数（`--json -` 从 stdin 读）。destructive 的工具要 `--yes`，或者在终端里回答 yes；没有终端就直接拒绝，脚本不会误删。
 
-`cortexdb-mcp-stdio` 的各个模式都成了子命令：`cortexdb doctor`、`graph html|3d|export-neo4j|update|cleanup|resolve-entities`、`memory html|export|sync|usage|reembed`、`model list|use|install|remove`、`import agent-memory|code-graph|learning-graph`、`learn path|next|mastered`、`multi-hop`、`global-search`、`facts-as-of`、`recall-eval`、`sweep-expired`，agent 的 hook 在 `hook` 下面。`cortexdb-mcp-stdio --<模式>` 照旧能用，不带参数的 `cortexdb-mcp-stdio` 仍然是 MCP server（即 `cortexdb serve`）。
+`cortexdb-mcp-stdio` 的各个模式都成了子命令：`cortexdb doctor`（给人看的文本；`--format json` 或 `--doctor` 输出 JSON）、`graph html|3d|export-neo4j|update|cleanup|resolve-entities`、`memory html|export|sync|usage|reembed`、`model list|use|install|remove`、`import agent-memory|code-graph|learning-graph`、`learn path|next|mastered`、`multi-hop`、`global-search`、`facts-as-of`、`recall-eval`、`sweep-expired`，agent 的 hook 在 `hook` 下面。`cortexdb-mcp-stdio --<模式>` 照旧能用，不带参数的 `cortexdb-mcp-stdio` 仍然是 MCP server（即 `cortexdb serve`）。
 
 所有命令都接受 `--db PATH`、`--remote HOST:PORT`、`--remote-token-file PATH`（token 不放在参数里）、`--format text|json` 和 `--quiet`；参数优先于对应的环境变量。`--format json` 只输出一个 JSON 值：工具的结构化结果，或者它返回的 JSON 文本，否则是 `{"text": …}`。每个命令都有 `-h`/`--help`；命令或参数打错了会以退出码 2 退出并给出建议，不会去启动 server。退出码：0 成功，1 失败，2 命令行有误。
 
@@ -858,18 +858,26 @@ SQL 文本必须恰好编译成一条只读语句。受限的 key（带 scope �
 
 把持久记忆 + 知识图谱作为插件装进 Claude Code（和 Codex）。它打包了 `cortexdb` skill 和一个常驻 MCP server，默认跑无 embedder 的 **lexical 模式**（无需 API key、无需 Go 工具链——server 二进制从对应 release 自动下载），所有数据存在一个**全局** SQLite 文件里、被所有项目共用。
 
-**安装 — Claude Code** —— 在 Claude Code 里逐条作为 slash 命令运行：
+**安装** —— 连上这台机器上的所有 agent：
 
-```text
-/plugin marketplace add liliang-cn/cortexdb
-/plugin install cortexdb@cortexdb
-/reload-plugins
+```bash
+cortexdb setup             # 每一步都先问
+cortexdb setup --dry-run   # 只看会做什么
+```
+
+它会运行下面这些命令，提供内置模型，回答自动召回的问题，并导入已有笔记。`--yes` 全部同意，`--agents claude,codex` 和 `--model english` 用来挑选；重复运行只补缺的部分。
+
+**安装 — Claude Code** —— 在 shell 里运行：
+
+```bash
+claude plugin marketplace add liliang-cn/cortexdb --sparse .claude-plugin plugins/cortexdb plugins/cortexdb-live
+claude plugin install cortexdb@cortexdb
 ```
 
 **安装 — Codex** —— 在 shell 里运行：
 
 ```bash
-codex plugin marketplace add liliang-cn/cortexdb
+codex plugin marketplace add liliang-cn/cortexdb --sparse .agents --sparse plugins/cortexdb
 codex plugin add cortexdb@cortexdb
 ```
 
@@ -915,12 +923,15 @@ CORTEXDB_GRPC_ADDR=10.0.0.5:47821 \
 CORTEXDB_GRPC_TOKEN=<token> cortexdb-grpc
 ```
 
-在每个客户端上：
+在每个客户端上，先把 token 放进一个文件：
 
 ```bash
-export CORTEXDB_REMOTE="10.0.0.5:47821"
-export CORTEXDB_GRPC_TOKEN="<同一个 token>"
+cortexdb --remote 10.0.0.5:47821 --remote-token-file token.txt setup
 ```
+
+`setup` 先确认大脑有响应，再把地址写进 `~/.cortexdb/config.json`，并在旁边存一份只有你能读的
+token。这台机器上的所有 agent 下次启动就会用它；`cortexdb setup --local` 换回本地文件。
+`CORTEXDB_REMOTE` 和 `CORTEXDB_GRPC_TOKEN`，或者 `CORTEXDB_PATH`，优先于保存的大脑。
 
 改动就这些。MCP 服务器随后不再打开本地数据库：它在启动时向服务端查询工具清单并
 转发每次调用，所以**现有的和将来新增的工具都自动可用**。`UserPromptSubmit`

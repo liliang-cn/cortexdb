@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>CortexDB vs claude-mem, mem0, Hindsight and Basic Memory</title>
+<meta name="description" content="Open-source memory for coding agents side by side: license, runtime, storage, whether a language model is needed, supported agents, several machines, and LongMemEval.">
+<link rel="canonical" href="https://liliang-cn.github.io/cortexdb/compare.html">
+<meta name="theme-color" content="#faf9f6">
+<meta name="color-scheme" content="light">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="CortexDB">
+<meta property="og:url" content="https://liliang-cn.github.io/cortexdb/compare.html">
+<meta property="og:title" content="CortexDB vs claude-mem, mem0, Hindsight and Basic Memory">
+<meta property="og:description" content="Open-source memory for coding agents side by side: license, runtime, storage, whether a language model is needed, supported agents, several machines, and LongMemEval.">
+<meta property="og:image" content="https://liliang-cn.github.io/cortexdb/assets/img/og.png">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="assets/img/apple-touch-icon.png">
+<link rel="manifest" href="site.webmanifest">
+<link rel="preload" href="assets/fonts/instrument-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/site.css?v=2026122801">
+<style>.cmp table{table-layout:fixed;min-width:940px;font-size:.86rem}.cmp th,.cmp td{white-space:normal;overflow-wrap:break-word;vertical-align:top}</style>
+</head>
+<body>
+<header class="site-header">
+  <div class="wrap bar">
+    <a class="brand" href="./">CortexDB</a>
+    <nav aria-label="Primary"><ul class="nav-links">
+      <li><a href="./#start">Get started</a></li>
+      <li><a href="./#benchmarks">Benchmarks</a></li>
+      <li><a href="https://github.com/liliang-cn/cortexdb">GitHub</a></li>
+    </ul></nav>
+  </div>
+</header>
+<main>
+<section class="section">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">Comparison</p>
+      <h1>Memory for coding agents, side by side</h1>
+    </div>
+    <div class="table-wrap cmp">
+      <table>
+        <caption>From each project's README, 30 December 2026. “Not stated” means the README does not say.</caption>
+        <thead><tr><th scope="col"></th><th scope="col">CortexDB</th><th scope="col"><a href="https://github.com/thedotmack/claude-mem">claude-mem</a></th><th scope="col"><a href="https://github.com/mem0ai/mem0">mem0</a></th><th scope="col"><a href="https://github.com/hindsightai/hindsight">Hindsight</a></th><th scope="col"><a href="https://github.com/basicmachines-co/basic-memory">Basic Memory</a></th></tr></thead>
+        <tbody>
+<tr><th scope="row">License</th><td>MIT</td><td>Apache-2.0</td><td>Apache-2.0</td><td>MIT</td><td>AGPL-3.0</td></tr>
+<tr><th scope="row">Runs on</th><td>One Go binary</td><td>Node.js, Bun</td><td>Python or Node SDK; Docker for the server</td><td>Docker, Python or Helm</td><td>Python 3.12+</td></tr>
+<tr><th scope="row">Stores in</th><td>One SQLite file; PostgreSQL optional</td><td>SQLite</td><td>Not stated</td><td>PostgreSQL + pgvector, or Oracle</td><td>Markdown files + SQLite; Postgres optional</td></tr>
+<tr><th scope="row">Needs a language model to save</th><td>No; only to capture whole sessions</td><td>Uses an observer model</td><td>Yes</td><td>Yes, 25+ providers</td><td>Not stated</td></tr>
+<tr><th scope="row">Coding agents</th><td>Claude Code, Codex, Cursor, Grok Build, Antigravity, Pi, OpenClaw, Hermes, DeepSeek Harness</td><td>Claude Code, Codex, Cursor, OpenCode and 11 more</td><td>Skills for Claude Code, Codex, Cursor and others</td><td>14, with Claude Code, Codex and Cursor</td><td>Claude Code, Codex, Cursor, VS Code, any MCP client</td></tr>
+<tr><th scope="row">One memory on several machines</th><td>Self-hosted, <code>cortexdb-grpc</code></td><td>Cloud sync, $12/month</td><td>Not stated for self-hosted</td><td>Not stated for self-hosted</td><td>Cloud, or by hand (Git, Syncthing)</td></tr>
+<tr><th scope="row">Knowledge graph</th><td>Yes, with SPARQL and Cypher</td><td>Not stated</td><td>Not stated</td><td>Entity, temporal and causal links</td><td>Links between notes</td></tr>
+<tr><th scope="row">Web view</th><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Cloud</td></tr>
+<tr><th scope="row">Published LongMemEval</th><td>90.4% recall@10 (retrieval)</td><td>None stated</td><td>94.4, hosted platform; metric not stated</td><td>In a chart; metric not stated</td><td>None stated</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">LongMemEval scores here measure different things and do not rank these projects. CortexDB's is retrieval over 470 questions, with no model. <a href="https://github.com/liliang-cn/cortexdb/issues">Correct a row</a>.</p>
+    <div class="section-head" style="margin-top:56px"><h2>Pick by need</h2></div>
+    <div class="table-wrap">
+      <table>
+        <tbody>
+          <tr><th scope="row">One memory for several agents and machines, on your own hardware</th><td>CortexDB</td></tr>
+          <tr><th scope="row">Every session recorded and summarized, in the most agents</th><td>claude-mem</td></tr>
+          <tr><th scope="row">Memory for an app's users, with a hosted option</th><td>mem0</td></tr>
+          <tr><th scope="row">Facts and entities extracted by a model, on PostgreSQL</th><td>Hindsight</td></tr>
+          <tr><th scope="row">Notes you edit yourself, in Markdown or Obsidian</th><td>Basic Memory</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+</main>
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="footer-grid">
+      <div>
+        <a class="brand" href="./"><svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="15" fill="#15171c"/><path d="M20 42 L32 20 L45 40 Z" fill="none" stroke="#5fd3b4" stroke-width="3.4" stroke-linecap="round" opacity=".55"/><circle cx="32" cy="20" r="6.5" fill="#5fd3b4"/><circle cx="20" cy="42" r="6.5" fill="#fff"/><circle cx="45" cy="40" r="6.5" fill="#fff"/></svg>CortexDB</a>
+        <p style="margin-top:12px;max-width:28em">AI memory and a knowledge graph in one SQLite file. Pure Go.</p>
+      </div>
+      <div>
+        <h4>Docs</h4>
+        <ul>
+          <li><a href="https://github.com/liliang-cn/cortexdb/blob/main/docs/GUIDE.md">Guide</a></li>
+          <li><a href="https://github.com/liliang-cn/cortexdb/blob/main/docs/INTEGRATION.md">Integrating your agent</a></li>
+          <li><a href="https://pkg.go.dev/github.com/liliang-cn/cortexdb/v2">Go API reference</a></li>
+          <li><a href="https://github.com/liliang-cn/cortexdb/blob/main/CHANGELOG.md">Changelog</a></li>
+        </ul>
+      </div>
+      <div>
+        <h4>Clients</h4>
+        <ul>
+          <li><a href="https://crates.io/crates/cortexdb-client">Rust</a></li>
+          <li><a href="https://pypi.org/project/cortexdb-client/">Python</a></li>
+          <li><a href="https://www.npmjs.com/package/cortexdb-client">Node.js</a></li>
+          <li><a href="https://github.com/liliang-cn/cortexdb/releases">CLI &amp; gRPC binaries</a></li>
+        </ul>
+      </div>
+      <div>
+        <h4>More</h4>
+        <ul>
+          <li><a href="https://github.com/liliang-cn/cortexdb">GitHub</a></li>
+          <li><a href="llms.txt">llms.txt</a></li>
+          <li><a href="llms-full.txt">llms-full.txt</a></li>
+          <li><a href="zh/" hreflang="zh-CN" lang="zh-CN">中文</a></li>
+        </ul>
+      </div>
+    </div>
+    <div class="fine">
+      <span>© 2026 Liang Li · MIT License</span>
+      <span>Checked <time datetime="2026-12-30">30 December 2026</time></span>
+    </div>
+  </div>
+</footer>
+
+<script src="assets/site.js?v=2026100201" defer></script>
+<script defer data-domain="liliang-cn.github.io" src="https://stats.superleo.cn/js/script.js"></script>
+</body>
+</html>
