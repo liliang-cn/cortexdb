@@ -62,13 +62,13 @@ type oauthServer struct {
 	masterTag  string // derived from MasterToken; rotation invalidates stored refresh tokens
 	statePath  string
 
-	mu       sync.Mutex
-	codes    map[string]*oauthAuthCode
+	mu        sync.Mutex
+	codes     map[string]*oauthAuthCode
 	refreshes map[string]*persistedRefreshToken
-	clients  map[string]*registeredClient
-	fails    map[string][]time.Time
-	dcrHits  map[string][]time.Time
-	now      func() time.Time
+	clients   map[string]*registeredClient
+	fails     map[string][]time.Time
+	dcrHits   map[string][]time.Time
+	now       func() time.Time
 }
 
 type oauthAuthCode struct {
