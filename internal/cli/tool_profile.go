@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -115,7 +116,7 @@ func (s toolSelection) lists(name string) bool {
 // one, so it cannot disagree with what the server would run.
 type toolGate struct {
 	sel    toolSelection
-	next   mcp.MethodHandler
+	next   atomic.Pointer[mcp.MethodHandler]
 	warned sync.Once
 }
 
@@ -135,25 +136,28 @@ func limitTools(server *mcp.Server, sel toolSelection) {
 	server.AddTool(callToolTool(callReadToolName), unreachable)
 	server.AddTool(callToolTool(callWriteToolName), unreachable)
 	server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
-		g.next = next
-		return g.handle
+		n := next
+		g.next.Store(&n)
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			return g.handle(ctx, next, method, req)
+		}
 	})
 }
 
-func (g *toolGate) handle(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+func (g *toolGate) handle(ctx context.Context, next mcp.MethodHandler, method string, req mcp.Request) (mcp.Result, error) {
 	switch method {
 	case "tools/list":
-		res, err := g.next(ctx, method, req)
+		res, err := next(ctx, method, req)
 		if list, ok := res.(*mcp.ListToolsResult); ok && list != nil && err == nil {
 			return g.listed(list), nil
 		}
 		return res, err
 	case "tools/call":
 		if call, ok := req.(*mcp.CallToolRequest); ok && call.Params != nil && isGateCall(call.Params.Name) {
-			return g.call(ctx, call)
+			return g.call(ctx, next, call)
 		}
 	case "initialize", "server/discover":
-		res, err := g.next(ctx, method, req)
+		res, err := next(ctx, method, req)
 		switch r := res.(type) {
 		case *mcp.InitializeResult:
 			if r != nil {
@@ -166,7 +170,7 @@ func (g *toolGate) handle(ctx context.Context, method string, req mcp.Request) (
 		}
 		return res, err
 	}
-	return g.next(ctx, method, req)
+	return next(ctx, method, req)
 }
 
 const gateInstructions = "Only the everyday tools are listed. CortexDB has many more: SPARQL and RDF, ontologies, inference, workflows, execution records, imports, history, maintenance. " +
@@ -219,11 +223,19 @@ func (g *toolGate) warnUnknown(tools []*mcp.Tool) {
 }
 
 // catalogue is every tool of the server except the gate's own, by name.
-func (g *toolGate) catalogue(ctx context.Context, session *mcp.ServerSession) ([]*mcp.Tool, error) {
+func (g *toolGate) catalogue(ctx context.Context, next mcp.MethodHandler, session *mcp.ServerSession) ([]*mcp.Tool, error) {
+	if next == nil {
+		if p := g.next.Load(); p != nil {
+			next = *p
+		}
+	}
+	if next == nil {
+		return nil, fmt.Errorf("tool gate not initialized")
+	}
 	var out []*mcp.Tool
 	cursor := ""
 	for {
-		res, err := g.next(ctx, "tools/list", &mcp.ListToolsRequest{Session: session, Params: &mcp.ListToolsParams{Cursor: cursor}})
+		res, err := next(ctx, "tools/list", &mcp.ListToolsRequest{Session: session, Params: &mcp.ListToolsParams{Cursor: cursor}})
 		if err != nil {
 			return nil, err
 		}
@@ -270,7 +282,7 @@ func callToolTool(name string) *mcp.Tool {
 // call runs the tool a call_read_tool or call_write_tool names. The call goes
 // on under the tool's own name, so its arguments are checked, its key is
 // authorized and its call is logged exactly as if it had been listed.
-func (g *toolGate) call(ctx context.Context, req *mcp.CallToolRequest) (mcp.Result, error) {
+func (g *toolGate) call(ctx context.Context, next mcp.MethodHandler, req *mcp.CallToolRequest) (mcp.Result, error) {
 	via := req.Params.Name
 	var in struct {
 		Name      string          `json:"name"`
@@ -283,7 +295,7 @@ func (g *toolGate) call(ctx context.Context, req *mcp.CallToolRequest) (mcp.Resu
 	if in.Name == "" {
 		return toolFailure(via + " needs the name of the tool to run; find_tools searches them"), nil
 	}
-	tools, err := g.catalogue(ctx, req.Session)
+	tools, err := g.catalogue(ctx, next, req.Session)
 	if err != nil {
 		return nil, err
 	}
@@ -312,7 +324,7 @@ func (g *toolGate) call(ctx context.Context, req *mcp.CallToolRequest) (mcp.Resu
 	params.Arguments = args
 	forwarded := *req
 	forwarded.Params = &params
-	return g.next(ctx, "tools/call", &forwarded)
+	return next(ctx, "tools/call", &forwarded)
 }
 
 // plainArguments is the arguments object of a wrapped call. Models often write
@@ -377,7 +389,7 @@ func (g *toolGate) findTools(ctx context.Context, req *mcp.CallToolRequest) (*mc
 			return toolFailure(fmt.Sprintf("find_tools: %v", err)), nil
 		}
 	}
-	tools, err := g.catalogue(ctx, req.Session)
+	tools, err := g.catalogue(ctx, nil, req.Session)
 	if err != nil {
 		return nil, err
 	}

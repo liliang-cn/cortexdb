@@ -91,9 +91,29 @@ var commands []*command
 
 func init() {
 	commands = []*command{
-		{path: []string{"serve"}, group: groupBrain, summary: "serve MCP on stdio (what cortexdb-mcp-stdio does with no arguments)",
-			flags: []flagSpec{{name: "--tools", value: "core|all|NAMES", help: "tools to list: core (the default), all, or names and patterns like core,workflow_* (overrides CORTEXDB_TOOLS)"}},
+		{path: []string{"serve"}, group: groupBrain, summary: "serve MCP on stdio (or Streamable HTTP with --http)",
+			flags: []flagSpec{
+				{name: "--tools", value: "core|all|NAMES", help: "tools to list: core (the default), all, or names and patterns like core,workflow_* (overrides CORTEXDB_TOOLS)"},
+				{name: "--http", value: "HOST:PORT", help: "serve Streamable HTTP MCP at /mcp on HOST:PORT instead of stdio (overrides CORTEXDB_MCP_HTTP_ADDR)"},
+				{name: "--public-url", value: "URL", help: "public HTTPS base URL for OAuth metadata and Host verification (e.g. https://cortexdb.example.com)"},
+				{name: "--token-file", value: "PATH", help: "file holding the access token / OAuth approval passphrase (overrides CORTEXDB_MCP_TOKEN)"},
+				{name: "--oauth-client-id", value: "ID", help: "pre-registered OAuth 2.1 client_id (overrides CORTEXDB_OAUTH_CLIENT_ID)"},
+				{name: "--oauth-client-secret-file", value: "PATH", help: "file holding the pre-registered OAuth 2.1 client_secret (overrides CORTEXDB_OAUTH_CLIENT_SECRET)"},
+				{name: "--oauth-redirect-uris", value: "URLS", help: "comma-separated allowlist of OAuth redirect_uri patterns (overrides CORTEXDB_OAUTH_REDIRECT_URIS)"},
+				{name: "--allow-dcr", help: "enable RFC 7591 dynamic client registration at /oauth/register"},
+				{name: "--oauth-only", help: "accept only OAuth-issued Bearer tokens on /mcp (reject the raw access token)"},
+				{name: "--state-dir", value: "DIR", help: "directory to persist hashed OAuth refresh tokens and registered clients (0600)"},
+				{name: "--allow-no-auth", help: "allow --http past loopback without a token (unsafe unless an outer proxy authenticates every call)"},
+			},
 			run: func(_ *invocation, args []string) int {
+				cfg, isHTTP, err := parseServeHTTPConfig(args)
+				if err != nil {
+					os.Stderr.WriteString("cortexdb: " + err.Error() + "\n")
+					return exitUsage
+				}
+				if isHTTP {
+					return serveHTTP(cfg)
+				}
 				if spec, ok := flagArg(args, "--tools"); ok {
 					_ = os.Setenv(toolsEnv, spec)
 				}

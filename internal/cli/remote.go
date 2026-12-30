@@ -64,6 +64,10 @@ func runRemoteMCPStdio(ctx context.Context, addr, token string, tools toolSelect
 // newRemoteMCPServer is the MCP server of remote mode: every tool the brain
 // lists, forwarded to it, and the few that are handled on this machine.
 func newRemoteMCPServer(ctx context.Context, client rpcv1.ToolsServiceClient, addr string) (*mcp.Server, error) {
+	return newRemoteMCPServerWithOptions(ctx, client, addr, true)
+}
+
+func newRemoteMCPServerWithOptions(ctx context.Context, client rpcv1.ToolsServiceClient, addr string, includeLocalTools bool) (*mcp.Server, error) {
 	discoverCtx, cancel := context.WithTimeout(ctx, remoteDialTimeout)
 	defer cancel()
 	list, err := client.ListTools(discoverCtx, &rpcv1.ListToolsRequest{})
@@ -95,7 +99,9 @@ func newRemoteMCPServer(ctx context.Context, client rpcv1.ToolsServiceClient, ad
 	for _, def := range list.GetTools() {
 		addRemoteTool(server, client, def)
 	}
-	addLocalTools(server, client, addr)
+	if includeLocalTools {
+		addLocalTools(server, client, addr)
+	}
 	return server, nil
 }
 
