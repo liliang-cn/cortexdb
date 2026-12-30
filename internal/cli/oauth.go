@@ -194,7 +194,9 @@ func (s *oauthServer) register(mux *http.ServeMux) {
 	mux.Handle("/.well-known/oauth-protected-resource", prmHandler)
 	mux.Handle("/.well-known/oauth-protected-resource/mcp", prmHandler)
 	mux.HandleFunc("/.well-known/oauth-authorization-server", s.handleAuthServerMetadata)
+	mux.HandleFunc("/.well-known/oauth-authorization-server/mcp", s.handleAuthServerMetadata)
 	mux.HandleFunc("/.well-known/openid-configuration", s.handleAuthServerMetadata)
+	mux.HandleFunc("/.well-known/openid-configuration/mcp", s.handleAuthServerMetadata)
 	mux.HandleFunc("/oauth/authorize", s.handleAuthorize)
 	mux.HandleFunc("/oauth/token", s.handleToken)
 	if s.cfg.AllowDCR {
@@ -458,6 +460,7 @@ func (s *oauthServer) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		p, errMsg := s.parseAndValidateAuthorize(r.URL.Query())
 		if errMsg != "" {
 			// RFC 6749 §4.1.2.1: never redirect on invalid client_id or redirect_uri.
+			log.Printf("cortexdb oauth: authorize GET rejected: %s (client=%q redirect_host=%q)", errMsg, p.ClientID, safeURLHost(p.RedirectURI))
 			s.renderAuthorizeError(w, http.StatusBadRequest, errMsg)
 			return
 		}
@@ -470,6 +473,7 @@ func (s *oauthServer) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		}
 		p, errMsg := s.parseAndValidateAuthorize(r.PostForm)
 		if errMsg != "" {
+			log.Printf("cortexdb oauth: authorize POST rejected: %s (client=%q redirect_host=%q)", errMsg, p.ClientID, safeURLHost(p.RedirectURI))
 			s.renderAuthorizeError(w, http.StatusBadRequest, errMsg)
 			return
 		}
@@ -1079,12 +1083,21 @@ func setHTMLSecurityHeaders(w http.ResponseWriter) {
 }
 
 func writeOAuthError(w http.ResponseWriter, status int, code, desc string) {
+	log.Printf("cortexdb oauth: error status=%d code=%s desc=%q", status, code, desc)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]string{
 		"error":             code,
 		"error_description": desc,
 	})
+}
+
+func safeURLHost(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host
 }
 
 func writeTokenResponse(w http.ResponseWriter, accessToken, refreshToken, scope string, expiresIn int) {
