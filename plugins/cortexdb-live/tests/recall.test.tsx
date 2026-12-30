@@ -317,6 +317,22 @@ test('a recall the embedder could not serve says so in the status', async ($, on
   expect(String(recall?.args.planner ?? '')).not.toBe('')
 })
 
+test('an embedder that was too slow is not called unreachable', async ($, on) => {
+  const seen = world(on, {
+    autorecall: 'on',
+    payload: {
+      ...recallPayload,
+      degraded: ['embedder_unreachable'],
+      memory_decision: { effective_mode: 'lexical', reason: 'embedder failing (context deadline exceeded); answered by keyword search only' },
+    },
+  })
+
+  await $.classic.UserPromptSubmit({ prompt: 'how do we indent Go?' })
+
+  expect(seen.status.at(-1)).toContain('embedding timed out, keyword only')
+  expect(seen.status.at(-1)).not.toContain('unreachable')
+})
+
 const linstor = [
   { role: 'user' as const, text: 'linstor-server: resize leaves the volume definition at the old size', toolUses: [] as never[] },
   { role: 'assistant' as const, text: 'Root cause: VolumeDefinition resize skips the satellite update. I suggest a fix in CtrlVlmDfnModifyApiCallHandler plus a regression test.', toolUses: [] as never[] },
