@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.192.0] - 2026-12-30
+
 ### Added
 
 - **`cortexdb setup` connects a machine in one command.** It installs the plugin in Claude Code, Codex and Grok Build, turns on search by meaning, answers the auto-recall question and imports the notes agents already keep, asking before each. `--yes` takes every offer and `--dry-run` only lists them. Running it again changes only what is missing.
