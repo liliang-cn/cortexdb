@@ -11,11 +11,11 @@ The single directory carries four manifests — `.claude-plugin/plugin.json` (Cl
 
 ## Install — Claude Code
 
-From the marketplace (this repository):
+With the `cortexdb` CLI, `cortexdb setup`. Or from the marketplace (this repository):
 
 ```shell
-/plugin marketplace add liliang-cn/cortexdb
-/plugin install cortexdb@cortexdb
+claude plugin marketplace add liliang-cn/cortexdb --sparse .claude-plugin plugins/cortexdb plugins/cortexdb-live
+claude plugin install cortexdb@cortexdb
 ```
 
 Or test locally without installing:
@@ -29,7 +29,7 @@ claude --plugin-dir ./plugins/cortexdb
 The repo also ships a Codex marketplace at `.agents/plugins/marketplace.json`:
 
 ```bash
-codex plugin marketplace add liliang-cn/cortexdb
+codex plugin marketplace add liliang-cn/cortexdb --sparse .agents --sparse plugins/cortexdb
 codex plugin add cortexdb@cortexdb
 ```
 

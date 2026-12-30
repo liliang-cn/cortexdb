@@ -21,10 +21,10 @@ const (
 // printRecall writes a knowledge_memory_recall result as a list of hits. It
 // reports false when text is not a recall result, for the caller to print it
 // as it came.
-func printRecall(w io.Writer, text string) (bool, error) {
+func printRecall(w io.Writer, text string) (printed, empty bool, err error) {
 	var res cortexdb.KnowledgeMemoryRecallResponse
 	if err := json.Unmarshal([]byte(text), &res); err != nil {
-		return false, nil
+		return false, false, nil
 	}
 	var b strings.Builder
 	if len(res.Profiles) > 0 {
@@ -69,14 +69,15 @@ func printRecall(w io.Writer, text string) (bool, error) {
 			fmt.Fprintf(&b, "  %s —%s→ %s\n", f.Subject, f.Predicate, f.Object)
 		}
 	}
-	if b.Len() == 0 {
+	empty = b.Len() == 0
+	if empty {
 		b.WriteString("no results\n")
 	}
 	if len(res.Degraded) > 0 {
 		fmt.Fprintf(&b, "degraded: %s\n", strings.Join(res.Degraded, ", "))
 	}
-	_, err := io.WriteString(w, b.String())
-	return true, err
+	_, err = io.WriteString(w, b.String())
+	return true, empty, err
 }
 
 // writeSnippet writes the start of s on one indented line.

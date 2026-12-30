@@ -291,12 +291,15 @@ fmt.<span class="tok-f">Println</span>(rec.ContextPack.Text) <span class="tok-c"
         <p>One shared brain across Claude Code, Codex, Antigravity, Cursor, Grok Build and more.</p>
         <div class="code">
           <div class="code-head">plugin<button class="copy" type="button" data-copy="code-plugin" aria-label="Copy plugin commands"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg><span>Copy</span></button></div>
-<pre id="code-plugin"><code><span class="tok-c"># Claude Code</span>
-/plugin marketplace add liliang-cn/cortexdb
-/plugin install cortexdb@cortexdb
+<pre id="code-plugin"><code><span class="tok-c"># connect Claude Code, Codex and Grok Build</span>
+cortexdb setup
+
+<span class="tok-c"># Claude Code</span>
+claude plugin marketplace add liliang-cn/cortexdb --sparse .claude-plugin plugins/cortexdb plugins/cortexdb-live
+claude plugin install cortexdb@cortexdb
 
 <span class="tok-c"># Codex (enable /statusline → CortexDB for the footer)</span>
-codex plugin marketplace add liliang-cn/cortexdb &amp;&amp; codex plugin add cortexdb@cortexdb
+codex plugin marketplace add liliang-cn/cortexdb --sparse .agents --sparse plugins/cortexdb &amp;&amp; codex plugin add cortexdb@cortexdb
 
 <span class="tok-c"># Antigravity (from a clone of this repo)</span>
 agy plugin install ./plugins/cortexdb
@@ -312,6 +315,7 @@ grok plugin marketplace add liliang-cn/cortexdb &amp;&amp; grok plugin install c
           <div class="code-head">shell<button class="copy" type="button" data-copy="code-grpc" aria-label="Copy CLI and server commands"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg><span>Copy</span></button></div>
 <pre id="code-grpc"><code><span class="tok-c"># macOS / Linux (Homebrew) · Windows: winget install liliang-cn.CortexDB</span>
 brew install liliang-cn/tap/cortexdb
+cortexdb setup
 
 <span class="tok-c"># optional: built-in pure-Go semantic search (no API key)</span>
 cortexdb model use multilingual
@@ -496,6 +500,7 @@ cargo add cortexdb-client  <span class="tok-c"># pip / npm install cortexdb-clie
         <h4>More</h4>
         <ul>
           <li><a href="https://github.com/liliang-cn/cortexdb">GitHub</a></li>
+          <li><a href="compare.html">Comparison</a></li>
           <li><a href="llms.txt">llms.txt</a></li>
           <li><a href="llms-full.txt">llms-full.txt</a></li>
           <li><a href="zh/" hreflang="zh-CN" lang="zh-CN">中文</a></li>

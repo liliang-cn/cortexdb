@@ -1,196 +1,89 @@
-# CortexDB Launch Kit
+# Launch kit
 
-*Last updated: 2026-06-24*
+*30 December 2026. Drafts. Nothing here is posted without a review.*
 
-This is the copy bank for launching CortexDB in developer communities. Keep the tone concrete, technical, and demo-led: one file, pure Go, local-first AI memory, knowledge graph, MCP tools, and no required vector database service.
+One message everywhere: **tell one agent, and every agent on every machine knows.**
 
-## Core Positioning
+## Before launch
 
-**One-liner:** CortexDB is a pure-Go, single-file AI memory and knowledge graph library for local-first agents.
+- [ ] `brew install liliang-cn/tap/cortexdb && cortexdb setup` works on a clean Mac, a clean Linux and Windows
+- [ ] 20-second recording: tell Claude Code, ask Codex on another machine
+- [ ] The recording is the first thing in both READMEs
+- [ ] `compare.html` checked again the day before
 
-**Longer hook:** SQLite is the kernel: one file holds vectors, lexical/RAG search, scoped agent memory, RDF/SPARQL/RDFS/SHACL knowledge graph data, and MCP tools. It runs without an embedder in lexical mode, or with any OpenAI-compatible embeddings endpoint when semantic search is needed.
+## Order
 
-**Best launch angle:** CortexDB already works as cross-session memory storage for Claude Code and Codex: durable local memory plus a queryable knowledge graph, without running a separate vector DB, graph DB, or MCP service stack.
+| Day | Where | Time |
+| --- | --- | --- |
+| Tue | Show HN | 15:00 UTC |
+| Tue | X, same hour | 15:30 UTC |
+| Wed | r/ClaudeAI | 15:00 UTC |
+| Thu | 小红书 | 20:00 Beijing |
+| Fri | r/LocalLLaMA | 15:00 UTC |
+| Next Tue | r/golang | 15:00 UTC |
 
-**What to show first:**
-
-- `go get github.com/liliang-cn/cortexdb/v2`
-- A 10-line Go snippet that saves/searches knowledge in lexical mode.
-- Plugin install commands for Claude Code and Codex.
-- A 30-second demo of import -> desensitize -> query -> graph reasoning.
+Answer every comment for the first 12 hours. Never ask for stars or votes: Hacker News and Reddit remove posts for it.
 
 ## Show HN
 
-### Title Options
+**Title:** Show HN: CortexDB – one memory for Claude Code, Codex and all your machines
 
-1. `Show HN: CortexDB - a single-file AI memory and knowledge graph for Go agents`
-2. `Show HN: CortexDB - cross-session memory for Claude Code/Codex in one file`
-3. `Show HN: I built a pure-Go SQLite-backed memory + knowledge graph for AI agents`
+**Body:**
 
-Use option 2 if the launch is centered on the Claude Code/Codex plugin and cross-session memory. Use option 1 for the broader Go-agent launch.
+I use Claude Code on one Mac, Codex on another, and agents in a few VMs. Each forgot what I had told the others, so I built one memory they share.
 
-### Post Body
+`brew install liliang-cn/tap/cortexdb && cortexdb setup` connects the agents on a machine. On a second machine you pass the address of the first, and both read and write the same brain.
 
-Hi HN,
+It is one Go binary and one SQLite file. Saving and searching need no language model and no API key. Search by meaning is an embedding model that runs inside the process, in pure Go. If the shared brain is unreachable, saves queue on the machine and go out in order later.
 
-I built CortexDB, a pure-Go embedded library that I am now using as cross-session memory storage for Claude Code and Codex.
+On LongMemEval it finds a right session in the first ten results for 95.3% of 470 questions, with no model at all. That is a retrieval score, not answer accuracy, and the command to reproduce it is in the README.
 
-The idea is simple: instead of running a vector database, a graph database, and a separate MCP service, keep the agent's durable memory in one SQLite file. That file can hold vectors, lexical/RAG search, scoped agent memory, RDF/SPARQL/RDFS/SHACL graph data, and MCP tools.
+What it is not good at yet: very short queries can miss a memory that shares no words with them, and Cursor cannot inject recall on every prompt.
 
-It works in two modes:
+MIT. https://github.com/liliang-cn/cortexdb
 
-- no embedder required: lexical retrieval with SQLite/FTS-style search
-- semantic mode: bring any OpenAI-compatible embeddings endpoint
+## X
 
-The part I am most excited about is the Claude Code/Codex plugin. It packages the MCP server and skill so an agent can save/search memory, query the knowledge graph, and build context from a local project database across sessions. For Claude Code, there is also an optional auto-recall hook that injects relevant stored memories into prompts when a real CortexDB file exists.
+1. I told Claude Code something once. Codex on my other machine already knew. One Go binary, one SQLite file, no API key. `brew install liliang-cn/tap/cortexdb && cortexdb setup` [recording]
+2. It found a right session in the first ten results for 95.3% of 470 LongMemEval questions, with no model. Retrieval, not answers. The command to check it is in the README.
+3. Your machines share one brain you host. If it goes offline, saves wait and are sent later. MIT: https://github.com/liliang-cn/cortexdb
 
-Useful links:
+## r/ClaudeAI
 
-- Repo: https://github.com/liliang-cn/cortexdb
-- Plugin docs: https://github.com/liliang-cn/cortexdb/tree/main/plugins/cortexdb
-- Examples: https://github.com/liliang-cn/cortexdb/tree/main/examples
+**Title:** I got tired of telling Claude Code and Codex the same things, so I made them share a memory
 
-Things it is not trying to be: a distributed vector database, a full enterprise RDF server, or a hosted memory API. The target is embedded agent infrastructure: one file, inspectable storage, Go APIs, and enough graph semantics to build real workflows.
+**Body:** Preferences, decisions and project facts are captured while you work and recalled before the next prompt. Codex and your other machines see the same ones. When a memory is about a file that has since changed, Claude is told so, with the `git diff` command. Free, MIT, runs on your machine: https://github.com/liliang-cn/cortexdb. I wrote it, and I would like to know where recall gets in your way.
 
-I would love feedback on the API shape, the plugin install flow, and which demo would make the value clearest.
+## r/LocalLLaMA
 
-### First Comment
+**Title:** Agent memory with no API: SQLite, and an embedding model running in-process in pure Go
 
-Some implementation details that may be interesting:
+**Body:** Two models are built in: granite-embedding-107m-multilingual (219 MB, 12 languages) and bge-small-en-v1.5 (133 MB). No Python and no sidecar. On MIRACL Chinese (200 questions), recall@10 goes from 70.0% by words to 96.5%. Without any model, LongMemEval recall@10 is 90.4%. I wrote it, MIT: https://github.com/liliang-cn/cortexdb
 
-- The top-level `pkg/cortexdb` facade exposes vectors, text/RAG search, knowledge, memory, KG, tools, and MCP.
-- `pkg/graph` includes RDF triples/quads, import/export, a practical SPARQL subset, RDFS-lite materialized inference, and SHACL-lite validation.
-- `pkg/memoryflow` handles transcript ingest, recall, wake-up layers, and promotion for agent memory.
-- `pkg/importflow` and `pkg/connector` can import CSV/SQL/live Postgres/MySQL data into RAG + KG with PII masking and CDC sync paths.
-- `cortexdb-grpc` exposes the facade to Rust, Python, and Node clients.
+## r/golang
 
-The easiest thing to try is the lexical path because it needs no API key:
+**Title:** CortexDB: embedded agent memory, vector search and a graph on SQLite, in pure Go
 
-```bash
-go get github.com/liliang-cn/cortexdb/v2
-go run ./examples/02_rag
-```
+**Body:** `go get github.com/liliang-cn/cortexdb/v2`. No CGO. The embedding models run in Go too. SPARQL and openCypher are checked against the W3C and TCK suites. I would like opinions on the `pkg/cortexdb` API: https://github.com/liliang-cn/cortexdb
 
-For agent-tool use:
+## 小红书
 
-```bash
-/plugin marketplace add liliang-cn/cortexdb
-/plugin install cortexdb@cortexdb
-```
+**标题：** 跟 Claude 说一次，Codex 也记住了
 
-or in Codex:
+**正文：**
 
-```bash
-codex plugin marketplace add liliang-cn/cortexdb
-codex plugin add cortexdb@cortexdb
-```
+同一句话，以前要跟每个 AI 都说一遍。
+现在只说一次。
 
-## Reddit: r/LocalLLaMA
+✅ Claude Code、Codex 共用一份记忆
+✅ 换台电脑也在
+✅ 一个 SQLite 文件，数据在自己手里
+✅ 不用 API key
 
-### Title
+两行装好：
+brew install liliang-cn/tap/cortexdb
+cortexdb setup
 
-`I built a local-first AI memory + knowledge graph in one SQLite file`
+GitHub 搜 cortexdb，开源免费（我自己写的）
 
-### Body
-
-I have been working on CortexDB, a pure-Go embedded memory/KG library for local agents.
-
-The pitch for this community: it gives an agent durable local memory without requiring a separate vector DB service. In lexical mode it needs no embeddings API at all. If you do want semantic retrieval, it can use any OpenAI-compatible embeddings endpoint, including local providers.
-
-What is in the same SQLite file:
-
-- vector collections
-- lexical/RAG search
-- scoped agent memory
-- RDF/SPARQL/RDFS/SHACL knowledge graph data
-- MCP tools for agent access
-
-The most practical path is the Claude Code/Codex plugin: install it, point it at a project-local CortexDB file, and the agent can save/search memory and query graph facts through MCP tools.
-
-Repo: https://github.com/liliang-cn/cortexdb
-
-I am looking for feedback from people running local agents: would you rather see a demo around personal coding memory, project documentation Q&A, or importing a small operational database into a graph-backed support brain?
-
-## Reddit: r/golang
-
-### Title
-
-`CortexDB: pure-Go embedded AI memory and knowledge graph on SQLite`
-
-### Body
-
-I built CortexDB, a Go library for embedding AI memory, RAG search, and a knowledge graph in a single SQLite-backed file.
-
-It is meant for Go developers building local-first agents or copilots who do not want to run a separate vector database, graph database, and MCP server stack.
-
-Highlights:
-
-- pure Go public API
-- one local database file
-- lexical mode works without an embedder/API key
-- optional OpenAI-compatible embeddings
-- RDF triples/quads, SPARQL subset, RDFS-lite inference, SHACL-lite validation
-- tool/MCP surfaces for agent integrations
-- gRPC sidecar plus Rust/Python/Node clients
-
-Repo: https://github.com/liliang-cn/cortexdb
-
-The API I want feedback on most is the top-level facade in `pkg/cortexdb`: whether it feels idiomatic enough for Go while still covering memory, RAG, and KG workflows.
-
-## Reddit: r/ClaudeAI
-
-### Title
-
-`I made a Claude Code plugin for local memory + a queryable knowledge graph`
-
-### Body
-
-I built a CortexDB plugin for Claude Code and Codex.
-
-It packages a local MCP server plus a shared skill, so Claude/Codex can save/search project memory, query a knowledge graph, and build context from a single SQLite-backed database file. It runs in lexical mode by default, so there is no API key required.
-
-The Claude Code version also has an optional auto-recall hook: when a real CortexDB file exists in the project, it can search for relevant memories on each prompt and inject a small bounded set into context.
-
-Install:
-
-```bash
-/plugin marketplace add liliang-cn/cortexdb
-/plugin install cortexdb@cortexdb
-```
-
-Repo/plugin docs: https://github.com/liliang-cn/cortexdb/tree/main/plugins/cortexdb
-
-I would love feedback on whether this should feel more like "project memory", "agent knowledge graph", or "local RAG for coding agents" in the docs.
-
-## 30-Second Demo Script
-
-**Goal:** Make the value obvious without asking viewers to understand the whole architecture.
-
-1. Open with the problem: an agent forgets project facts unless they are pasted into context.
-2. Install the plugin for Claude Code or Codex.
-3. Save two or three project facts into CortexDB through MCP tools.
-4. Query them back with lexical search, no API key.
-5. Add graph facts, then run a SPARQL query that returns a relationship the agent can cite.
-6. Show the `.db` file in the project directory.
-7. Close with the line: "Local agent memory and a queryable knowledge graph, in one SQLite file."
-
-## Launch Sequence
-
-1. Tighten README first 200 lines and add a demo GIF.
-2. Publish Show HN with the broad single-file AI memory/KG angle.
-3. Reply to every technical comment for the first 12 hours.
-4. Two or three days later, post the Claude Code/Codex plugin angle to r/ClaudeAI.
-5. Post the local-first/no-vector-DB angle to r/LocalLLaMA.
-6. Post the Go API angle to r/golang after the README has concrete Go snippets and examples.
-7. Turn the best questions into README FAQ entries and comparison docs.
-
-## Launch Checklist
-
-- [ ] README has the positioning table above the install section.
-- [ ] README includes a short demo GIF or terminal recording.
-- [ ] `examples/02_rag` and `examples/06_tools_mcp` run cleanly from a fresh clone.
-- [ ] Plugin install instructions work for Claude Code and Codex.
-- [ ] A short pinned issue or discussion exists for launch feedback.
-- [ ] The first HN comment includes implementation details and honest non-goals.
-- [ ] Reddit posts are spaced out, not cross-posted all at once.
-- [ ] Follow-up README changes are made from real community questions.
+#ClaudeCode #Codex #AI编程 #开源 #程序员

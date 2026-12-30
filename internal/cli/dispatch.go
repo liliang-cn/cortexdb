@@ -39,6 +39,10 @@ type invocation struct {
 	cmd    *command
 	// interactive: stdin is a terminal, so a destructive call can ask.
 	interactive bool
+	// legacy: the command was spelled the `--<mode>` way, by a script or a hook.
+	legacy bool
+	// remoteFlag: --remote named the brain, rather than the environment.
+	remoteFlag bool
 }
 
 func (inv *invocation) json() bool { return inv.format == "json" }
@@ -98,6 +102,7 @@ func run(inv *invocation, args []string) int {
 	var cmdArgs []string
 	if strings.HasPrefix(rest[0], "-") && rest[0] != "-" {
 		cmd = lookupLegacy(rest[0])
+		inv.legacy = true
 		if cmd == nil {
 			return inv.usageError(nil, fmt.Sprintf("unknown flag %q%s", rest[0], suggest(rest[0], allFirstWords())))
 		}
@@ -218,13 +223,23 @@ func (inv *invocation) takeGlobals(args []string) (rest []string, help bool, err
 		_ = os.Setenv("CORTEXDB_REMOTE", remote)
 	}
 	if tokenFile != "" {
-		raw, readErr := os.ReadFile(tokenFile)
+		token, readErr := readTokenFile(tokenFile)
 		if readErr != nil {
 			return nil, false, fmt.Errorf("--remote-token-file: %v", readErr)
 		}
-		_ = os.Setenv("CORTEXDB_GRPC_TOKEN", strings.TrimSpace(string(raw)))
+		_ = os.Setenv("CORTEXDB_GRPC_TOKEN", token)
+	}
+	inv.remoteFlag = remote != ""
+	// Asked for --local, setup must run even when the saved brain is broken.
+	if err := applySavedConfig(); err != nil && (len(rest) == 0 || rest[0] != "setup") {
+		return nil, false, err
 	}
 	return rest, help, nil
+}
+
+func readTokenFile(path string) (string, error) {
+	raw, err := os.ReadFile(path)
+	return strings.TrimSpace(string(raw)), err
 }
 
 // checkArgs holds a command's arguments to its flag table and returns the

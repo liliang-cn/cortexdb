@@ -8,28 +8,39 @@
 
 ## 安装
 
+```sh
+brew install liliang-cn/tap/cortexdb    # Windows：winget install liliang-cn.CortexDB
+cortexdb setup
+```
+
+`setup` 会连上 Claude Code、Codex 和 Grok Build，打开语义搜索，并导入它们已有的笔记。每一步都会先问你。
+
+试一下：对 Claude Code 说「记住：我们每周二发布」，再问 Codex「我们哪天发布？」
+
+**第二台机器**，大脑由 [`cortexdb-grpc`](docs/GUIDE_CN.md#共享大脑--一个-cortexdb多个-agent-和机器) 提供：
+
+```sh
+cortexdb --remote HOST:47821 --remote-token-file token.txt setup
+```
+
+<details>
+<summary>不装 CLI，以及其他 agent</summary>
+
 Claude Code：
 
 ```
-/plugin marketplace add liliang-cn/cortexdb
-/plugin install cortexdb@cortexdb
+claude plugin marketplace add liliang-cn/cortexdb --sparse .claude-plugin plugins/cortexdb plugins/cortexdb-live
+claude plugin install cortexdb@cortexdb
 ```
 
 Codex：
 
 ```
-codex plugin marketplace add liliang-cn/cortexdb && codex plugin add cortexdb@cortexdb
+codex plugin marketplace add liliang-cn/cortexdb --sparse .agents --sparse plugins/cortexdb
+codex plugin add cortexdb@cortexdb
 ```
 
-在 Codex CLI 里打开 `/statusline` 选 CortexDB，底栏会显示连接的地址、召回条数、耗时、保存和捕获状态（刷新只读本地事件，不发网络请求）。
-
-Antigravity（`agy`），从本仓库 clone 安装：
-
-```
-agy plugin install ./plugins/cortexdb
-```
-
-`SessionStart` 和 `PreInvocation` hook 会在对话里内联打一行地址、命中数与耗时（设 `CORTEXDB_AGY_HOOK_NOTICE=0` 可关闭）。
+在 Codex CLI 里打开 `/statusline` 选 CortexDB，底栏会显示连接的地址、召回条数、耗时、保存和捕获状态。
 
 Grok Build：
 
@@ -37,25 +48,28 @@ Grok Build：
 grok plugin marketplace add liliang-cn/cortexdb && grok plugin install cortexdb --trust
 ```
 
-Cursor 从 `.cursor-plugin/plugin.json` 加载同一插件。会话开始时注入这个项目的记忆，读完文件后补上关于该文件的记忆，会话结束时把这次对话记下来。Pi、OpenClaw 和 Hermes 各自有适配器：`plugins/pi-cortexdb`、`plugins/openclaw-cortexdb-memory`、`plugins/hermes-cortexdb-memory`。
-
-Go：
+Antigravity（`agy`），从本仓库 clone 安装：
 
 ```
-go get github.com/liliang-cn/cortexdb/v2
+agy plugin install ./plugins/cortexdb
 ```
 
-CLI、MCP 与 gRPC 服务端二进制（`cortexdb`、`cortexdb-mcp-stdio`、`cortexdb-grpc`）：
+Cursor 从 `.cursor-plugin/plugin.json` 加载同一插件。Pi、OpenClaw 和 Hermes 各自有适配器：`plugins/pi-cortexdb`、`plugins/openclaw-cortexdb-memory`、`plugins/hermes-cortexdb-memory`。另有 [DeepSeek Harness](plugins/dsh-cortexdb-memory/README.md)、[Obsidian](plugins/obsidian-cortexdb/README.md) 插件，以及 Rust、Python、Node 客户端（`cortexdb-client`）。
 
-```sh
-# macOS / Linux (Homebrew)
-brew install liliang-cn/tap/cortexdb
+</details>
 
-# Windows (WinGet)
-winget install liliang-cn.CortexDB
-```
+## 找得准不准
 
-另有 [DeepSeek Harness](plugins/dsh-cortexdb-memory/README.md)、[Obsidian](plugins/obsidian-cortexdb/README.md) 插件，以及 Rust、Python、Node 客户端（`cortexdb-client`）。
+[LongMemEval](https://github.com/xiaowu0162/LongMemEval) 里全部 470 个有答案可找的问题，不用模型，不用 API key：
+
+| | 前 5 条 | 前 10 条 |
+| --- | --- | --- |
+| 结果里有正确会话的问题 | 94.5% | 95.3% |
+| 找到的正确会话（recall） | 87.1% | 90.4% |
+
+这是检索得分，不是回答正确率，两者不能直接比。复现：`go run ./cmd/cortexdb-bench --fetch --dataset longmemeval --mode auto`
+
+[和 claude-mem、mem0、Hindsight、Basic Memory 的对比（英文）](https://liliang-cn.github.io/cortexdb/compare.html)
 
 ## 能做什么
 
@@ -69,6 +83,10 @@ winget install liliang-cn.CortexDB
 
 ## 在 Go 里用
 
+```
+go get github.com/liliang-cn/cortexdb/v2
+```
+
 ```go
 db, _ := cortexdb.Open(cortexdb.DefaultConfig("brain.db"))
 brain := db.KnowledgeMemory()
@@ -80,7 +98,7 @@ fmt.Println(rec.ContextPack.Text)
 ## 在 shell 里用
 
 ```
-go install github.com/liliang-cn/cortexdb/v2/cmd/cortexdb@latest
+cortexdb remember "部署 key 每周轮换"
 cortexdb search 部署 key 是怎么定的
 cortexdb tool list
 ```

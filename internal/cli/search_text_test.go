@@ -40,7 +40,7 @@ func TestPrintRecallKeepsToAScreen(t *testing.T) {
 	}
 	raw, _ := json.Marshal(res)
 	var b strings.Builder
-	if ok, err := printRecall(&b, string(raw)); !ok || err != nil {
+	if ok, _, err := printRecall(&b, string(raw)); !ok || err != nil {
 		t.Fatalf("printRecall: %v %v", ok, err)
 	}
 	out := b.String()
@@ -56,10 +56,10 @@ func TestPrintRecallKeepsToAScreen(t *testing.T) {
 	}
 
 	b.Reset()
-	if ok, _ := printRecall(&b, `{"query":"x"}`); !ok || b.String() != "no results\n" {
+	if ok, empty, _ := printRecall(&b, `{"query":"x"}`); !ok || !empty || b.String() != "no results\n" {
 		t.Fatalf("empty result printed %q", b.String())
 	}
-	if ok, _ := printRecall(&b, "not json"); ok {
+	if ok, _, _ := printRecall(&b, "not json"); ok {
 		t.Fatal("printRecall took text that is not a result")
 	}
 }

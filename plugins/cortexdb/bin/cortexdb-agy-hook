@@ -124,6 +124,19 @@ def load_cortexdb_env(bin_dir: str) -> dict:
     except (OSError, json.JSONDecodeError):
         pass
 
+    # The shared brain `cortexdb setup` saved, when nothing else names a brain.
+    if not env.get("CORTEXDB_REMOTE") and not env.get("CORTEXDB_PATH"):
+        try:
+            with open(os.path.join(home, ".cortexdb", "config.json"), "r", encoding="utf-8") as fh:
+                saved = json.load(fh) or {}
+            if saved.get("remote"):
+                if saved.get("token_file") and not env.get("CORTEXDB_GRPC_TOKEN"):
+                    with open(saved["token_file"], "r", encoding="utf-8") as fh:
+                        env["CORTEXDB_GRPC_TOKEN"] = fh.read().strip()
+                env["CORTEXDB_REMOTE"] = str(saved["remote"])
+        except (OSError, json.JSONDecodeError, AttributeError):
+            pass
+
     return env
 
 
