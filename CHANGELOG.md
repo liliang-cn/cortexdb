@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.191.0] - 2026-12-30
+
+### Added
+
+- **Streamable HTTP `/mcp` with built-in OAuth 2.1 server (`cortexdb serve --http`).** Exposes CortexDB over HTTPS Streamable HTTP (`/mcp`) for web and remote MCP clients (such as Gemini Web Connectors, Claude Web, and ChatGPT) against either a local SQLite brain or a shared `cortexdb-grpc` server (`CORTEXDB_REMOTE`), defaulting to the 20-tool `core` profile.
+- **Hardened self-hosted OAuth 2.1 & discovery endpoints.** Serves RFC 9728 Protected Resource Metadata (`/.well-known/oauth-protected-resource` and `/mcp`), RFC 8414 Authorization Server Metadata (`/.well-known/oauth-authorization-server` and `/.well-known/openid-configuration`), mandatory PKCE `S256`, pre-registered confidential client credentials (`--oauth-client-id` / `--oauth-client-secret-file`), opt-in RFC 7591 dynamic client registration (`--allow-dcr`, disabled by default when a client is pre-registered), `--oauth-only` mode rejecting raw passphrases on `/mcp`, `redirect_uri` allowlisting with subdomain wildcards (`--oauth-redirect-uris`), CSRF-protected light-theme consent page (`/oauth/authorize`), per-IP brute-force rate limiting, strict `Host` allowlist DNS-rebinding protection, HMAC-SHA256 short-lived access tokens bound to the master secret, and persisted SHA-256-hashed refresh tokens with OAuth 2.1 rotation and replay family revocation (`--state-dir`).
+- **HTTP security boundary & redacted request logging.** HTTP mode excludes local-filesystem and port-opening tools (`render_graph_html`, `serve_graph_3d`, `codex_activity`, `import_agent_memory`, local-file `importflow`), logs only method/path/status/host (never secrets, cookies, or query parameters), and makes `toolGate` safe for concurrent HTTP sessions.
+
 ## [2.190.1] - 2026-12-29
 
 ### Fixed

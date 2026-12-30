@@ -1,6 +1,6 @@
 # CortexDB — full documentation
 
-> Generated from README.md and docs/GUIDE.md at commit 6779571a. Summary: https://liliang-cn.github.io/cortexdb/llms.txt
+> Generated from README.md and docs/GUIDE.md at commit 89d16152. Summary: https://liliang-cn.github.io/cortexdb/llms.txt
 
 # CortexDB
 
