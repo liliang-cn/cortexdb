@@ -54,7 +54,9 @@ type ObjectSetPredicate struct {
 	Value    string               `json:"value,omitempty"`
 	Values   []string             `json:"values,omitempty"`
 	Operands []ObjectSetPredicate `json:"operands,omitempty"`
-	// K bounds a nearest_neighbors predicate. Foundry caps this at 100.
+	// K bounds a nearest_neighbors predicate: the K members of the set being
+	// filtered that are nearest to the query. Inside an `and` that set is what
+	// the operands before it kept. Foundry caps this at 100.
 	K int `json:"k,omitempty"`
 	// Vector is the query vector for nearest_neighbors. When empty the
 	// resolver embeds Value instead, which is what agents will normally send.
