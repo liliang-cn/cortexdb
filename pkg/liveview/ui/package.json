@@ -10,9 +10,9 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "3d-force-graph": "1.82.0",
-    "@fontsource-variable/geist": "5.3.1",
+    "@fontsource-variable/geist": "6.0.1",
     "@fontsource-variable/geist-mono": "5.3.1",
+    "3d-force-graph": "1.82.0",
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",
     "cmdk": "1.1.1",
@@ -31,12 +31,12 @@
     "@types/node": "26.6.12",
     "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
+    "@types/three": "0.188.0",
     "@vitejs/plugin-react": "6.4.0",
     "tailwindcss": "4.3.5",
     "typescript": "7.1.2",
     "vite": "8.4.6",
-    "vitest": "5.1.2",
-    "@types/three": "0.188.0"
+    "vitest": "5.1.2"
   },
   "overrides": {
     "three": "0.188.0",
