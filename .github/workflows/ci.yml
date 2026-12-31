@@ -93,7 +93,7 @@ jobs:
         run: TMPDIR=/dev/shm ./scripts/test-part.sh ${{ matrix.part }} coverage.txt
 
       - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v6
+        uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./coverage.txt
@@ -138,7 +138,7 @@ jobs:
         run: go test -count=1 -run 'TestALargeUpsertDoesNotExhaustTheSQLPlaceholders|TestFindNodesFoldsEachNodeOnceACall' ./pkg/cortexdb
 
       - name: Upload coverage reports to Codecov
-        uses: codecov/codecov-action@v6
+        uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./coverage-cypher.txt,./coverage-cross.txt
@@ -199,7 +199,7 @@ jobs:
           go test -count=1 -timeout 20m -coverprofile=coverage-pg-cortexdb.txt -covermode=atomic -coverpkg=./pkg/core,./pkg/graph,./pkg/cortexdb -run 'Postgres|Parity|PG|Decision|Lexical|Temporal|Changes|GraphExport' ./pkg/cortexdb
 
       - name: Upload PostgreSQL coverage to Codecov
-        uses: codecov/codecov-action@v6
+        uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./coverage-pg.txt,./coverage-pg-cortexdb.txt
