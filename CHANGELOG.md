@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **`cortexdb graph clear-chunk-vectors` clears the old copies from an existing brain.** Documents that never change would keep theirs. It clears a chunk node only when the chunk's embedding row has a vector, `--dry-run` counts without writing, and `DB.ClearChunkNodeVectors` does the same from Go. Run it where the database lives, then `VACUUM` (`VACUUM FULL` on PostgreSQL) to give the space back to the disk. (#344)
+
+### Changed
+
+- **A chunk's vector is stored once, in its embedding row.** Ingest also wrote it to the chunk's graph node. `search`, `recall` and every read of chunks use the embedding row and answer as before. What read the copy no longer finds chunks by similarity: `predict_graph_edges` (common neighbours still count), `nearest_neighbors` over an object set of chunks, and in Go `GraphVectorSearch`, `HybridSearch`, `HNSWSearch`, `HNSWHybridSearch` and `SimilarityInGraph`. A chunk node read from the graph has no vector: in `get_nodes`, `find_nodes` and `expand_graph` with `include_vectors`, in graph exports, and in Go. The model switch no longer counts chunk nodes among the nodes it embeds. An old copy also goes when its document's chunks are written again, when its vector is healed and when the brain switches model. (#344)
+
+### Fixed
+
+- **`nearest_neighbors` in an object set ranks the objects of the set.** It took the nearest nodes of the whole graph and then kept the objects, so documents, chunks and entities could leave none. Inside an `and`, it ranks what the operands before it kept. (#351)
+
 ## [2.192.0] - 2026-12-30
 
 ### Added

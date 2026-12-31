@@ -32,6 +32,7 @@ func runCLI(t *testing.T, prog string, args ...string) (code int, stdout, stderr
 // environment names.
 func useLocalBrain(t *testing.T) string {
 	t.Helper()
+	withoutTheMachinesModels(t)
 	path := filepath.Join(t.TempDir(), "brain.db")
 	t.Setenv("CORTEXDB_PATH", path)
 	t.Setenv("CORTEXDB_REMOTE", "")
@@ -529,7 +530,7 @@ func TestCompletion(t *testing.T) {
 		want  string
 	}{
 		{[]string{"gr"}, "graph "},
-		{[]string{"graph", ""}, "html |3d |export-neo4j |update |cleanup |resolve-entities "},
+		{[]string{"graph", ""}, "html |3d |export-neo4j |update |cleanup |clear-chunk-vectors |resolve-entities "},
 		{[]string{"graph", "html", "--o"}, "--organize "},
 		{[]string{"--db", "x.db", "graph", "html", "--o"}, "--organize "},
 		{[]string{"tool", "call", "memory_s"}, "memory_save "},

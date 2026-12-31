@@ -283,7 +283,6 @@ func (db *DB) InsertGraphDocument(ctx context.Context, doc GraphRAGDocument, opt
 
 		chunkNodes = append(chunkNodes, &graph.GraphNode{
 			ID:       chunkID,
-			Vector:   chunkVectors[i],
 			Content:  chunk,
 			NodeType: "chunk",
 			Properties: map[string]interface{}{

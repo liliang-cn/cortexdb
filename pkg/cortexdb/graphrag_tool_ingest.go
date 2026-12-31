@@ -229,7 +229,6 @@ func (t *GraphRAGToolbox) IngestDocument(ctx context.Context, req ToolIngestDocu
 		})
 		plan.graphOps.NodeUpserts = append(plan.graphOps.NodeUpserts, &graph.GraphNode{
 			ID:         chunkID,
-			Vector:     chunkVector,
 			Content:    chunk,
 			NodeType:   "chunk",
 			Properties: chunkProps,
@@ -605,7 +604,7 @@ func (t *GraphRAGToolbox) UpsertEntities(ctx context.Context, req ToolUpsertEnti
 	if _, err := t.db.preserveDeclaredEntityTypes(ctx, nodes); err != nil {
 		return nil, err
 	}
-	stubs, err := t.missingChunkStubs(ctx, edges, req.DocumentID, vectorDim)
+	stubs, err := t.missingChunkStubs(ctx, edges, req.DocumentID)
 	if err != nil {
 		return nil, err
 	}
@@ -1044,7 +1043,7 @@ func mergeEntitySourceDocuments(nodes []*graph.GraphNode, prior map[string]*grap
 // and every mention edge they ask for dies on the foreign key. A stub carries
 // no content (the text lives in the caller's embedding store, under the same
 // id); it exists so the edge can, and so a purge by document can find it.
-func (t *GraphRAGToolbox) missingChunkStubs(ctx context.Context, edges []*graph.GraphEdge, documentID string, vectorDim int) ([]*graph.GraphNode, error) {
+func (t *GraphRAGToolbox) missingChunkStubs(ctx context.Context, edges []*graph.GraphEdge, documentID string) ([]*graph.GraphNode, error) {
 	ids := make([]string, 0, len(edges))
 	seen := make(map[string]struct{}, len(edges))
 	for _, edge := range edges {
@@ -1080,10 +1079,7 @@ func (t *GraphRAGToolbox) missingChunkStubs(ctx context.Context, edges []*graph.
 			properties["document_id"] = documentID
 		}
 		stubs = append(stubs, &graph.GraphNode{
-			ID: id,
-			// The store requires a vector; derived from the id so it is
-			// deterministic, and never expected to win a similarity search.
-			Vector:     lexicalVectorForText(id, vectorDim),
+			ID:         id,
 			NodeType:   "chunk",
 			Properties: properties,
 		})

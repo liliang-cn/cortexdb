@@ -1348,8 +1348,9 @@ without a restart; a change that does not load leaves the keys in force and is
 logged. Embedder and LLM settings live on the server, not the
 clients. `--graph-html`, `--recall-eval` and `--capture-session` follow the
 remote too. Some one-shot modes are local-only by design — `--learn-path`,
-`--reembed-memories` and `--graph-cleanup` among them; the latter two need
-direct database access, so they run where the database lives.
+`--reembed-memories`, `--graph-cleanup` and `cortexdb graph
+clear-chunk-vectors` among them; the last three need direct database access, so
+they run where the database lives.
 
 The graph view is also an MCP tool, `render_graph_html`. It is one of the few
 tools that are **not** proxied to the shared brain — with `serve_graph_3d`,

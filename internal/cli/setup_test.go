@@ -17,6 +17,7 @@ import (
 // useHome gives a test a home of its own and no brain in the environment.
 func useHome(t *testing.T) string {
 	t.Helper()
+	withoutTheMachinesModels(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)

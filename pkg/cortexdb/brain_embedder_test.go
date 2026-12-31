@@ -127,12 +127,15 @@ func madeBy(t *testing.T, db *DB, m *modelEmbedder) {
 		t.Fatal(err)
 	}
 	same("the chunk", row.Vector, row.Content)
-	for id, text := range map[string]string{chunkOfDoc: row.Content, "doc:runbook": row.Content, skillNodeID("failover"): skillEmbedText("failover", "Move traffic to the standby", nil)} {
+	for id, text := range map[string]string{"doc:runbook": row.Content, skillNodeID("failover"): skillEmbedText("failover", "Move traffic to the standby", nil)} {
 		node, err := db.Graph().GetNode(ctx, id)
 		if err != nil {
 			t.Fatal(err)
 		}
 		same("node "+id, node.Vector, text)
+	}
+	if node, err := db.Graph().GetNode(ctx, chunkOfDoc); err != nil || len(node.Vector) != 0 {
+		t.Errorf("the chunk's node carries a vector of its own (%v)", err)
 	}
 	if node, err := db.Graph().GetNode(ctx, "e1"); err != nil || !countsWords(node.Vector) {
 		t.Errorf("a node no model embeds got a model's vector (%v)", err)
@@ -323,14 +326,12 @@ func TestChunksSavedWithoutTheModelAreHealed(t *testing.T) {
 	if core.CosineSimilarity(row.Vector, want) < 0.9999 || row.DocID != "late" {
 		t.Errorf("the chunk was not healed whole: doc %q", row.DocID)
 	}
-	for _, nodeID := range []string{"chunk:late:000", "doc:late"} {
-		node, err := db.Graph().GetNode(ctx, nodeID)
-		if err != nil {
-			t.Fatalf("get graph node %s: %v", nodeID, err)
-		}
-		if core.CosineSimilarity(node.Vector, want) < 0.9999 {
-			t.Errorf("graph node %s was not healed: cosine %.3f", nodeID, core.CosineSimilarity(node.Vector, want))
-		}
+	node, err := db.Graph().GetNode(ctx, "doc:late")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if core.CosineSimilarity(node.Vector, want) < 0.9999 {
+		t.Errorf("the document's node was not healed: cosine %.3f", core.CosineSimilarity(node.Vector, want))
 	}
 }
 

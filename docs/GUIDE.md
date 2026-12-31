@@ -797,6 +797,8 @@ cortexdb workflow log <instance> [--node N]                 # the instance's app
 
 The modes of `cortexdb-mcp-stdio` are subcommands: `cortexdb doctor` (text; JSON with `--format json` or as `--doctor`), `graph html|3d|export-neo4j|update|cleanup|resolve-entities`, `memory html|export|sync|usage|reembed`, `model list|use|install|remove`, `import agent-memory|code-graph|learning-graph`, `learn path|next|mastered`, `multi-hop`, `global-search`, `facts-as-of`, `recall-eval`, `sweep-expired`, and the agent hooks under `hook`. `cortexdb-mcp-stdio --<mode>` keeps working, and `cortexdb-mcp-stdio` with no arguments is still the MCP server (`cortexdb serve`).
 
+`cortexdb graph clear-chunk-vectors [--dry-run]` is for a brain written by v2.192.0 or earlier, which kept each chunk's vector twice: in its embedding row, which search reads, and on its graph node. It clears the second where the first exists. Run it on the machine that holds the database, then `VACUUM` (`VACUUM FULL` on PostgreSQL) to shrink it.
+
 Every command takes `--db PATH`, `--remote HOST:PORT`, `--remote-token-file PATH` (the token is never an argument), `--format text|json` and `--quiet`; a flag wins over the environment variable it names. `--format json` prints one JSON value: a tool's structured result, or the JSON text it returned, or `{"text": …}`. `-h`/`--help` works on every command, and a mistyped command or flag exits 2 with a suggestion instead of starting the server. Exit codes: 0 done, 1 failed, 2 wrong command line.
 
 Completion: `source <(cortexdb completion bash)`, `source <(cortexdb completion zsh)` (after `compinit`), or `cortexdb completion fish | source`. It completes commands, flags, tool names and, after `--arg`, the tool's argument names.

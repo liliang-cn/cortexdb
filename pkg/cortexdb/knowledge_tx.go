@@ -296,7 +296,6 @@ func buildKnowledgeChunkArtifacts(input knowledgeMutationInput, collection strin
 
 		nodes = append(nodes, &graph.GraphNode{
 			ID:       chunkID,
-			Vector:   chunkVectors[i],
 			Content:  chunk,
 			NodeType: "chunk",
 			Properties: map[string]any{

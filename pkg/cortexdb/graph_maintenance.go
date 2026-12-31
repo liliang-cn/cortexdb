@@ -10,7 +10,9 @@ import (
 	"github.com/liliang-cn/cortexdb/v2/pkg/sqldialect"
 )
 
-// GraphMaintenanceOptions controls PruneJunkEntities and ReindexMemoryGraph.
+// GraphMaintenanceOptions controls the maintenance calls on the graph:
+// PruneDanglingMemoryNodes, PruneJunkEntities, ReindexMemoryGraph and
+// ClearChunkNodeVectors.
 type GraphMaintenanceOptions struct {
 	// DryRun reports what would change without writing anything.
 	DryRun bool

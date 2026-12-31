@@ -98,12 +98,13 @@ func TestADedupeIngestThatCannotLockTheHashIsReported(t *testing.T) {
 	}
 }
 
-// An ingested chunk is found by its vector in the graph on PostgreSQL. Ingest
+// An ingested document is found by its vector in the graph on PostgreSQL; with
+// one chunk, that is the chunk's vector, which the chunk's node does not repeat. Ingest
 // writes its nodes in a batch, and only nodes written one at a time (a
 // decision, an execution step, an ontology action) reached
 // graph_node_vectors: once one had, the graph's vector search read the mirror
 // alone and no ingested node was found.
-func TestAnIngestedChunkIsFoundByItsVectorInTheGraphOnPostgres(t *testing.T) {
+func TestAnIngestedDocumentIsFoundByItsVectorInTheGraphOnPostgres(t *testing.T) {
 	db := openPostgresBrain(t, 4)
 	ctx := context.Background()
 	if err := db.graph.UpsertNode(ctx, &graph.GraphNode{ID: "alone", NodeType: "decision", Content: "x",
@@ -125,17 +126,17 @@ func TestAnIngestedChunkIsFoundByItsVectorInTheGraphOnPostgres(t *testing.T) {
 	}
 	var ids []string
 	for _, r := range found {
-		if r.Node.ID == res.ChunkNodeIDs[0] {
+		if r.Node.ID == res.DocumentNodeID {
 			return
 		}
 		ids = append(ids, r.Node.ID)
 	}
-	t.Fatalf("the chunk node %s is not among the nodes nearest its own vector: %v", res.ChunkNodeIDs[0], ids)
+	t.Fatalf("the document node %s is not among the nodes nearest its own vector: %v", res.DocumentNodeID, ids)
 }
 
 // A brain opened on PostgreSQL with the default config has no dimension, and
 // its graph's vector table is 64 wide whatever the embedder writes. An ingest
-// with an 8-wide embedder is written, and its chunk is found by its vector:
+// with an 8-wide embedder is written, and its document is found by its vector:
 // the graph search used to fail on the table's width.
 func TestAnIngestWithoutADimensionIsFoundInTheGraphOnPostgres(t *testing.T) {
 	if os.Getenv("CORTEXDB_TEST_POSTGRES") == "" {
@@ -157,9 +158,9 @@ func TestAnIngestWithoutADimensionIsFoundInTheGraphOnPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, r := range found {
-		if r.Node.ID == res.ChunkNodeIDs[0] {
+		if r.Node.ID == res.DocumentNodeID {
 			return
 		}
 	}
-	t.Fatalf("the chunk node %s is not among the nodes nearest its own vector", res.ChunkNodeIDs[0])
+	t.Fatalf("the document node %s is not among the nodes nearest its own vector", res.DocumentNodeID)
 }

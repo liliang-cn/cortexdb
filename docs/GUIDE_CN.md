@@ -643,6 +643,8 @@ cortexdb workflow log <实例> [--node N]                      # 实例的只追
 
 `cortexdb-mcp-stdio` 的各个模式都成了子命令：`cortexdb doctor`（给人看的文本；`--format json` 或 `--doctor` 输出 JSON）、`graph html|3d|export-neo4j|update|cleanup|resolve-entities`、`memory html|export|sync|usage|reembed`、`model list|use|install|remove`、`import agent-memory|code-graph|learning-graph`、`learn path|next|mastered`、`multi-hop`、`global-search`、`facts-as-of`、`recall-eval`、`sweep-expired`，agent 的 hook 在 `hook` 下面。`cortexdb-mcp-stdio --<模式>` 照旧能用，不带参数的 `cortexdb-mcp-stdio` 仍然是 MCP server（即 `cortexdb serve`）。
 
+`cortexdb graph clear-chunk-vectors [--dry-run]` 用于 v2.192.0 及更早版本写入的大脑：那时每个 chunk 的向量存了两份，一份在 embedding 行（搜索读的就是它），一份在图节点上。只有 embedding 行里有向量时，它才清除图节点上的那份。在存放数据库的机器上运行，之后执行 `VACUUM`（PostgreSQL 用 `VACUUM FULL`）来缩小数据库。
+
 所有命令都接受 `--db PATH`、`--remote HOST:PORT`、`--remote-token-file PATH`（token 不放在参数里）、`--format text|json` 和 `--quiet`；参数优先于对应的环境变量。`--format json` 只输出一个 JSON 值：工具的结构化结果，或者它返回的 JSON 文本，否则是 `{"text": …}`。每个命令都有 `-h`/`--help`；命令或参数打错了会以退出码 2 退出并给出建议，不会去启动 server。退出码：0 成功，1 失败，2 命令行有误。
 
 补全：`source <(cortexdb completion bash)`、`source <(cortexdb completion zsh)`（在 `compinit` 之后），或 `cortexdb completion fish | source`。会补全命令、参数、工具名，以及 `--arg` 后面的工具参数名。
