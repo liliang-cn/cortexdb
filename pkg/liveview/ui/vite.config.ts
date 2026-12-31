@@ -12,7 +12,12 @@ export default defineConfig({
   // Relative asset URLs: the page may be mounted under a prefix of another mux.
   base: "./",
   plugins: [react(), tailwindcss()],
-  resolve: { alias: { "@": path.resolve(import.meta.dirname, "src") } },
+  resolve: {
+    alias: {
+      "@": path.resolve(import.meta.dirname, "src"),
+      "three/webgpu": path.resolve(import.meta.dirname, "src/lib/graph/webgpuStub.ts"),
+    },
+  },
   server: { proxy: { "/api": { target: api, changeOrigin: false } } },
   build: {
     outDir: "../dist",

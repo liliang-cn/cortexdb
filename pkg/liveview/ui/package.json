@@ -39,8 +39,6 @@
     "vitest": "5.1.2"
   },
   "overrides": {
-    "three": "0.188.0",
-    "three-render-objects": "1.29.5",
-    "three-forcegraph": "1.41.14"
+    "three": "$three"
   }
 }
