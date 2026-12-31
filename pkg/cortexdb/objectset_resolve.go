@@ -1,13 +1,13 @@
 package cortexdb
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
-
-	"github.com/liliang-cn/cortexdb/v2/pkg/graph"
 )
 
 // defaultNearestNeighborsK is the neighbourhood a nearest_neighbors predicate
@@ -399,9 +399,13 @@ func textPredicateTerms(text string) []string {
 	})
 }
 
-// applyObjectSetVectorPredicate intersects a k-nearest-neighbour search with
-// the candidate set, which is what makes vector search an operator inside the
-// algebra rather than a separate API.
+// applyObjectSetVectorPredicate keeps the k members of the source nearest to
+// the query, which is what makes vector search an operator inside the algebra
+// rather than a separate API.
+//
+// Only the source is ranked. Taking the k nearest nodes of the whole graph and
+// keeping those in the source let documents, chunks and entities that nobody
+// asked about use up the k, and the objects asked for were not returned.
 //
 // CortexDB keeps one embedding per object, so Property records which
 // vectorized property the caller means while the search itself runs over that
@@ -425,21 +429,40 @@ func (db *DB) applyObjectSetVectorPredicate(ctx context.Context, source objectSe
 	if k <= 0 {
 		k = defaultNearestNeighborsK
 	}
-	// HybridSearch with no start node is a pure vector search over graph
-	// nodes; it uses the HNSW index when one is enabled and scans otherwise.
-	neighbours, err := db.graph.HybridSearch(ctx, &graph.HybridQuery{Vector: queryVector, TopK: k})
-	if err != nil {
-		return nil, fmt.Errorf("nearest neighbours: %w", err)
+	return db.nearestInSource(ctx, source, queryVector, k)
+}
+
+// nearestInSource scores every member of the source against the query and
+// returns the k best, equal scores in id order. A member whose vector is
+// missing or of another width is left out: the similarity functions answer 0
+// for those, which would rank them ahead of a real negative score.
+func (db *DB) nearestInSource(ctx context.Context, source objectSetResult, queryVector []float32, k int) (objectSetResult, error) {
+	type scoredNode struct {
+		id    string
+		score float64
 	}
+	similarity := db.store.GetSimilarityFunc()
+	scored := make([]scoredNode, 0, len(source))
+	// One read at a time, keeping the score and not the node, so a large source
+	// does not hold all its vectors in memory.
+	for ids := range slices.Chunk(sortedKeysFromSet(source), sqliteMaxVariables) {
+		nodes, err := db.graph.GetNodesBatch(ctx, ids)
+		if err != nil {
+			return nil, fmt.Errorf("nearest neighbours: %w", err)
+		}
+		for _, node := range nodes {
+			if len(node.Vector) > 0 && len(node.Vector) == len(queryVector) {
+				scored = append(scored, scoredNode{id: node.ID, score: similarity(queryVector, node.Vector)})
+			}
+		}
+	}
+	slices.SortFunc(scored, func(a, b scoredNode) int {
+		return cmp.Or(cmp.Compare(b.score, a.score), cmp.Compare(a.id, b.id))
+	})
 
 	result := objectSetResult{}
-	for _, neighbour := range neighbours {
-		if neighbour == nil || neighbour.Node == nil {
-			continue
-		}
-		if _, ok := source[neighbour.Node.ID]; ok {
-			result[neighbour.Node.ID] = struct{}{}
-		}
+	for _, node := range scored[:min(k, len(scored))] {
+		result[node.id] = struct{}{}
 	}
 	return result, nil
 }
