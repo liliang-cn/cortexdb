@@ -9,6 +9,7 @@ import (
 
 	"github.com/liliang-cn/cortexdb/v2/internal/encoding"
 	"github.com/liliang-cn/cortexdb/v2/pkg/core"
+	"github.com/liliang-cn/cortexdb/v2/pkg/graph"
 )
 
 // watchedStore writes down when a knowledge write reserves its place among
@@ -114,7 +115,16 @@ func brainWithAGraphIndex(t *testing.T) (*DB, KnowledgeSaveRequest, []float32) {
 	if _, err := db.DeleteKnowledge(ctx, KnowledgeDeleteRequest{KnowledgeID: "x"}); err != nil {
 		t.Fatal(err)
 	}
+	// graphIndex looks at the two nearest nodes, and x has one node with a
+	// vector. A twin the index holds and the table lacks takes the other
+	// place, so a stale x is told from an x that is gone.
+	if err := db.graph.UpsertNode(ctx, &graph.GraphNode{ID: "twin", NodeType: "twin", Vector: probe}); err != nil {
+		t.Fatal(err)
+	}
 	if err := db.graph.EnableHNSWIndex(len(probe)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SQL().ExecContext(ctx, `DELETE FROM graph_nodes WHERE id = 'twin'`); err != nil {
 		t.Fatal(err)
 	}
 	return db, x, probe

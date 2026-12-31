@@ -340,6 +340,7 @@ type vectorPlan struct {
 	report                  SwitchReport
 	memories, chunks, nodes []textOf
 	documents               map[string][]string // document node id -> its chunks' texts
+	clear                   []string            // chunk nodes that still carry a vector
 }
 
 func (p *vectorPlan) texts() []string {
@@ -423,15 +424,20 @@ func (db *DB) vectorPlan(ctx context.Context, query func(context.Context, string
 			present[id] = texts
 			return nil
 		}
-		text := chunkText[id]
-		if text == "" {
-			vector, err := encoding.DecodeVector(raw)
-			if err != nil {
-				vector = nil // unreadable is as good as none
+		if chunkText[id] != "" {
+			// A chunk's vector is its embedding row's. One left on the node by
+			// an earlier release is of the old model, so it goes, readable or
+			// not. An empty one is its four bytes of length.
+			if len(raw) > 4 {
+				p.clear = append(p.clear, id)
 			}
-			text = nodeText(compiled, vector, content, nodeType, properties)
+			return nil
 		}
-		if text != "" {
+		vector, err := encoding.DecodeVector(raw)
+		if err != nil {
+			vector = nil // unreadable is as good as none
+		}
+		if text := nodeText(compiled, vector, content, nodeType, properties); text != "" {
 			p.nodes = append(p.nodes, textOf{id, text})
 		}
 		return nil
@@ -539,7 +545,7 @@ func (db *DB) writeVectorsTx(ctx context.Context, tx *sql.Tx, p *vectorPlan, vec
 		}
 	}
 
-	nodes := make(map[string][]float32, len(p.nodes)+len(p.documents))
+	nodes := make(map[string][]float32, len(p.nodes)+len(p.documents)+len(p.clear))
 	for _, r := range p.nodes {
 		nodes[r.id] = vectors[r.text]
 	}
@@ -549,6 +555,9 @@ func (db *DB) writeVectorsTx(ctx context.Context, tx *sql.Tx, p *vectorPlan, vec
 			chunks[i] = vectors[text]
 		}
 		nodes[id] = averageVectors(chunks, dim)
+	}
+	for _, id := range p.clear {
+		nodes[id] = nil
 	}
 	var applyGraphCap func()
 	var migratedGraph bool
@@ -898,7 +907,7 @@ func (db *DB) healChunkVectors(ctx context.Context) (int, error) {
 		chunkNodes := make(map[string][]float32, len(stale))
 		for i := range stale {
 			stale[i].Vector = vectors[i]
-			chunkNodes[stale[i].ID] = vectors[i]
+			chunkNodes[stale[i].ID] = nil // the embedding row holds it
 			docID := stale[i].DocID
 			if docID == "" {
 				docID, _, _ = parseChunkID(stale[i].ID)

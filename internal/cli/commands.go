@@ -248,6 +248,13 @@ func init() {
 				{name: "--dangling-only", help: "only remove edges to missing nodes"},
 				limitFlag},
 			run: void(runGraphCleanup)},
+		{path: []string{"graph", "clear-chunk-vectors"}, group: groupGraph,
+			summary:  "remove the vectors earlier releases copied to chunk nodes",
+			flags:    []flagSpec{dryRunFlag, {name: "--json", help: "print the report as JSON"}},
+			jsonArgs: func(args []string) []string { return append(args, "--json") },
+			run: func(inv *invocation, args []string) int {
+				return clearChunkVectorsCommand(args, inv.stdout, inv.stderr)
+			}},
 		{path: []string{"graph", "resolve-entities"}, legacy: "--resolve-entities", group: groupGraph,
 			summary: "merge duplicate entities and link uncertain ones for review",
 			flags: []flagSpec{{name: "--dry-run", alias: "-n", help: dryRunFlag.help},
