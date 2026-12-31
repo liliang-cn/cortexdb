@@ -2,25 +2,25 @@ version: 2
 updates:
   - package-ecosystem: gomod
     directory: /
-    schedule: { interval: weekly }
+    schedule: { interval: daily }
     groups:
       go: { patterns: ["*"], update-types: [minor, patch] }
   - package-ecosystem: github-actions
     directory: /
-    schedule: { interval: weekly }
+    schedule: { interval: daily }
     groups:
       actions: { patterns: ["*"] }
   - package-ecosystem: docker
     directory: /deploy/docker
-    schedule: { interval: weekly }
+    schedule: { interval: daily }
   - package-ecosystem: cargo
     directory: /clients/rust
-    schedule: { interval: weekly }
+    schedule: { interval: daily }
     groups:
       rust: { patterns: ["*"], update-types: [minor, patch] }
   - package-ecosystem: npm
     directories: ["/pkg/liveview/ui", "/clients/node", "/plugins/*"]
-    schedule: { interval: weekly }
+    schedule: { interval: daily }
     groups:
       npm: { patterns: ["*"], update-types: [minor, patch] }
     # The DeepSeek Harness packages accept only patch releases of these two
